@@ -97,18 +97,270 @@ from .pointgroups.ops import _point_group_band_blocks
 from .utils.devices import Device
 
 
+def _unit_fraction(value: sy.Expr) -> float:
+    """Fractional part in ``[0, 1)`` without calling ``sy.floor``."""
+    rational = sy.Rational(sy.together(sy.nsimplify(value)))
+    return (int(rational.p) % int(rational.q)) / float(rational.q)
+
+
+def _scaled_orbital_offsets(
+    space: HilbertSpace,
+    scale: tuple[int, ...],
+) -> np.ndarray | None:
+    """Orbital positions after scaling into the refined primitive cell.
+
+    This is the fractional label ``upsample`` writes on the fine lattice.
+    A blocked diamond site at ``3/4`` becomes ``1/4``. Spaces without an
+    offset return ``None``.
+    """
+    rows: list[list[float]] = []
+    for state in space.elements():
+        try:
+            offset = cast(U1Basis, state).irrep_of(Offset).fractional()
+        except ValueError:
+            return None
+        rows.append(
+            [_unit_fraction(offset.rep[axis, 0] * factor) for axis, factor in enumerate(scale)]
+        )
+    if not rows:
+        return None
+    return np.asarray(rows, dtype=float)
+
+
+def _wigner_seitz_placement(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None = None,
+    fourier_sign: int = -1,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Fine-grid images of each coarse cell under the supercell Wigner–Seitz metric.
+
+    ``basis`` stores primitive vectors in its columns, the same convention as
+    ``lattice.basis @ rep``. ``fourier_sign`` is the sign ``s`` in
+    ``H_ij(k) = sum_R t_ij(R) exp(2πi s k·R)``. The decay scan reads the
+    ``s = -1`` coefficient, so that bond is ``-R + τ_j - τ_i``. The conjugate
+    evaluation stores the same ``t_ij(R)`` at index ``-R`` and must use
+    ``s = +1``, otherwise it minimum-images a different vector and the average
+    of the two evaluations halves the bond. Every shortest image, including a
+    tie with the centered cell, receives weight ``1/g``. Keeping only the
+    centered representative would break ``H_ij(R) = H_ji(-R)†`` on an even
+    mesh: ``[-N/2, N/2)`` is not closed under ``R → -R`` at the Nyquist face.
+    Each accepted image differs from ``R`` by a supercell translation, so
+    ``H(k)`` on the coarse mesh is unchanged.
+    """
+    placement, _selected = _wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, fourier_sign
+    )
+    return placement
+
+
+def _conjugate_wigner_seitz_placements(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None,
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[tuple[np.ndarray, np.ndarray]]]:
+    """Images for both Fourier signs, with the two pairings asserted."""
+    positive, positive_cells = _wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, -1
+    )
+    negative, negative_cells = _wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, +1
+    )
+    _assert_conjugate_wigner_seitz(positive_cells, negative_cells, shape)
+    return positive, negative
+
+
+def _wigner_seitz_plan(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None,
+    fourier_sign: int,
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[dict[tuple[int, int], set[tuple[int, ...]]]]]:
+    """Placement weights and the selected unwrapped cells for one Fourier sign."""
+    if fourier_sign not in (-1, 1):
+        raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
+    dim = len(shape)
+    centered_axes = []
+    for size in shape:
+        index = np.arange(size)
+        centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
+    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(-1, dim)
+    periods = np.asarray(shape, dtype=float)
+    enlarged = tuple(int(size * factor) for size, factor in zip(shape, scale))
+    images = np.stack(
+        np.meshgrid(*([np.array([-1, 0, 1])] * dim), indexing="ij"),
+        axis=-1,
+    ).reshape(-1, dim)
+    shift = None
+    if orbital_offsets is not None:
+        shift = orbital_offsets[None, :, :] - orbital_offsets[:, None, :]
+    distances: list[np.ndarray] = []
+    fine_indices: list[np.ndarray] = []
+    for image in images:
+        candidate = mesh + image.reshape(1, dim) * periods.reshape(1, dim)
+        if shift is None:
+            displacement = candidate
+        else:
+            # ``s = -1`` is ``ifft``: ``t(R) exp(-2πi k·R)`` measured as
+            # ``-R + τ_j - τ_i``. ``s = +1`` is the conjugate evaluation,
+            # whose coefficient sits at ``-R``.
+            displacement = (
+                fourier_sign * candidate[:, None, None, :] + shift[None, :, :, :]
+            )
+        distances.append(np.linalg.norm(displacement @ basis.T, axis=-1))
+        fine = np.remainder(candidate.astype(np.int64), np.asarray(enlarged))
+        fine_indices.append(
+            np.ravel_multi_index(tuple(fine[:, axis] for axis in range(dim)), enlarged)
+        )
+    best = distances[0].copy()
+    for dist in distances[1:]:
+        np.minimum(best, dist, out=best)
+    tolerance = 1e-8
+    masks = [dist <= best + tolerance for dist in distances]
+    selected = _assert_hermitian_wigner_seitz(mesh, periods, images, masks)
+    count = np.zeros(best.shape, dtype=np.int32)
+    for mask in masks:
+        count += mask.astype(np.int32)
+    share = np.zeros(count.shape, dtype=float)
+    np.divide(1.0, count, out=share, where=count > 0)
+    placement: list[tuple[np.ndarray, np.ndarray]] = []
+    for dist_index, mask in zip(fine_indices, masks):
+        weight = mask.astype(float) * share
+        if not np.any(weight):
+            continue
+        placement.append((dist_index.astype(np.int64, copy=False), weight))
+    return placement, selected
+
+
+def _assert_hermitian_wigner_seitz(
+    mesh: np.ndarray,
+    periods: np.ndarray,
+    images: np.ndarray,
+    masks: list[np.ndarray],
+) -> list[dict[tuple[int, int], set[tuple[int, ...]]]]:
+    """``images(j, i, -R)`` is the negation of ``images(i, j, R)``."""
+    period = np.asarray(periods, dtype=int)
+    selected: list[dict[tuple[int, int], set[tuple[int, ...]]]] = [
+        {} for _ in range(mesh.shape[0])
+    ]
+    orbital_axes = masks[0].ndim == 3
+    for image, mask in zip(images, masks):
+        slots = np.flatnonzero(np.any(mask, axis=(-1, -2)) if orbital_axes else mask)
+        for slot in slots:
+            cell = tuple(int(value) for value in mesh[slot] + period * image)
+            if orbital_axes:
+                pairs = np.argwhere(mask[slot])
+            else:
+                pairs = ((0, 0),)
+            bucket = selected[int(slot)]
+            for row, column in pairs:
+                bucket.setdefault((int(row), int(column)), set()).add(cell)
+    lookup = {tuple(int(value) for value in row): index for index, row in enumerate(mesh)}
+    half = (period + 1) // 2
+    for slot, row in enumerate(mesh):
+        wrapped = np.mod(-row, period)
+        centered = np.where(wrapped < half, wrapped, wrapped - period)
+        partner = lookup[tuple(int(value) for value in centered)]
+        for (row_index, column_index), cells in selected[slot].items():
+            mirrored = {tuple(-component for component in cell) for cell in cells}
+            observed = selected[partner].get((column_index, row_index), set())
+            if mirrored != observed:
+                raise AssertionError(
+                    "Wigner–Seitz images break Hermitian pairing at "
+                    f"R={tuple(int(value) for value in row)} "
+                    f"pair=({row_index}, {column_index}): {sorted(cells)} -> {sorted(observed)}"
+                )
+    return selected
+
+
+def _assert_conjugate_wigner_seitz(
+    positive: list[dict[tuple[int, int], set[tuple[int, ...]]]],
+    negative: list[dict[tuple[int, int], set[tuple[int, ...]]]],
+    shape: tuple[int, ...],
+) -> None:
+    """The ``s = +1`` images of ``-R`` are the negation of the ``s = -1`` images of ``R``.
+
+    ``fftn`` stores ``t_ij(R)`` at index ``-R``. Placing that coefficient on
+    these negated cells makes the conjugate cardinal evaluation describe the
+    same bond as ``ifft``.
+    """
+    period = np.asarray(shape, dtype=int)
+    centered_axes = []
+    for size in shape:
+        index = np.arange(size)
+        centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
+    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(-1, len(shape))
+    lookup = {tuple(int(value) for value in row): index for index, row in enumerate(mesh)}
+    half = (period + 1) // 2
+    for slot, row in enumerate(mesh):
+        wrapped = np.mod(-row, period)
+        centered = np.where(wrapped < half, wrapped, wrapped - period)
+        partner = lookup[tuple(int(value) for value in centered)]
+        pairs = set(positive[slot]) | set(negative[partner])
+        for pair in pairs:
+            cells = positive[slot].get(pair, set())
+            mirrored = {tuple(-component for component in cell) for cell in cells}
+            observed = negative[partner].get(pair, set())
+            if mirrored != observed:
+                raise AssertionError(
+                    "Conjugate Wigner–Seitz images disagree at "
+                    f"R={tuple(int(value) for value in row)} pair={pair}: "
+                    f"{sorted(cells)} -> {sorted(observed)}"
+                )
+
+
+def _scatter_realspace(
+    coefficients: torch.Tensor,
+    placement: list[tuple[np.ndarray, np.ndarray]] | None,
+    target_indices: tuple[torch.Tensor, ...],
+    enlarged_shape: tuple[int, ...],
+) -> torch.Tensor:
+    """Add each coarse coefficient onto its fine-grid images."""
+    padded = coefficients.new_zeros((*enlarged_shape, *coefficients.shape[-2:]))
+    if placement is None:
+        padded[target_indices] = coefficients
+        return padded
+    orbitals = coefficients.shape[-2:]
+    flat = padded.reshape(-1, *orbitals)
+    values = coefficients.reshape(-1, *orbitals)
+    for fine_index, weight in placement:
+        gate = torch.as_tensor(weight, device=coefficients.device)
+        if not bool(torch.any(gate)):
+            continue
+        gate = gate.to(dtype=values.dtype)
+        if gate.ndim == values.ndim:
+            contribution = values * gate
+        else:
+            contribution = values * gate.reshape(-1, *([1] * (values.ndim - 1)))
+        flat.index_add_(
+            0,
+            torch.as_tensor(fine_index, dtype=torch.long, device=coefficients.device),
+            contribution,
+        )
+    return padded
+
+
 def _rectangular_upsample_data(
     data: torch.Tensor,
     shape: tuple[int, ...],
     scale: tuple[int, ...],
+    *,
+    basis: np.ndarray | None = None,
+    orbital_offsets: np.ndarray | None = None,
 ) -> torch.Tensor:
     """Upsample a rectangular momentum grid without dense Fourier kernels.
 
     This is the FFT equivalent of applying the real cardinal-weight matrix in
     :func:`upsample`.  The two transforms are needed because taking the real
     part of the cardinal kernel averages its positive- and negative-frequency
-    evaluations.  In particular, this preserves the established symmetric
-    treatment of even-grid Nyquist modes.
+    evaluations.  ``ifft`` places ``t(R)`` with Fourier sign ``-1``. ``fftn``
+    stores that same coefficient at ``-R``, so it is placed with sign ``+1``
+    and lands on the negated image.  Using one sign for both evaluations
+    minimum-images ``R`` and ``-R`` as different bonds and halves the hopping.
+    Even-grid Nyquist modes stay split symmetrically across the tied images.
     """
     enlarged_shape = tuple(size * factor for size, factor in zip(shape, scale))
     spatial_axes = tuple(range(len(shape)))
@@ -124,15 +376,26 @@ def _rectangular_upsample_data(
         torch.where(axis < (size + 1) // 2, axis, axis - size) % enlarged_size
         for axis, size, enlarged_size in zip(source_grid, shape, enlarged_shape)
     )
+    placement = None
+    conjugate_placement = None
+    if basis is not None and any(factor != 1 for factor in scale):
+        placement, conjugate_placement = _conjugate_wigner_seitz_placements(
+            shape,
+            scale,
+            np.asarray(basis, dtype=float),
+            orbital_offsets,
+        )
 
     positive_coefficients = torch.fft.ifftn(data, dim=spatial_axes)
-    padded = positive_coefficients.new_zeros((*enlarged_shape, *data.shape[-2:]))
-    padded[target_indices] = positive_coefficients
+    padded = _scatter_realspace(
+        positive_coefficients, placement, target_indices, enlarged_shape
+    )
     interpolated = torch.fft.fftn(padded, dim=spatial_axes)
 
     negative_coefficients = torch.fft.fftn(data, dim=spatial_axes) / old_size
-    padded = negative_coefficients.new_zeros((*enlarged_shape, *data.shape[-2:]))
-    padded[target_indices] = negative_coefficients
+    padded = _scatter_realspace(
+        negative_coefficients, conjugate_placement, target_indices, enlarged_shape
+    )
     interpolated = (
         interpolated + new_size * torch.fft.ifftn(padded, dim=spatial_axes)
     ) / 2
@@ -140,6 +403,132 @@ def _rectangular_upsample_data(
     if not data.is_complex():
         return interpolated.real.to(data.dtype)
     return interpolated
+
+
+def _min_image_parts(value: sy.Expr) -> tuple[int, sy.Expr]:
+    """Cell index and representative of ``value`` in ``(-1/2, 1/2]``."""
+    reduced = sy.nsimplify(value)
+    cell = int(sy.floor(reduced + sy.Rational(1, 2)))
+    return cell, reduced - cell
+
+
+def _sublattice_groups(
+    space: HilbertSpace,
+) -> OrderedDict[tuple[sy.Expr, ...], list[int]] | None:
+    """Group matrix indices by fractional offset.
+
+    Returns ``None`` when any basis state has no spatial offset.  Indices
+    follow ``structure``, which is the matrix-axis order.
+    """
+    groups: OrderedDict[tuple[sy.Expr, ...], list[int]] = OrderedDict()
+    for state, index in space.structure.items():
+        try:
+            offset = cast(U1Basis, state).irrep_of(Offset).fractional()
+        except ValueError:
+            return None
+        key = tuple(sy.nsimplify(offset.rep[axis, 0]) % 1 for axis in range(offset.dim))
+        groups.setdefault(key, []).append(int(index))
+    return groups
+
+
+def _fold_labels_are_unique(space: HilbertSpace, fine_lattice: Lattice) -> bool:
+    """True when scaling every offset into ``fine_lattice`` keeps distinct labels."""
+    folded = []
+    for state, _index in space.structure.items():
+        basis = cast(U1Basis, state)
+        try:
+            offset = basis.irrep_of(Offset)
+        except ValueError:
+            return False
+        folded.append(basis.replace(offset.rebase(fine_lattice).fractional()))
+    return len(set(folded)) == len(folded)
+
+
+def _scaled_separation_reverses(
+    anchor_key: tuple[sy.Expr, ...],
+    partner_key: tuple[sy.Expr, ...],
+    scale: tuple[int, ...],
+) -> tuple[int, ...] | None:
+    """Coarse-cell shift when scaling reverses the stored sublattice bond.
+
+    Blocking can store the long image of a short bond: ``3 * 1/4 = 3/4``,
+    and ``3/4`` is ``-1/4``.  Folding that label writes ``+1/4`` while ``H(k)``
+    still points along ``-1/4``.  A factor that does not reverse the bond,
+    such as ``5 * 1/4 = 5/4`` which reduces to ``+1/4``, returns ``None``.
+    A bond that is already its own minimum image is also left alone, so a
+    primitive cell refined by an odd factor is not regauged.
+    """
+    cells: list[int] = []
+    for axis, factor in enumerate(scale):
+        cell, stored = _min_image_parts(partner_key[axis] - anchor_key[axis])
+        folded = (factor * partner_key[axis]) % 1 - (factor * anchor_key[axis]) % 1
+        _folded_cell, folded_min = _min_image_parts(folded)
+        if sy.simplify(folded_min + stored) != 0:
+            return None
+        cells.append(cell)
+    if all(shift == 0 for shift in cells):
+        return None
+    return tuple(cells)
+
+
+def _restore_inverted_sublattice(
+    data: torch.Tensor,
+    space: HilbertSpace,
+    k_space: MomentumSpace,
+    scale: tuple[int, ...],
+    fine_lattice: Lattice,
+) -> torch.Tensor:
+    """Undo a sublattice inversion left behind by folding coordinates.
+
+    The gauge runs only when the scaled separation is the opposite of the
+    stored minimum image and that image is not the representative already
+    written on the coarse cell.  Exchanging the two sublattices and
+    multiplying the off-diagonal block by the Bloch phase of the dropped
+    coarse cell puts the short bond back on the primitive neighbor.
+    Spaces that do not fold onto unique labels are left unchanged.
+    """
+    groups = _sublattice_groups(space)
+    if groups is None or len(groups) != 2:
+        return data
+    if not _fold_labels_are_unique(space, fine_lattice):
+        return data
+    anchor_key, partner_key = sorted(
+        groups, key=lambda key: sum(float(value) ** 2 for value in key)
+    )
+    anchor = groups[anchor_key]
+    partner = groups[partner_key]
+    if len(anchor) != len(partner):
+        return data
+    cell = _scaled_separation_reverses(anchor_key, partner_key, scale)
+    if cell is None:
+        return data
+
+    count = int(data.shape[-1])
+    order = list(range(count))
+    for left, right in zip(anchor, partner, strict=True):
+        order[left], order[right] = order[right], order[left]
+    permutation = torch.tensor(order, device=data.device)
+    gauged = data.index_select(1, permutation).index_select(2, permutation)
+    if not torch.is_complex(gauged):
+        complex_dtype = torch.complex128 if gauged.dtype == torch.float64 else torch.complex64
+        gauged = gauged.to(complex_dtype)
+
+    coords = torch.zeros((k_space.dim, len(scale)), dtype=torch.float64, device=data.device)
+    for momentum, index in k_space.structure.items():
+        coords[int(index)] = torch.tensor(
+            [float(momentum.rep[axis, 0]) % 1.0 for axis in range(len(scale))],
+            dtype=torch.float64,
+            device=data.device,
+        )
+    phase = torch.exp(
+        -2j * torch.pi * (coords @ torch.tensor(cell, dtype=torch.float64, device=data.device))
+    ).to(gauged.dtype)
+    restored = gauged.clone()
+    for row in anchor:
+        for column in partner:
+            restored[:, row, column] = gauged[:, row, column] * phase
+            restored[:, column, row] = gauged[:, column, row] * phase.conj()
+    return restored
 
 
 def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
@@ -168,6 +557,28 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
     At an even-period boundary, the half-period translation is assigned to the
     negative representative.  This convention is deterministic and generally
     gives the locality-friendly interpolation used for Wannier Hamiltonians.
+    On a non-orthogonal cell the centered cube sticks out through the
+    Wigner–Seitz boundary.  The blocked sublattice is restored on the coarse
+    mesh first: a reversed ``3/4`` bond is exchanged and multiplied by the
+    Bloch phase of the dropped coarse cell, so the orbital separation that
+    enters the minimum-image search is the refined ``1/4``.  Each matrix
+    element is then shared equally over every shortest image of the decay-scan
+    bond ``-R + τ_j - τ_i``, ties included.  The conjugate cardinal evaluation
+    stores that coefficient at ``-R`` and is placed with the opposite Fourier
+    sign, so both evaluations describe one bond.  The centered representative
+    is not privileged: on an even mesh it is not the negative of its partner,
+    and keeping it whole breaks ``H_ij(R) = H_ji(-R)†``.  Coarse-grid values of
+    the gauged Hamiltonian are unchanged by the image search, because every
+    accepted image differs from the centered cell by a supercell translation.
+
+    Blocking can invert a two-site bond: ``3 * 1/4 = 3/4`` is the long
+    representative of ``-1/4``, while ``5 * 1/4 = 5/4`` reduces to ``+1/4``
+    and does not reverse.  Folding a reversed label without changing ``H(k)``
+    points the short bond at the wrong neighbor.  When the folded labels stay
+    unique and the scaled separation is the opposite of the stored minimum
+    image, the matrix is conjugated by the sublattice exchange and the Bloch
+    phase of that coarse cell.  Bonds already in the minimum image, and
+    supercell images that still share a primitive site, are not regauged.
 
     Parameters
     ----------
@@ -187,8 +598,9 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
         Offsets are reduced into that primitive cell when every basis label
         stays unique, so a courier at ``0`` and ``3/4`` becomes ``0`` and
         ``1/4``.  Supercell images that would share one primitive site keep
-        their cell index.  Complex input keeps its dtype; real input is
-        returned in its original real dtype.
+        their cell index.  Complex input keeps its dtype.  Real input stays
+        real unless the odd-scale sublattice isometry applies, in which case
+        the Bloch phase promotes the matrix to complex.
 
     Notes
     -----
@@ -343,9 +755,21 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
 
     if rectangular_shape is not None:
         matrix_shape = tuple(tensor.data.shape[1:])
-        grid_data = tensor.data.reshape(*rectangular_shape, *matrix_shape)
+        coarse_space = cast(HilbertSpace, tensor.dims[1])
+        gauged = _restore_inverted_sublattice(
+            tensor.data,
+            coarse_space,
+            k_space,
+            scale,
+            fine_lattice,
+        )
+        fine_basis = np.array(refined_basis.evalf(), dtype=float)
         interpolated = _rectangular_upsample_data(
-            grid_data, rectangular_shape, scale
+            gauged.reshape(*rectangular_shape, *matrix_shape),
+            rectangular_shape,
+            scale,
+            basis=fine_basis,
+            orbital_offsets=_scaled_orbital_offsets(coarse_space, scale),
         ).reshape(-1, *matrix_shape)
         return Tensor(
             data=interpolated,
@@ -399,9 +823,16 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
     # sign only; complex interpolation coefficients then turn Hermitian input
     # blocks non-Hermitian between samples.  Real cardinal weights interpolate
     # every original block exactly while preserving conjugation relations.
+    gauged = _restore_inverted_sublattice(
+        tensor.data,
+        cast(HilbertSpace, tensor.dims[1]),
+        k_space,
+        scale,
+        fine_lattice,
+    )
     weights = (new_kernel @ old_kernel.conj().T).real / k_space.dim
     interpolated = torch.einsum(
-        "nk,kab->nab", weights.to(tensor.data.dtype), tensor.data
+        "nk,kab->nab", weights.to(gauged.dtype), gauged
     )
     return Tensor(
         data=interpolated,

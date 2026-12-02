@@ -345,6 +345,384 @@ def test_upsample_reduces_unique_courier_centers_into_the_primitive_cell():
     assert int(torch.count_nonzero(represented.data.abs() > 1e-8)) == bands.dim
 
 
+def test_upsample_odd_scale_restores_inverted_diamond_neighbor():
+    """Folding ``3/4`` back to ``1/4`` must keep the short bond at distance ``sqrt(3)/4``.
+
+    The Bloch matrix element ``exp(-2πi k·(1,1,1))`` is the blocked-cell image
+    of that neighbor when ``B`` sits at ``3/4``.  After the odd-scale isometry
+    the same amplitude sits on a primitive nearest-neighbor vector.
+    """
+    half = sy.Rational(1, 2)
+    three_quarters = sy.Rational(3, 4)
+    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
+    coarse = Lattice(
+        basis=fcc * 3,
+        unit_cell={
+            "A": ImmutableDenseMatrix([0, 0, 0]),
+            "B": ImmutableDenseMatrix([three_quarters, three_quarters, three_quarters]),
+        },
+        shape=(4, 4, 4),
+    )
+    k_space = brillouin_zone(coarse.dual)
+    bands = HilbertSpace.new(
+        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
+    )
+    coords = np.zeros((k_space.dim, 3), dtype=float)
+    for momentum, index in k_space.structure.items():
+        coords[int(index)] = [float(momentum.rep[axis, 0]) for axis in range(3)]
+    phase = np.exp(-2j * np.pi * coords @ np.ones(3))
+    data = np.zeros((k_space.dim, 2, 2), dtype=complex)
+    data[:, 0, 1] = phase
+    data[:, 1, 0] = np.conjugate(phase)
+
+    result = upsample(
+        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)),
+        (3, 3, 3),
+    )
+
+    refined = result.dims[0].extract(Lattice)
+    shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
+    cube = result.data.detach().cpu().numpy().reshape(*shape, 2, 2)
+    hop = np.fft.fftshift(np.fft.ifftn(cube, axes=(0, 1, 2)), axes=(0, 1, 2))
+    center = np.array(shape) // 2
+    grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
+    amplitude = np.abs(hop.reshape(-1, 2, 2)[:, 0, 1])
+    sample = int(np.argmax(amplitude))
+    shift = grid[:, sample]
+    # qten's ``F H F†`` stores a translation ``-a`` at Fourier index ``+a``.
+    tau_b = np.full(3, 0.25)
+    delta = -shift + tau_b
+    basis = np.array(refined.basis.evalf(), dtype=float)
+    distance = float(np.linalg.norm(basis @ delta))
+    assert amplitude[sample] == pytest.approx(1.0, abs=1e-8)
+    assert distance == pytest.approx(np.sqrt(3) / 4, abs=1e-8)
+
+
+def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
+    """A 16³ FCC cell at ``(6,6,6)`` is shorter through a neighboring supercell.
+
+    The rectangular box reports length ``6√3``. The nearest image has length
+    ``√44``. Upsampling must put the fine-grid weight on that image, while
+    the original coarse momenta keep the input values.
+    """
+    half = sy.Rational(1, 2)
+    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
+    coarse = Lattice(
+        basis=fcc,
+        unit_cell={"A": ImmutableDenseMatrix([0, 0, 0])},
+        shape=(16, 16, 16),
+    )
+    k_space = brillouin_zone(coarse.dual)
+    bands = HilbertSpace.new([_mode(coarse.unit_cell["A"])])
+    coords = np.zeros((k_space.dim, 3), dtype=float)
+    for momentum, index in k_space.structure.items():
+        coords[int(index)] = [float(momentum.rep[axis, 0]) for axis in range(3)]
+    cell = np.array([6.0, 6.0, 6.0])
+    data = np.exp(-2j * np.pi * coords @ cell).reshape(-1, 1, 1)
+
+    result = upsample(
+        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)),
+        (3, 3, 3),
+    )
+
+    old_values = {str(point): data[i, 0, 0] for i, point in enumerate(k_space.elements())}
+    for index, point in enumerate(result.dims[0].elements()):
+        if str(point) in old_values:
+            assert result.data[index, 0, 0].item() == pytest.approx(
+                old_values[str(point)], abs=1e-8
+            )
+    refined = result.dims[0].extract(Lattice)
+    shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
+    cube = result.data.detach().cpu().numpy().reshape(*shape, 1, 1)
+    hop = np.fft.fftshift(np.fft.ifftn(cube[..., 0, 0], axes=(0, 1, 2)))
+    center = np.array(shape) // 2
+    grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
+    amplitude = np.abs(hop.reshape(-1))
+    basis = np.array(fcc.evalf(), dtype=float)
+    distance = np.linalg.norm(basis @ grid, axis=0)
+    sample = int(np.argmax(amplitude))
+    assert distance[sample] == pytest.approx(np.sqrt(44.0), abs=1e-6)
+    assert float(np.max(distance[amplitude > 0.1])) < 7.0
+
+
+def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
+    from qten.bands import _wigner_seitz_placement
+
+    half = 0.5
+    fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
+    blocked = 3.0 * fcc
+    placement = _wigner_seitz_placement((4, 4, 4), (3, 3, 3), blocked)
+    corner = _centered_slot((4, 4, 4), (1, 1, 1))
+    assert _placement_weight(placement, corner) == pytest.approx(1.0)
+    copies = _image_count(placement, corner)
+    assert copies > 1
+    rectangular_tie = np.ravel_multi_index((1, 1, 1), (12, 12, 12))
+    assert _weight_on_fine_index(placement, corner, rectangular_tie) == pytest.approx(1.0 / copies)
+
+    far = _wigner_seitz_placement((16, 16, 16), (3, 3, 3), fcc)
+    slot = _centered_slot((16, 16, 16), (6, 6, 6))
+    assert _placement_weight(far, slot) == pytest.approx(1.0)
+    assert _image_count(far, slot) == 3
+    rectangular = np.ravel_multi_index((6, 6, 6), (48, 48, 48))
+    assert _weight_on_fine_index(far, slot, rectangular) == pytest.approx(0.0)
+    assert _weight_on_fine_index(far, slot, _fine_index((6, -10, 6), (48, 48, 48))) == pytest.approx(
+        1.0 / 3.0
+    )
+
+
+def test_orbital_offset_moves_a_lattice_tie_onto_the_shorter_bond():
+    """``-R + τ`` can be shorter than every image of the bare cell ``R``."""
+    from qten.bands import _wigner_seitz_placement
+
+    half = 0.5
+    fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
+    offsets = np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]])
+    placement = _wigner_seitz_placement((8, 8, 8), (3, 3, 3), fcc, offsets)
+    cell = (-4, -4, -2)
+    slot = _centered_slot((8, 8, 8), cell)
+    assert _pair_weight(placement, slot, 0, 1) == pytest.approx(1.0)
+    rectangular = _fine_index(cell, (24, 24, 24))
+    assert _pair_weight_on_index(placement, slot, 0, 1, rectangular) == pytest.approx(0.0)
+    short = _fine_index((-4, 4, -2), (24, 24, 24))
+    assert _pair_weight_on_index(placement, slot, 0, 1, short) > 0.0
+
+
+def test_upsample_folds_the_restored_bond_with_the_orbital_offset():
+    """Restoration on the coarse mesh, then a minimum image that includes ``τ``.
+
+    The input phase is chosen so the gauged AB block sits on a cell whose
+    cube image is strictly longer than ``-R + 1/4``. The fine-grid peak has
+    to land on that shorter image.
+    """
+    half = sy.Rational(1, 2)
+    quarter = sy.Rational(1, 4)
+    three_quarters = sy.Rational(3, 4)
+    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
+    coarse = Lattice(
+        basis=fcc * 3,
+        unit_cell={
+            "A": ImmutableDenseMatrix([0, 0, 0]),
+            "B": ImmutableDenseMatrix([three_quarters, three_quarters, three_quarters]),
+        },
+        shape=(8, 8, 8),
+    )
+    k_space = brillouin_zone(coarse.dual)
+    bands = HilbertSpace.new(
+        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
+    )
+    coords = np.zeros((k_space.dim, 3), dtype=float)
+    for momentum, index in k_space.structure.items():
+        coords[int(index)] = [float(momentum.rep[axis, 0]) for axis in range(3)]
+    phase_cell = np.array([5.0, 5.0, 3.0])
+    data = np.zeros((k_space.dim, 2, 2), dtype=complex)
+    data[:, 0, 1] = np.exp(-2j * np.pi * coords @ phase_cell)
+    data[:, 1, 0] = np.conjugate(data[:, 0, 1])
+    tensor = Tensor(data=torch.tensor(data), dims=(k_space, bands, bands))
+
+    from qten.bands import _restore_inverted_sublattice
+
+    fine = Lattice(
+        basis=fcc,
+        unit_cell={
+            "A": ImmutableDenseMatrix([0, 0, 0]),
+            "B": ImmutableDenseMatrix([quarter, quarter, quarter]),
+        },
+        shape=(24, 24, 24),
+    )
+    restored = _restore_inverted_sublattice(
+        tensor.data, bands, k_space, (3, 3, 3), fine
+    ).detach().cpu().numpy()
+    coarse_hop = np.fft.ifftn(restored.reshape(8, 8, 8, 2, 2)[..., 0, 1], axes=(0, 1, 2))
+    peak = np.unravel_index(int(np.argmax(np.abs(coarse_hop))), coarse_hop.shape)
+    centered = np.array([index if index < 4 else index - 8 for index in peak], dtype=float)
+
+    result = upsample(tensor, (3, 3, 3))
+    refined = result.dims[0].extract(Lattice)
+    shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
+    cube = result.data.detach().cpu().numpy().reshape(*shape, 2, 2)
+    fine_hop = np.fft.fftshift(np.fft.ifftn(cube[..., 0, 1], axes=(0, 1, 2)), axes=(0, 1, 2))
+    center = np.array(shape) // 2
+    grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
+    amplitude = np.abs(fine_hop.reshape(-1))
+    basis = np.array(fcc.evalf(), dtype=float)
+    tau = np.full(3, 0.25)
+    distance = np.linalg.norm(basis @ (-grid + tau.reshape(3, 1)), axis=0)
+    sample = int(np.argmax(amplitude))
+    images = [
+        np.linalg.norm(basis @ (-(centered + 8.0 * np.array(shift)) + tau))
+        for shift in np.stack(
+            np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij"),
+            axis=-1,
+        ).reshape(-1, 3)
+    ]
+    assert min(images) < np.linalg.norm(basis @ (-centered + tau)) - 0.2
+    assert distance[sample] == pytest.approx(min(images), abs=1e-6)
+
+
+def test_upsample_keeps_an_interior_111_bond_and_drops_the_exterior_images():
+    """An even mesh must not halve ``(A, B, R)`` by minimum-imaging ``-R`` apart.
+
+    The blocked gauge puts the interior bond ``(-7/4, -7/4, -7/4)`` on coarse
+    cell ``(2, 2, 2)`` and the exterior bonds on ``(-2, -2, -2)`` and
+    ``(3, 3, 3)``. Both Fourier evaluations have to describe the interior bond,
+    so its amplitude stays whole while the two exterior shells are folded away.
+    """
+    half = sy.Rational(1, 2)
+    three_quarters = sy.Rational(3, 4)
+    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
+    coarse = Lattice(
+        basis=fcc * 3,
+        unit_cell={
+            "A": ImmutableDenseMatrix([0, 0, 0]),
+            "B": ImmutableDenseMatrix([three_quarters, three_quarters, three_quarters]),
+        },
+        shape=(8, 8, 8),
+    )
+    k_space = brillouin_zone(coarse.dual)
+    bands = HilbertSpace.new(
+        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
+    )
+    coords = np.zeros((k_space.dim, 3), dtype=float)
+    for momentum, index in k_space.structure.items():
+        coords[int(index)] = [float(momentum.rep[axis, 0]) for axis in range(3)]
+    # Pre-gauge cells. Restoration shifts AB by ``-(1, 1, 1)``.
+    planted = (
+        ((-1.0, -1.0, -1.0), 0.02415),
+        ((3.0, 3.0, 3.0), 0.013),
+        ((-2.0, -2.0, -2.0), 0.011),
+        ((-3.0, 1.0, 1.0), 0.007),
+    )
+    data = np.zeros((k_space.dim, 2, 2), dtype=complex)
+    for cell, amplitude in planted:
+        phase = np.exp(-2j * np.pi * coords @ np.asarray(cell, dtype=float))
+        data[:, 0, 1] += amplitude * phase
+        data[:, 1, 0] += np.conjugate(amplitude * phase)
+    result = upsample(Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)), (3, 3, 3))
+
+    residual = torch.linalg.norm(result.data - result.data.mH) / torch.linalg.norm(result.data)
+    assert float(residual) < 1e-14
+    refined = result.dims[0].extract(Lattice)
+    shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
+    cube = result.data.detach().cpu().numpy().reshape(*shape, 2, 2)
+    hop = np.fft.fftshift(np.fft.ifftn(cube[..., 0, 1], axes=(0, 1, 2)), axes=(0, 1, 2))
+    center = np.array(shape) // 2
+    grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
+    basis = np.array(fcc.evalf(), dtype=float)
+    cart = basis @ (-grid + 0.25)
+    distance = np.linalg.norm(cart, axis=0)
+    amplitude = np.abs(hop.reshape(-1))
+    direction = np.ones(3) / np.sqrt(3.0)
+    on_axis = np.abs(direction @ (cart / np.maximum(distance, 1e-12))) > 0.999
+
+    def shell(length: float) -> float:
+        mask = on_axis & (np.abs(distance - length) < 5e-4)
+        if not np.any(mask):
+            return 0.0
+        return float(np.max(amplitude[mask]))
+
+    root = float(np.sqrt(3.0))
+    assert shell(1.75 * root) == pytest.approx(0.02415, abs=1e-8)
+    assert shell(2.25 * root) < 1e-14
+    assert shell(2.75 * root) < 1e-14
+
+
+def _pair_weight(placement, slot, row, column):
+    return float(sum(weight[slot, row, column] for _fine, weight in placement))
+
+
+def _pair_weight_on_index(placement, slot, row, column, fine_index):
+    total = 0.0
+    for fine, weight in placement:
+        if int(fine[slot]) == int(fine_index):
+            total += float(weight[slot, row, column])
+    return total
+
+
+def _fine_index(cell, enlarged):
+    wrapped = tuple(int(component) % size for component, size in zip(cell, enlarged))
+    return int(np.ravel_multi_index(wrapped, enlarged))
+
+
+def _centered_slot(shape, cell):
+    axes = []
+    for size in shape:
+        index = np.arange(size)
+        axes.append(np.where(index < (size + 1) // 2, index, index - size))
+    mesh = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, len(shape))
+    hits = np.flatnonzero(np.all(mesh == np.asarray(cell), axis=1))
+    assert hits.size == 1
+    return int(hits[0])
+
+
+def _placement_weight(placement, slot):
+    return float(sum(weight[slot] for _fine, weight in placement))
+
+
+def _image_count(placement, slot):
+    return sum(bool(weight[slot] > 0.0) for _fine, weight in placement)
+
+
+def _weight_on_fine_index(placement, slot, fine_index):
+    total = 0.0
+    for fine, weight in placement:
+        if int(fine[slot]) == int(fine_index):
+            total += float(weight[slot])
+    return total
+
+
+def _diamond_ab_mesh(separation, shape):
+    """Two-site FCC mesh with ``B`` displaced by ``separation`` along [111]."""
+    half = sy.Rational(1, 2)
+    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
+    coarse = Lattice(
+        basis=fcc,
+        unit_cell={
+            "A": ImmutableDenseMatrix([0, 0, 0]),
+            "B": ImmutableDenseMatrix([separation, separation, separation]),
+        },
+        shape=shape,
+    )
+    k_space = brillouin_zone(coarse.dual)
+    bands = HilbertSpace.new(
+        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
+    )
+    return k_space, bands
+
+
+def test_upsample_scale_five_does_not_exchange_unreversed_diamond_bond():
+    """``5 * 1/4`` reduces to ``+1/4``, so the sublattices must stay put."""
+    k_space, bands = _diamond_ab_mesh(sy.Rational(1, 4), (2, 2, 2))
+    data = np.zeros((k_space.dim, 2, 2), dtype=np.float64)
+    data[:, 0, 1] = 1.0
+    data[:, 1, 0] = 1.0
+    result = upsample(
+        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)),
+        (5, 5, 5),
+    )
+
+    assert result.data.dtype == torch.float64
+    expected = torch.ones(result.dims[0].dim, dtype=torch.float64)
+    assert torch.allclose(result.data[:, 0, 1], expected, atol=1e-12)
+    offsets = [state.irrep_of(Offset).fractional() for state in result.dims[1].elements()]
+    assert {tuple(offset.rep) for offset in offsets} == {
+        tuple(ImmutableDenseMatrix([0, 0, 0])),
+        tuple(ImmutableDenseMatrix([sy.Rational(1, 4)] * 3)),
+    }
+
+
+def test_upsample_identity_scale_keeps_long_representative():
+    """Scale ``1`` must not exchange a bond that blocking has not reversed."""
+    k_space, bands = _diamond_ab_mesh(sy.Rational(3, 4), (2, 2, 2))
+    data = np.zeros((k_space.dim, 2, 2), dtype=np.float64)
+    data[:, 0, 1] = 1.0
+    data[:, 1, 0] = 1.0
+    source = Tensor(data=torch.tensor(data), dims=(k_space, bands, bands))
+    result = upsample(source, (1, 1, 1))
+
+    assert result.data.dtype == torch.float64
+    assert torch.allclose(result.data, source.data, atol=1e-12)
+
+
 def test_upsample_is_available_from_ops():
     from qten.ops import upsample as ops_upsample
 

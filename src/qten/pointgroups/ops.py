@@ -1815,12 +1815,37 @@ def _same_momentum(left: Momentum, right: Momentum) -> bool:
 
 
 def _momentum_rep_key(k: Momentum) -> tuple[Any, ...]:
-    frac = k.fractional()
+    """Exact fractional coordinates used to match mesh momenta with HSPs.
+
+    Brillouin-zone samples are already rationals in ``[0, 1)``. Skipping
+    ``simplify`` / ``nsimplify`` on that path keeps a full-mesh lookup from
+    walking SymPy once per k-point. Symbolic or floating entries still go
+    through ``nsimplify`` so the key stays the same.
+    """
+    rep = k.rep
+    raw = [rep[axis, 0] for axis in range(rep.rows)]
+    if all(getattr(value, "is_Rational", False) and 0 <= value < 1 for value in raw):
+        values = raw
+    else:
+        frac = k.fractional()
+        values = [frac.rep[axis, 0] for axis in range(frac.rep.rows)]
     entries = []
-    for j in range(frac.space.dim):
-        value = sy.nsimplify(sy.simplify(frac.rep[j, 0]))
+    for value in values:
+        if not getattr(value, "is_Rational", False):
+            value = sy.nsimplify(sy.simplify(value))
         entries.append(0 if value == 0 else value)
     return tuple(entries)
+
+
+_LITTLE_GROUP_CACHE: dict[tuple[Any, ...], tuple[Any, Any]] = {}
+
+
+def _little_group_cache_key(group: FinitePointGroup, k: Momentum) -> tuple[Any, ...]:
+    basis = k.space.basis
+    basis_key = tuple(
+        tuple(basis[row, col] for col in range(basis.cols)) for row in range(basis.rows)
+    )
+    return (id(group), basis_key, _momentum_rep_key(k))
 
 
 def little_group(group: FinitePointGroup, k: Momentum) -> FinitePointGroup:
@@ -1847,6 +1872,10 @@ def little_group(group: FinitePointGroup, k: Momentum) -> FinitePointGroup:
     FinitePointGroup
         The little group at `k`, with the same `axes` and `spin` as `group`.
     """
+    cache_key = _little_group_cache_key(group, k)
+    cached = _LITTLE_GROUP_CACHE.get(cache_key)
+    if cached is not None and cached[0] is group:
+        return cached[1]
     target = k.fractional()
     members = [
         element
@@ -1855,7 +1884,9 @@ def little_group(group: FinitePointGroup, k: Momentum) -> FinitePointGroup:
     ]
     if not members:
         raise ValueError(f"No little-group elements stabilize {k}.")
-    return _subgroup_from_members(group, members)
+    result = _subgroup_from_members(group, members)
+    _LITTLE_GROUP_CACHE[cache_key] = (group, result)
+    return result
 
 
 def _unit_cell_space(region: HilbertSpace) -> HilbertSpace:
