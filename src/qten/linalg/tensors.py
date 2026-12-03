@@ -77,7 +77,7 @@ from typing import (
 )
 from typing_extensions import override
 from contextlib import ContextDecorator
-from functools import wraps, reduce
+from functools import lru_cache, wraps, reduce
 from itertools import product
 import string
 from numbers import Number
@@ -88,6 +88,7 @@ from collections import OrderedDict
 import builtins
 
 from multimethod import DispatchError, multimethod
+import numpy as np
 import torch
 
 from ..abstracts import Convertible, HasKroneckerProduct, Operable
@@ -727,6 +728,36 @@ class Tensor(
             Functional form with the same behavior.
         """
         return abs(self)
+
+    def square(self) -> Self:
+        """Return the element-wise square, preserving dims."""
+        return square(self)
+
+    def exp(self) -> Self:
+        """Return the element-wise exponential, preserving dims."""
+        return exp(self)
+
+    def sqrt(self) -> Self:
+        """Return the element-wise square root, preserving dims."""
+        return sqrt(self)
+
+    def rsqrt(self) -> Self:
+        """Return the element-wise reciprocal square root, preserving dims."""
+        return rsqrt(self)
+
+    def clamp(
+        self,
+        min: float | None = None,
+        max: float | None = None,
+    ) -> Self:
+        """Clamp each entry into ``[min, max]``, preserving dims."""
+        return clamp(self, min=min, max=max)
+
+    def sum(
+        self, dim: Optional[Union[int, Tuple[int, ...]]] = None
+    ) -> Union[Self, "Tensor"]:
+        """Sum over ``dim``, removing those symbolic axes. ``None`` sums everything."""
+        return sum(self, dim)
 
     def permute(self, *order: Union[int, Sequence[int]]) -> Self:
         """
@@ -1682,6 +1713,19 @@ class Tensor(
         all other cases, indexing is applied step-by-step so QTen can preserve
         per-axis [`StateSpace`][qten.symbolics.state_space.StateSpace] semantics.
         """
+        chosen = key if isinstance(key, Tensor) else None
+        if (
+            chosen is None
+            and isinstance(key, tuple)
+            and len(key) == 1
+            and isinstance(key[0], Tensor)
+        ):
+            chosen = key[0]
+        if chosen is not None and chosen.data.dtype != torch.bool:
+            index_data = chosen.data
+            if index_data.device != self.data.device:
+                index_data = index_data.to(self.data.device)
+            return Tensor(data=self.data[index_data], dims=chosen.dims + self.dims[1:])
         if not isinstance(key, tuple):
             key = (key,)
         compiled = TensorIndexing(self.dims, key).compile()
@@ -2257,6 +2301,69 @@ def _promote_einsum_operands(operands: Sequence[Tensor]) -> tuple[Tensor, ...]:
     return tuple(promoted)
 
 
+@lru_cache(maxsize=256)
+def _einsum_layout(
+    equation: str,
+) -> tuple[tuple[tuple[str, ...], ...], tuple[str, ...]] | None:
+    """Parse an einsum equation. ``None`` means the ellipsis path stays slow."""
+    if "." in equation:
+        return None
+    if "->" in equation:
+        lhs, rhs = equation.split("->", 1)
+        output_term: str | None = rhs.strip()
+    else:
+        lhs = equation
+        output_term = None
+    parsed: list[tuple[str, ...]] = []
+    for term in (piece.strip() for piece in lhs.split(",")):
+        labels, ellipsis_pos = _parse_einsum_term(term)
+        if ellipsis_pos is not None:
+            return None
+        parsed.append(tuple(labels))
+    if output_term is None:
+        counts: dict[str, int] = {}
+        for labels in parsed:
+            for label in labels:
+                counts[label] = counts.get(label, 0) + 1
+        output = tuple(sorted(label for label, count in counts.items() if count == 1))
+    else:
+        labels, ellipsis_pos = _parse_einsum_term(output_term)
+        if ellipsis_pos is not None:
+            return None
+        output = tuple(labels)
+    return tuple(parsed), output
+
+
+def _einsum_ready(
+    equation: str,
+    operands: tuple[Tensor, ...],
+) -> Tensor | None:
+    """Dispatch ``torch.einsum`` when every shared label is the same space object."""
+    layout = _einsum_layout(equation)
+    if layout is None or not operands:
+        return None
+    terms, output = layout
+    if len(terms) != len(operands):
+        return None
+    device = operands[0].data.device
+    bound: dict[str, StateSpace] = {}
+    for term, operand in zip(terms, operands, strict=True):
+        if operand.data.device != device or len(term) != operand.rank():
+            return None
+        for label, dim in zip(term, operand.dims, strict=True):
+            if isinstance(dim, BroadcastSpace):
+                return None
+            previous = bound.get(label)
+            if previous is None:
+                bound[label] = dim
+            elif previous is not dim:
+                return None
+    if any(label not in bound for label in output):
+        return None
+    data = torch.einsum(equation, *(operand.data for operand in operands))
+    return Tensor(data=data, dims=tuple(bound[label] for label in output))
+
+
 def einsum(equation: str, *operands: Tensor) -> Tensor:
     r"""
     Contract tensors with Einstein summation while aligning symbolic dims.
@@ -2475,6 +2582,9 @@ def einsum(equation: str, *operands: Tensor) -> Tensor:
     [`align`][qten.linalg.tensors.align]
         Axis-alignment primitive used to reconcile same-labeled symbolic dims.
     """
+    ready = _einsum_ready(equation, operands)
+    if ready is not None:
+        return ready
     (
         normalized_equation,
         expanded_terms,
@@ -2607,7 +2717,30 @@ def kron(left: Tensor, right: Tensor) -> Tensor:
     return Tensor(data=torch.kron(left.data, right.data), dims=new_dims)
 
 
-@auto_promote
+def _matmul_ready(left: Tensor, right: Tensor) -> Tensor | None:
+    """Batched matmul when the contraction axis is one object and batches broadcast."""
+    if left.rank() < 2 or right.rank() < 2 or left.rank() != right.rank():
+        return None
+    if (
+        left.data.device != right.data.device
+        or left.data.dtype != right.data.dtype
+        or left.dims[-1] is not right.dims[-2]
+    ):
+        return None
+    batch: list[StateSpace] = []
+    for left_dim, right_dim in zip(left.dims[:-2], right.dims[:-2], strict=True):
+        if left_dim is right_dim:
+            batch.append(left_dim)
+        elif isinstance(left_dim, BroadcastSpace):
+            batch.append(right_dim)
+        elif isinstance(right_dim, BroadcastSpace):
+            batch.append(left_dim)
+        else:
+            return None
+    data = torch.matmul(left.data, right.data)
+    return Tensor(data=data, dims=tuple(batch) + (left.dims[-2], right.dims[-1]))
+
+
 def matmul(left: Tensor, right: Tensor) -> Tensor:
     """
     Perform matrix multiplication between two Tensors with StateSpace-aware
@@ -2667,6 +2800,16 @@ def matmul(left: Tensor, right: Tensor) -> Tensor:
         If either operand is 0D or any StateSpace alignment fails during the
         broadcast or contraction alignment steps.
     """
+    hit = _matmul_ready(left, right)
+    if hit is not None:
+        return hit
+    common_dtype = torch.promote_types(left.data.dtype, right.data.dtype)
+    if left.data.dtype != common_dtype:
+        left = replace(left, data=left.data.to(common_dtype))
+    if right.data.dtype != common_dtype:
+        right = replace(right, data=right.data.to(common_dtype))
+    if left.data.device != right.data.device:
+        left, right = _promote_to_device(left, right)
     left_rank = left.rank()
     right_rank = right.rank()
 
@@ -2731,6 +2874,27 @@ def _(left: Tensor, right: Tensor) -> Tensor:
     return matmul(left, right)
 
 
+def _broadcast_binary(left: Tensor, right: Tensor, op: Callable) -> Tensor | None:
+    """Native broadcast when each axis matches by identity or a ``BroadcastSpace``.
+
+    ``None`` means the caller must keep the direct-sum or alignment path.
+    Devices are compared on the storage, without building a ``Device``.
+    """
+    if left.rank() != right.rank() or left.data.device != right.data.device:
+        return None
+    out_dims: list[StateSpace] = []
+    for left_dim, right_dim in zip(left.dims, right.dims, strict=True):
+        if left_dim is right_dim:
+            out_dims.append(left_dim)
+        elif isinstance(left_dim, BroadcastSpace):
+            out_dims.append(right_dim)
+        elif isinstance(right_dim, BroadcastSpace):
+            out_dims.append(left_dim)
+        else:
+            return None
+    return replace(left, data=op(left.data, right.data), dims=tuple(out_dims))
+
+
 def _match_dims_for_tensoradd(left: Tensor, right: Tensor) -> Tuple[Tensor, Tensor]:
     if left.rank() > right.rank():
         right = promote_rank(right, left.rank())
@@ -2740,7 +2904,6 @@ def _match_dims_for_tensoradd(left: Tensor, right: Tensor) -> Tuple[Tensor, Tens
 
 
 @Operable.__add__.register
-@auto_promote
 def _(left: Tensor, right: Tensor) -> Tensor:
     """
     Add two tensors with the same order of dimensions.
@@ -2761,6 +2924,16 @@ def _(left: Tensor, right: Tensor) -> Tensor:
         The resulting tensor on the union of StateSpaces, preserving the
         concrete type of `left`.
     """
+    hit = _broadcast_binary(left, right, torch.add)
+    if hit is not None:
+        return hit
+    common_dtype = torch.promote_types(left.data.dtype, right.data.dtype)
+    if left.data.dtype != common_dtype:
+        left = replace(left, data=left.data.to(common_dtype))
+    if right.data.dtype != common_dtype:
+        right = replace(right, data=right.data.to(common_dtype))
+    if left.data.device != right.data.device:
+        left, right = _promote_to_device(left, right)
     left, right = _match_dims_for_tensoradd(left, right)
 
     # Calculate merged dimensions once using the shared union helper.
@@ -3183,6 +3356,9 @@ def _(left: Tensor, right: Tensor) -> Tensor:
     Tensor
         The resulting tensor after subtraction.
     """
+    hit = _broadcast_binary(left, right, torch.sub)
+    if hit is not None:
+        return hit
     return left + (-right)
 
 
@@ -3480,6 +3656,181 @@ def abs(tensor: TensorType) -> TensorType:
     magnitude tensor following PyTorch semantics.
     """
     return replace(tensor, data=cast(T, tensor.data.abs()))
+
+
+def offset(tensor: TensorType, value: complex | float) -> TensorType:
+    """Element-wise ``tensor + value``. This does not add ``value`` to the diagonal."""
+    return replace(tensor, data=cast(T, tensor.data + value))
+
+
+def _numeric_pair(left: Tensor, right: Tensor) -> bool:
+    """True when both tensors already share axes, shape, dtype, and device."""
+    return (
+        left.dims == right.dims
+        and left.data.shape == right.data.shape
+        and left.data.dtype == right.data.dtype
+        and left.data.device == right.data.device
+    )
+
+
+def multiply(left: Tensor, right: Tensor) -> Tensor:
+    """Element-wise product with symbolic broadcast. Spaces are not direct-summed."""
+    hit = _broadcast_binary(left, right, torch.mul)
+    if hit is not None:
+        return hit
+    return _tensor_comparison_op(left, right, torch.mul)
+
+
+def divide(left: Tensor, right: Tensor) -> Tensor:
+    """Element-wise quotient with symbolic broadcast. ``/`` stays unimplemented."""
+    hit = _broadcast_binary(left, right, torch.div)
+    if hit is not None:
+        return hit
+    return _tensor_comparison_op(left, right, torch.div)
+
+
+def square(tensor: TensorType) -> TensorType:
+    """Element-wise square. Symbolic dims are unchanged."""
+    return replace(tensor, data=cast(T, tensor.data.square()))
+
+
+def exp(tensor: TensorType) -> TensorType:
+    """Element-wise exponential. Symbolic dims are unchanged."""
+    return replace(tensor, data=cast(T, tensor.data.exp()))
+
+
+def sqrt(tensor: TensorType) -> TensorType:
+    """Element-wise square root. Symbolic dims are unchanged."""
+    return replace(tensor, data=cast(T, tensor.data.sqrt()))
+
+
+def rsqrt(tensor: TensorType) -> TensorType:
+    """Element-wise reciprocal square root. Symbolic dims are unchanged."""
+    return replace(tensor, data=cast(T, tensor.data.rsqrt()))
+
+
+def clamp(
+    tensor: TensorType,
+    min: float | None = None,
+    max: float | None = None,
+) -> TensorType:
+    """Clamp entries into ``[min, max]``. Symbolic dims are unchanged."""
+    return replace(tensor, data=cast(T, tensor.data.clamp(min=min, max=max)))
+
+
+def atan2(y: Tensor, x: Tensor) -> Tensor:
+    """Element-wise ``atan2(y, x)`` on tensors with the same dims."""
+    if y.dims != x.dims:
+        raise ValueError(f"atan2 dims {y.dims} and {x.dims} differ.")
+    return Tensor(data=torch.atan2(y.data, x.data), dims=y.dims)
+
+
+def zeros_like(tensor: TensorType) -> TensorType:
+    """Zero tensor with the same data shape, dtype, device, and dims."""
+    return replace(tensor, data=cast(T, torch.zeros_like(tensor.data)))
+
+
+def sum(
+    tensor: TensorType, dim: Optional[Union[int, Tuple[int, ...]]] = None
+) -> Union[TensorType, Tensor]:
+    """Sum over one or more axes and drop those dims. ``dim=None`` sums all axes."""
+    if dim is None:
+        return cast(
+            TensorType,
+            _wrap_tensor_result(
+                tensor, data=tensor.data.sum(), dims=(), preserve_strict=False
+            ),
+        )
+    rank_ = tensor.rank()
+    dims_tuple = (dim,) if isinstance(dim, int) else dim
+    normalized: list[int] = []
+    for axis in dims_tuple:
+        resolved = axis + rank_ if axis < 0 else axis
+        if resolved < 0 or resolved >= rank_:
+            raise IndexError(f"Dimension index {axis} out of range for rank {rank_}")
+        normalized.append(resolved)
+    reduced = set(normalized)
+    data = tensor.data.sum(dim=dim)
+    new_dims = tuple(
+        space for index, space in enumerate(tensor.dims) if index not in reduced
+    )
+    return cast(
+        TensorType,
+        _wrap_tensor_result(tensor, data=data, dims=new_dims, preserve_strict=False),
+    )
+
+
+def stack(tensors: Sequence[Tensor], space: StateSpace, *, dim: int = 0) -> Tensor:
+    """Stack tensors along a new axis labeled by ``space``.
+
+    Every input must have the same dims. ``space.dim`` must equal the number
+    of tensors. ``dim`` is the position of the new axis in the result.
+    """
+    if not tensors:
+        raise ValueError("stack requires at least one tensor.")
+    if space.dim != len(tensors):
+        raise ValueError(
+            f"stack space has size {space.dim}, got {len(tensors)} tensors."
+        )
+    base = tensors[0].dims
+    if any(item.dims != base for item in tensors[1:]):
+        raise ValueError("stack inputs must share the same dims.")
+    rank_ = len(base)
+    resolved = dim + rank_ + 1 if dim < 0 else dim
+    if resolved < 0 or resolved > rank_:
+        raise IndexError(f"stack dim {dim} is outside 0..{rank_}.")
+    data = torch.stack([item.data for item in tensors], dim=resolved)
+    dims = base[:resolved] + (space,) + base[resolved:]
+    return Tensor(data=data, dims=dims)
+
+
+def fftn(tensor: TensorType, dim: int | Sequence[int]) -> TensorType:
+    """Forward FFT along ``dim``. Shape and symbolic dims stay the same."""
+    axes = (dim,) if isinstance(dim, int) else tuple(dim)
+    return replace(tensor, data=cast(T, torch.fft.fftn(tensor.data, dim=axes)))
+
+
+def ifftn(tensor: TensorType, dim: int | Sequence[int]) -> TensorType:
+    """Inverse FFT along ``dim``. Shape and symbolic dims stay the same."""
+    axes = (dim,) if isinstance(dim, int) else tuple(dim)
+    return replace(tensor, data=cast(T, torch.fft.ifftn(tensor.data, dim=axes)))
+
+
+def from_numpy(
+    array: np.ndarray,
+    dims: Tuple[StateSpace, ...],
+    *,
+    dtype: torch.dtype | str | None = None,
+) -> Tensor:
+    """Build a tensor from a NumPy array without requiring the caller to import torch."""
+    data = torch.as_tensor(np.asarray(array))
+    if dtype is not None:
+        data = data.to(dtype=_torch_dtype(dtype))
+    if tuple(data.shape) != tuple(space.dim for space in dims):
+        raise ValueError(f"Array shape {tuple(data.shape)} does not match dims.")
+    return Tensor(data=data, dims=dims)
+
+
+def reshape(tensor: Tensor, dims: Tuple[StateSpace, ...]) -> Tensor:
+    """Change rank and symbolic axes. The product of the new sizes must match."""
+    sizes = tuple(int(space.dim) for space in dims)
+    if int(tensor.data.numel()) != int(np.prod(sizes, dtype=int)):
+        raise ValueError(
+            f"reshape cannot map {tuple(int(n) for n in tensor.data.shape)} onto {sizes}."
+        )
+    return Tensor(data=tensor.data.reshape(sizes), dims=dims)
+
+
+class inference_mode(ContextDecorator):
+    """Disable autograd for the block, without importing torch at the call site."""
+
+    def __enter__(self) -> "inference_mode":
+        self._guard = torch.inference_mode()
+        self._guard.__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool | None:
+        return self._guard.__exit__(exc_type, exc, traceback)
 
 
 def unsqueeze(tensor: TensorType, dim: int) -> Union[TensorType, Tensor]:
@@ -4411,7 +4762,20 @@ def one_hot(
     )
 
 
-def astype(tensor: TensorType, dtype: torch.dtype) -> TensorType:
+def _torch_dtype(dtype: torch.dtype | str) -> torch.dtype:
+    """Accept a ``torch.dtype`` or a name such as ``\"complex128\"``."""
+    if isinstance(dtype, str):
+        try:
+            resolved = getattr(torch, dtype)
+        except AttributeError as exc:
+            raise TypeError(f"Unknown dtype name {dtype!r}.") from exc
+        if not isinstance(resolved, torch.dtype):
+            raise TypeError(f"Unknown dtype name {dtype!r}.")
+        return resolved
+    return dtype
+
+
+def astype(tensor: TensorType, dtype: torch.dtype | str) -> TensorType:
     """
     Return a new tensor with data converted to `dtype`.
 
@@ -4441,7 +4805,7 @@ def astype(tensor: TensorType, dtype: torch.dtype) -> TensorType:
     TensorType
         A new tensor with converted data and unchanged dims, preserving the input wrapper type.
     """
-    return replace(tensor, data=tensor.data.to(dtype=dtype))
+    return replace(tensor, data=tensor.data.to(dtype=_torch_dtype(dtype)))
 
 
 def allclose(
@@ -4771,7 +5135,7 @@ def _cat_dim(dims: Sequence[StateSpace]) -> StateSpace:
         raise ValueError("cat does not support concatenation along BroadcastSpace")
 
     if builtins.all(isinstance(dim, IndexSpace) for dim in dims):
-        return IndexSpace.linear(sum(dim.dim for dim in dims))
+        return IndexSpace.linear(builtins.sum(dim.dim for dim in dims))
 
     if not builtins.all(type(dim) is type(first) for dim in dims):
         raise ValueError("cat dimension types must match across all tensors")
@@ -5864,7 +6228,7 @@ class TensorIndexing:
         if not any(idx is Ellipsis for idx in self.indices):
             # No need to expand if ellipsis is not present
             return self.indices
-        ellipsis_count = sum(idx is Ellipsis for idx in self.indices)
+        ellipsis_count = builtins.sum(idx is Ellipsis for idx in self.indices)
         if ellipsis_count > 1:
             raise IndexError("an index can only have a single ellipsis ('...')")
 
@@ -5874,14 +6238,16 @@ class TensorIndexing:
         right_indices = self.indices[ellipsis_pos + 1 :]
 
         # Calculate how many dimensions the ellipsis should expand to
-        consumed = sum(self._consumed_axes(idx) for idx in left_indices + right_indices)
+        consumed = builtins.sum(
+            self._consumed_axes(idx) for idx in left_indices + right_indices
+        )
         num_full_slices = self.rank - consumed
         return left_indices + (slice(None),) * num_full_slices + right_indices
 
     def _pad_missing_slices(
         self, indices: Tuple[TensorIndexType, ...]
     ) -> Tuple[TensorIndexType, ...]:
-        consumed = sum(self._consumed_axes(idx) for idx in indices)
+        consumed = builtins.sum(self._consumed_axes(idx) for idx in indices)
         if consumed > self.rank:
             raise IndexError("Too many indices for tensor")
         if consumed < self.rank:
