@@ -19,6 +19,7 @@ from ..geometries import Offset
 from ..linalg.tensors import Tensor, norm
 from ..phys.spin import Spin, as_spin, contains_spin
 from ..precision import get_precision_config
+from ..symbolics.hilbert_space import HilbertSpace
 from ..symbolics.state_space import MomentumSpace
 from .elements import PointGroupOpr
 from .ops import _unwrapped_offset_image, hilbert_repr
@@ -26,7 +27,7 @@ from .ops import _unwrapped_offset_image, hilbert_repr
 _Log = Callable[[str, float], None]
 
 
-def mesh_fractional_rows(momenta: Sequence[Any]) -> np.ndarray:
+def mesh_fractional_rows(momenta: MomentumSpace | Sequence[Any]) -> np.ndarray:
     """Fractional coordinates of a reciprocal mesh, one row per momentum.
 
     A [`MomentumSpace`][qten.symbolics.state_space.MomentumSpace] uses its
@@ -303,7 +304,11 @@ def _symmetry_error_fast(
     ``average`` is given, the same scan also returns the point-group average
     of that tensor.
     """
-    if operator.rank() != 3 or not contains_spin(operator.dims[1]):
+    if (
+        operator.rank() != 3
+        or not isinstance(operator.dims[1], HilbertSpace)
+        or not contains_spin(operator.dims[1])
+    ):
         return None
     space = operator.dims[0]
     momenta: MomentumSpace | list[Any]
@@ -442,7 +447,9 @@ def point_group_average(
     """
     if operator.rank() != 3:
         raise RuntimeError("Upscaled Hamiltonian is not a momentum-space matrix.")
-    if not contains_spin(operator.dims[1]):
+    if not isinstance(operator.dims[1], HilbertSpace) or not contains_spin(
+        operator.dims[1]
+    ):
         return _spinless_point_group_average(operator, data, group, fixpoint)
     space = operator.dims[0]
     momenta: MomentumSpace | list[Any]
@@ -635,6 +642,8 @@ def polish_symmetry(
                 f"Symmetry polish left {residual_name}={group_error:.3e} "
                 f"tr={tr_error:.3e} herm={herm:.3e}."
             )
+        if raw_tr is None:
+            raise RuntimeError("Upscaled Hamiltonian has no time-reversal mesh.")
         residual = max(raw_group, float(raw_tr))
     else:
         if group_error >= 1e-13 or herm >= 1e-14:

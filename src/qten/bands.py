@@ -260,7 +260,9 @@ def _assert_hermitian_wigner_seitz(
         for slot in slots:
             cell = tuple(int(value) for value in mesh[slot] + period * image)
             if orbital_axes:
-                pairs = [(int(row), int(column)) for row, column in np.argwhere(mask[slot])]
+                pairs = [
+                    (int(row), int(column)) for row, column in np.argwhere(mask[slot])
+                ]
             else:
                 pairs = [(0, 0)]
             bucket = selected[int(slot)]
