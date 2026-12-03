@@ -41,6 +41,13 @@ Region and neighborhood helpers
 - [`region_centering`][qten.geometries.ops.region_centering]
 - [`region_tile`][qten.geometries.ops.region_tile]
 
+Real-space decay
+----------------
+- [`tail_partition`][qten.geometries.decay.tail_partition]
+- [`radial_second_moment`][qten.geometries.decay.radial_second_moment]
+- [`window_overshoot`][qten.geometries.decay.window_overshoot]
+- [`ws_inradius`][qten.geometries.decay.ws_inradius]
+
 Related modules
 ---------------
 Additional geometry-related APIs are available in:
@@ -72,4 +79,10 @@ from .ops import (
     nearest_sites as nearest_sites,
     region_centering as region_centering,
     region_tile as region_tile,
+)
+from .decay import (
+    radial_second_moment as radial_second_moment,
+    tail_partition as tail_partition,
+    window_overshoot as window_overshoot,
+    ws_inradius as ws_inradius,
 )
