@@ -94,12 +94,15 @@ def _projected(project: Any, field: Tensor) -> Tensor:
 
 
 def _scalar(value: float) -> Tensor:
-    return from_numpy(np.float64(value), ())
+    return from_numpy(np.array(value, dtype=np.float64), ())
 
 
 def _num(value: Any) -> float:
     if isinstance(value, Tensor):
-        return float(value.item())
+        scalar = value.item()
+        if isinstance(scalar, complex):
+            raise TypeError(f"Expected a real scalar, got complex {scalar!r}.")
+        return float(scalar)
     return float(value)
 
 
@@ -109,7 +112,7 @@ def _on(tensor: Tensor, like: Tensor) -> Tensor:
     return tensor
 
 
-_FLOAT64 = from_numpy(np.float64(0.0), ()).data.dtype
+_FLOAT64 = from_numpy(np.array(0.0, dtype=np.float64), ()).data.dtype
 
 
 def _as_float64(tensor: Tensor) -> Tensor:
@@ -578,7 +581,7 @@ def hopping_fourth_and_gradient(
         )
     bilap = _mesh_laplacian(weighted, neighbors, weights, phases, _ready=_ready)
     commutator = hamiltonian @ bilap - bilap @ hamiltonian
-    scale = float(norm_h.item()) * area
+    scale = _num(norm_h) * area
     gradient = (2.0 / (n_k * scale)) * commutator
     gradient = 0.5 * (gradient - gradient.h(-2, -1))
     return _scalar(q_mix / scale), gradient
@@ -663,12 +666,12 @@ def _polar_factor(unitary: Tensor) -> Tensor:
 
 
 def _algebra_norm(field: Tensor) -> float:
-    return math.sqrt(max(float(algebra_inner(field, field).item()), 0.0))
+    return math.sqrt(max(_num(algebra_inner(field, field)), 0.0))
 
 
 def _curvature_accepted(step: Tensor, change: Tensor) -> bool:
     """Keep a pair only when ``<s, y>`` is safely positive."""
-    inner = float(algebra_inner(step, change).item())
+    inner = _num(algebra_inner(step, change))
     scale = _algebra_norm(step) * _algebra_norm(change)
     return inner > _CURVATURE_TOL * scale
 
@@ -729,26 +732,24 @@ def _lbfgs_direction(
     query = gradient.clone()
     coeffs: list[tuple[Tensor, Tensor, float, float]] = []
     for step, change in reversed(history):
-        inner = float(algebra_inner(step, change).item())
+        inner = _num(algebra_inner(step, change))
         if not math.isfinite(inner) or inner == 0.0:
             return None
         rho = 1.0 / inner
-        alpha = rho * float(algebra_inner(step, query).item())
+        alpha = rho * _num(algebra_inner(step, query))
         query = query - alpha * change
         coeffs.append((step, change, rho, alpha))
     last_step, last_change = history[-1]
-    curvature = float(algebra_inner(last_step, last_change).item())
-    metric = float(
-        algebra_inner(
-            last_change, _apply_preconditioner(last_change, precondition)
-        ).item()
+    curvature = _num(algebra_inner(last_step, last_change))
+    metric = _num(
+        algebra_inner(last_change, _apply_preconditioner(last_change, precondition))
     )
     if not math.isfinite(metric) or abs(metric) <= _CURVATURE_TOL:
         return None
     gamma = curvature / metric
     residual = gamma * _apply_preconditioner(query, precondition)
     for step, change, rho, alpha in reversed(coeffs):
-        beta = rho * float(algebra_inner(change, residual).item())
+        beta = rho * _num(algebra_inner(change, residual))
         residual = residual + (alpha - beta) * step
     return -residual
 
@@ -773,7 +774,7 @@ def _descent_direction(
         return base, (), base
     if project is not None:
         direction = _projected(project, direction)
-    if float(algebra_inner(gradient, direction).item()) >= 0.0:
+    if _num(algebra_inner(gradient, direction)) >= 0.0:
         return base, (), base
     return direction, history, base
 
@@ -841,8 +842,8 @@ def _armijo(
 
 def _is_steepest(direction: Tensor, base: Tensor) -> bool:
     """True when ``direction`` matches the steepest base ``-M^{-1} G``."""
-    mismatch = float((direction - base).norm().item())
-    scale = max(1.0, float(base.norm().item()))
+    mismatch = _num((direction - base).norm())
+    scale = max(1.0, _num(base.norm()))
     return mismatch <= 1e-8 * scale
 
 
@@ -893,17 +894,17 @@ def line_search_step(
     ``α = 1`` and only backtracks. The third result is
     ``line_search_stalled`` only when that steepest direction also fails.
     """
-    slope = float(algebra_inner(gradient, direction).item())
+    slope = _num(algebra_inner(gradient, direction))
     if slope >= 0.0:
         direction = base
-        slope = float(algebra_inner(gradient, direction).item())
+        slope = _num(algebra_inner(gradient, direction))
     accepted = search(direction, 1.0, False, slope)
     if accepted is not None:
         return direction, accepted, None
     if _is_steepest(direction, base):
         return direction, None, "line_search_stalled"
     direction = base
-    slope = float(algebra_inner(gradient, direction).item())
+    slope = _num(algebra_inner(gradient, direction))
     accepted = search(direction, _safe_alpha(grad_norm), False, slope)
     if accepted is None:
         return direction, None, "line_search_stalled"
@@ -1245,9 +1246,7 @@ def _covariant_residual(
     for element in range(_shape(representation)[0]):
         dressed = representation[element]
         expected = dressed @ unitary @ dressed.h(-2, -1)
-        residual = max(
-            residual, float((unitary[image[element]] - expected).norm().item())
-        )
+        residual = max(residual, _num((unitary[image[element]] - expected).norm()))
     if theta is None and partner is None:
         return residual
     if theta is None or partner is None:
@@ -1257,7 +1256,7 @@ def _covariant_residual(
     theta = _on(_coerce(theta), unitary)
     partner = _on(_coerce(partner), unitary)
     expected_tr = theta @ unitary.conj() @ theta.h(-2, -1)
-    residual = max(residual, float((unitary[partner] - expected_tr).norm().item()))
+    residual = max(residual, _num((unitary[partner] - expected_tr).norm()))
     return residual
 
 
@@ -1355,9 +1354,13 @@ def subspace_sewing(
     )
     for element, member in enumerate(members):
         operation = PointGroupOpr(member).fixpoint_at(center, rebase=True)
-        rotation, shift, _trace = _probe_affine(
-            lambda momentum, operation=operation: operation @ momentum, reciprocal
-        )
+
+        def _transform_momentum(
+            momentum: Any, operation: PointGroupOpr = operation
+        ) -> Any:
+            return operation @ momentum
+
+        rotation, shift, _trace = _probe_affine(_transform_momentum, reciprocal)
         wrapped = fractions @ np.asarray(rotation, dtype=float).T + np.asarray(
             shift, dtype=float
         )
@@ -1517,10 +1520,16 @@ def optimize_gauge(
             dtype="int64",
         )
 
-    def project(step: Tensor) -> Tensor:
-        return symmetrize_algebra(step, representations, images, theta, partner)
+    if representations is not None and images is not None:
+        repr_tensor = representations
+        image_tensor = images
 
-    use_project = representations is not None
+        def project(step: Tensor) -> Tensor:
+            return symmetrize_algebra(step, repr_tensor, image_tensor, theta, partner)
+
+        project_fn: Callable[[Tensor], Tensor] | None = project
+    else:
+        project_fn = None
     coarse = None
     phases = None
     area = 1.0
@@ -1577,7 +1586,7 @@ def optimize_gauge(
             cell_area=area_cell,
             h4_weight=weight4,
             n_band=n_band,
-            project=project if use_project else None,
+            project=project_fn,
         )
     optimized, stats = minimize_spread(
         identity,
@@ -1585,7 +1594,7 @@ def optimize_gauge(
         neighbor_tensor,
         b_tensor,
         weight_tensor,
-        project=project if use_project else None,
+        project=project_fn,
         max_iter=max_iter,
         hamiltonian=coarse,
         phases=phases,
@@ -1596,7 +1605,7 @@ def optimize_gauge(
         l4_mix=l4_mix,
         precondition=precond_fn,
     )
-    if use_project:
+    if representations is not None and images is not None:
         residual = _covariant_residual(
             optimized, representations, images, theta, partner
         )
