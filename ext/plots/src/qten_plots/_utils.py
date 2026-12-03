@@ -366,8 +366,12 @@ def interpolate_path_on_grid(
 
     result = np.empty((len(path_fracs), *trailing_shape), dtype=data.dtype)
     if np.iscomplexobj(data_grid):
-        real = _cubic_grid_sample(axes, np.ascontiguousarray(data_grid.real), path_fracs)
-        imag = _cubic_grid_sample(axes, np.ascontiguousarray(data_grid.imag), path_fracs)
+        real = _cubic_grid_sample(
+            axes, np.ascontiguousarray(data_grid.real), path_fracs
+        )
+        imag = _cubic_grid_sample(
+            axes, np.ascontiguousarray(data_grid.imag), path_fracs
+        )
         sampled = real + 1j * imag
     else:
         sampled = _cubic_grid_sample(axes, data_grid, path_fracs)
@@ -444,7 +448,10 @@ def fourier_path_hamiltonian(
     if not grid_momenta:
         raise NonUniformMomentumMesh("Momentum mesh is empty.")
     fractions = np.array(
-        [np.array(momentum.rep, dtype=float).flatten() % 1.0 for momentum in grid_momenta]
+        [
+            np.array(momentum.rep, dtype=float).flatten() % 1.0
+            for momentum in grid_momenta
+        ]
     )
     indices = _uniform_mesh_indices(fractions)
     shape = tuple(int(indices[:, axis].max()) + 1 for axis in range(indices.shape[1]))
@@ -455,7 +462,9 @@ def fourier_path_hamiltonian(
     if not torch.is_complex(values):
         values = values.to(torch.complex128)
 
-    grid = torch.empty((*shape, *values.shape[1:]), dtype=values.dtype, device=values.device)
+    grid = torch.empty(
+        (*shape, *values.shape[1:]), dtype=values.dtype, device=values.device
+    )
     slots = tuple(
         torch.as_tensor(indices[:, axis], dtype=torch.long, device=values.device)
         for axis in range(indices.shape[1])
@@ -474,7 +483,9 @@ def fourier_path_hamiltonian(
         dtype=real_dtype,
         device=values.device,
     )
-    phase = torch.exp((-2j * torch.pi) * (path_fracs @ lattice_vectors.reshape(-1, len(shape)).T))
+    phase = torch.exp(
+        (-2j * torch.pi) * (path_fracs @ lattice_vectors.reshape(-1, len(shape)).T)
+    )
     orbitals = int(values.shape[-1])
     synthesized = phase @ real.reshape(-1, orbitals * orbitals)
     return synthesized.reshape(path_fracs.shape[0], orbitals, orbitals)
@@ -507,7 +518,9 @@ def band_path_eigenvalues(
             array = data.detach().cpu().numpy()
         else:
             array = np.asarray(data)
-        return np.linalg.eigvalsh(interpolate_path_on_grid(bz_path, grid_k_space, array))
+        return np.linalg.eigvalsh(
+            interpolate_path_on_grid(bz_path, grid_k_space, array)
+        )
 
 
 def _cubic_grid_sample(

@@ -425,7 +425,9 @@ def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
         (3, 3, 3),
     )
 
-    old_values = {str(point): data[i, 0, 0] for i, point in enumerate(k_space.elements())}
+    old_values = {
+        str(point): data[i, 0, 0] for i, point in enumerate(k_space.elements())
+    }
     for index, point in enumerate(result.dims[0].elements()):
         if str(point) in old_values:
             assert result.data[index, 0, 0].item() == pytest.approx(
@@ -457,7 +459,9 @@ def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
     copies = _image_count(placement, corner)
     assert copies > 1
     rectangular_tie = np.ravel_multi_index((1, 1, 1), (12, 12, 12))
-    assert _weight_on_fine_index(placement, corner, rectangular_tie) == pytest.approx(1.0 / copies)
+    assert _weight_on_fine_index(placement, corner, rectangular_tie) == pytest.approx(
+        1.0 / copies
+    )
 
     far = _wigner_seitz_placement((16, 16, 16), (3, 3, 3), fcc)
     slot = _centered_slot((16, 16, 16), (6, 6, 6))
@@ -465,9 +469,9 @@ def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
     assert _image_count(far, slot) == 3
     rectangular = np.ravel_multi_index((6, 6, 6), (48, 48, 48))
     assert _weight_on_fine_index(far, slot, rectangular) == pytest.approx(0.0)
-    assert _weight_on_fine_index(far, slot, _fine_index((6, -10, 6), (48, 48, 48))) == pytest.approx(
-        1.0 / 3.0
-    )
+    assert _weight_on_fine_index(
+        far, slot, _fine_index((6, -10, 6), (48, 48, 48))
+    ) == pytest.approx(1.0 / 3.0)
 
 
 def test_orbital_offset_moves_a_lattice_tie_onto_the_shorter_bond():
@@ -482,7 +486,9 @@ def test_orbital_offset_moves_a_lattice_tie_onto_the_shorter_bond():
     slot = _centered_slot((8, 8, 8), cell)
     assert _pair_weight(placement, slot, 0, 1) == pytest.approx(1.0)
     rectangular = _fine_index(cell, (24, 24, 24))
-    assert _pair_weight_on_index(placement, slot, 0, 1, rectangular) == pytest.approx(0.0)
+    assert _pair_weight_on_index(placement, slot, 0, 1, rectangular) == pytest.approx(
+        0.0
+    )
     short = _fine_index((-4, 4, -2), (24, 24, 24))
     assert _pair_weight_on_index(placement, slot, 0, 1, short) > 0.0
 
@@ -529,18 +535,27 @@ def test_upsample_folds_the_restored_bond_with_the_orbital_offset():
         },
         shape=(24, 24, 24),
     )
-    restored = _restore_inverted_sublattice(
-        tensor.data, bands, k_space, (3, 3, 3), fine
-    ).detach().cpu().numpy()
-    coarse_hop = np.fft.ifftn(restored.reshape(8, 8, 8, 2, 2)[..., 0, 1], axes=(0, 1, 2))
+    restored = (
+        _restore_inverted_sublattice(tensor.data, bands, k_space, (3, 3, 3), fine)
+        .detach()
+        .cpu()
+        .numpy()
+    )
+    coarse_hop = np.fft.ifftn(
+        restored.reshape(8, 8, 8, 2, 2)[..., 0, 1], axes=(0, 1, 2)
+    )
     peak = np.unravel_index(int(np.argmax(np.abs(coarse_hop))), coarse_hop.shape)
-    centered = np.array([index if index < 4 else index - 8 for index in peak], dtype=float)
+    centered = np.array(
+        [index if index < 4 else index - 8 for index in peak], dtype=float
+    )
 
     result = upsample(tensor, (3, 3, 3))
     refined = result.dims[0].extract(Lattice)
     shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
     cube = result.data.detach().cpu().numpy().reshape(*shape, 2, 2)
-    fine_hop = np.fft.fftshift(np.fft.ifftn(cube[..., 0, 1], axes=(0, 1, 2)), axes=(0, 1, 2))
+    fine_hop = np.fft.fftshift(
+        np.fft.ifftn(cube[..., 0, 1], axes=(0, 1, 2)), axes=(0, 1, 2)
+    )
     center = np.array(shape) // 2
     grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
     amplitude = np.abs(fine_hop.reshape(-1))
@@ -597,9 +612,13 @@ def test_upsample_keeps_an_interior_111_bond_and_drops_the_exterior_images():
         phase = np.exp(-2j * np.pi * coords @ np.asarray(cell, dtype=float))
         data[:, 0, 1] += amplitude * phase
         data[:, 1, 0] += np.conjugate(amplitude * phase)
-    result = upsample(Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)), (3, 3, 3))
+    result = upsample(
+        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)), (3, 3, 3)
+    )
 
-    residual = torch.linalg.norm(result.data - result.data.mH) / torch.linalg.norm(result.data)
+    residual = torch.linalg.norm(result.data - result.data.mH) / torch.linalg.norm(
+        result.data
+    )
     assert float(residual) < 1e-14
     refined = result.dims[0].extract(Lattice)
     shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
@@ -703,7 +722,9 @@ def test_upsample_scale_five_does_not_exchange_unreversed_diamond_bond():
     assert result.data.dtype == torch.float64
     expected = torch.ones(result.dims[0].dim, dtype=torch.float64)
     assert torch.allclose(result.data[:, 0, 1], expected, atol=1e-12)
-    offsets = [state.irrep_of(Offset).fractional() for state in result.dims[1].elements()]
+    offsets = [
+        state.irrep_of(Offset).fractional() for state in result.dims[1].elements()
+    ]
     assert {tuple(offset.rep) for offset in offsets} == {
         tuple(ImmutableDenseMatrix([0, 0, 0])),
         tuple(ImmutableDenseMatrix([sy.Rational(1, 4)] * 3)),

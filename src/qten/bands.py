@@ -120,7 +120,10 @@ def _scaled_orbital_offsets(
         except ValueError:
             return None
         rows.append(
-            [_unit_fraction(offset.rep[axis, 0] * factor) for axis, factor in enumerate(scale)]
+            [
+                _unit_fraction(offset.rep[axis, 0] * factor)
+                for axis, factor in enumerate(scale)
+            ]
         )
     if not rows:
         return None
@@ -178,7 +181,10 @@ def _wigner_seitz_plan(
     basis: np.ndarray,
     orbital_offsets: np.ndarray | None,
     fourier_sign: int,
-) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[dict[tuple[int, int], set[tuple[int, ...]]]]]:
+) -> tuple[
+    list[tuple[np.ndarray, np.ndarray]],
+    list[dict[tuple[int, int], set[tuple[int, ...]]]],
+]:
     """Placement weights and the selected unwrapped cells for one Fourier sign."""
     if fourier_sign not in (-1, 1):
         raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
@@ -187,7 +193,9 @@ def _wigner_seitz_plan(
     for size in shape:
         index = np.arange(size)
         centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
-    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(-1, dim)
+    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(
+        -1, dim
+    )
     periods = np.asarray(shape, dtype=float)
     enlarged = tuple(int(size * factor) for size, factor in zip(shape, scale))
     images = np.stack(
@@ -258,7 +266,9 @@ def _assert_hermitian_wigner_seitz(
             bucket = selected[int(slot)]
             for row, column in pairs:
                 bucket.setdefault((int(row), int(column)), set()).add(cell)
-    lookup = {tuple(int(value) for value in row): index for index, row in enumerate(mesh)}
+    lookup = {
+        tuple(int(value) for value in row): index for index, row in enumerate(mesh)
+    }
     half = (period + 1) // 2
     for slot, row in enumerate(mesh):
         wrapped = np.mod(-row, period)
@@ -292,8 +302,12 @@ def _assert_conjugate_wigner_seitz(
     for size in shape:
         index = np.arange(size)
         centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
-    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(-1, len(shape))
-    lookup = {tuple(int(value) for value in row): index for index, row in enumerate(mesh)}
+    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(
+        -1, len(shape)
+    )
+    lookup = {
+        tuple(int(value) for value in row): index for index, row in enumerate(mesh)
+    }
     half = (period + 1) // 2
     for slot, row in enumerate(mesh):
         wrapped = np.mod(-row, period)
@@ -510,10 +524,14 @@ def _restore_inverted_sublattice(
     permutation = torch.tensor(order, device=data.device)
     gauged = data.index_select(1, permutation).index_select(2, permutation)
     if not torch.is_complex(gauged):
-        complex_dtype = torch.complex128 if gauged.dtype == torch.float64 else torch.complex64
+        complex_dtype = (
+            torch.complex128 if gauged.dtype == torch.float64 else torch.complex64
+        )
         gauged = gauged.to(complex_dtype)
 
-    coords = torch.zeros((k_space.dim, len(scale)), dtype=torch.float64, device=data.device)
+    coords = torch.zeros(
+        (k_space.dim, len(scale)), dtype=torch.float64, device=data.device
+    )
     for momentum, index in k_space.structure.items():
         coords[int(index)] = torch.tensor(
             [float(momentum.rep[axis, 0]) % 1.0 for axis in range(len(scale))],
@@ -521,7 +539,9 @@ def _restore_inverted_sublattice(
             device=data.device,
         )
     phase = torch.exp(
-        -2j * torch.pi * (coords @ torch.tensor(cell, dtype=torch.float64, device=data.device))
+        -2j
+        * torch.pi
+        * (coords @ torch.tensor(cell, dtype=torch.float64, device=data.device))
     ).to(gauged.dtype)
     restored = gauged.clone()
     for row in anchor:
@@ -831,9 +851,7 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
         fine_lattice,
     )
     weights = (new_kernel @ old_kernel.conj().T).real / k_space.dim
-    interpolated = torch.einsum(
-        "nk,kab->nab", weights.to(gauged.dtype), gauged
-    )
+    interpolated = torch.einsum("nk,kab->nab", weights.to(gauged.dtype), gauged)
     return Tensor(
         data=interpolated,
         dims=(new_k_space, left_space, right_space),

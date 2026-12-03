@@ -809,7 +809,11 @@ class PointGroupOpr(Opr, HasBase[AffineSpace]):
 
     def with_translation(self, tau: Offset, *, rebase: bool = False) -> "PointGroupOpr":
         """Return a copy with the same linear part and a new translation."""
-        t = self.rebase(tau.space) if rebase and tau.space != self.offset.space else self
+        t = (
+            self.rebase(tau.space)
+            if rebase and tau.space != self.offset.space
+            else self
+        )
         tau_used = tau if t.offset.space == tau.space else tau.rebase(t.offset.space)
         if tau_used.dim != t.g.irrep.rows:
             raise ValueError(

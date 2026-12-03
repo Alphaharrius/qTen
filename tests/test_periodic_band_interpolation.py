@@ -21,19 +21,28 @@ def test_cubic_interpolation_matches_across_the_zone_boundary():
     grid = brillouin_zone(lattice.dual)
     samples = list(grid)
     data = np.array(
-        [[np.cos(2.0 * np.pi * (float(momentum.rep[0, 0]) % 1.0))] for momentum in samples]
+        [
+            [np.cos(2.0 * np.pi * (float(momentum.rep[0, 0]) % 1.0))]
+            for momentum in samples
+        ]
     )
     recip = samples[0].space
     fractions = np.linspace(0.0, 1.0, 81, endpoint=False)
     momenta = [
         Momentum(
-            rep=ImmutableDenseMatrix([sy.Rational(float(frac)).limit_denominator(10**6)]),
+            rep=ImmutableDenseMatrix(
+                [sy.Rational(float(frac)).limit_denominator(10**6)]
+            ),
             space=recip,
         )
         for frac in fractions
     ]
     path = BzPath(
-        k_space=MomentumSpace(structure=OrderedDict((momentum, index) for index, momentum in enumerate(momenta))),
+        k_space=MomentumSpace(
+            structure=OrderedDict(
+                (momentum, index) for index, momentum in enumerate(momenta)
+            )
+        ),
         labels=("0", "1"),
         waypoint_indices=(0, len(fractions) - 1),
         path_order=tuple(range(len(fractions))),
@@ -78,7 +87,9 @@ def test_fourier_path_reproduces_a_band_limited_hamiltonian():
     ]
     path = BzPath(
         k_space=MomentumSpace(
-            structure=OrderedDict((momentum, index) for index, momentum in enumerate(momenta))
+            structure=OrderedDict(
+                (momentum, index) for index, momentum in enumerate(momenta)
+            )
         ),
         labels=("G", "M", "off"),
         waypoint_indices=(0, 1, 2),
@@ -86,8 +97,12 @@ def test_fourier_path_reproduces_a_band_limited_hamiltonian():
         path_positions=tuple(float(index) for index in range(len(fractions))),
     )
 
-    synthesized = fourier_path_hamiltonian(path, grid, np.array(data, dtype=np.complex128))
-    for point, matrix in zip(fractions, synthesized.detach().cpu().numpy(), strict=True):
+    synthesized = fourier_path_hamiltonian(
+        path, grid, np.array(data, dtype=np.complex128)
+    )
+    for point, matrix in zip(
+        fractions, synthesized.detach().cpu().numpy(), strict=True
+    ):
         cosine = np.cos(2.0 * np.pi * point[0])
         sine = np.sin(2.0 * np.pi * point[1])
         expected = np.array([[cosine, sine], [sine, -cosine]], dtype=np.complex128)
