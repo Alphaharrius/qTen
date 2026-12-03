@@ -3,9 +3,11 @@ import torch
 
 from ..utils.devices import Device as Device
 from ..linalg.tensors import Tensor as Tensor
-from ..symbolics.hilbert_space import HilbertSpace as HilbertSpace
+from ..symbolics.hilbert_space import HilbertSpace as HilbertSpace, U1Basis as U1Basis
 from ..symbolics.state_space import MomentumSpace as MomentumSpace
 from .spatials import Momentum as Momentum, Offset as Offset
+
+def _bloch_key(state: U1Basis) -> tuple[Offset, tuple[object, ...]]: ...
 
 def fourier_kernel(
     K: tuple[Momentum, ...], R: tuple[Offset, ...], *, device: Optional[Device] = None

@@ -47,7 +47,7 @@ from typing import Any, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 
 import sympy as sy
 import torch
-from sympy.matrices.normalforms import smith_normal_decomp
+from sympy.matrices.normalforms import smith_normal_decomp  # type: ignore[import-untyped]
 
 from .basis import PointGroupBasis
 from .elements import (
@@ -1070,7 +1070,7 @@ def _unwrapped_offset_image(opr: PointGroupOpr, r: Offset) -> Offset:
         if type(r.space) is AffineSpace
         else Offset(sy.ImmutableDenseMatrix(r.rep), affine)
     )
-    return opr.rebase(affine) @ free
+    return cast(Offset, opr.rebase(affine) @ free)
 
 
 def _hilbert_opr_repr(
@@ -2151,9 +2151,10 @@ def _states_on_kpoints(states: Tensor, kpts: KPointSet) -> tuple[Tensor, Hilbert
         )
 
     leading = states.dims[0]
-    bloch = states.dims[1]
-    if not isinstance(bloch, HilbertSpace):
+    bloch_dim = states.dims[1]
+    if not isinstance(bloch_dim, HilbertSpace):
         raise TypeError("Rank-3 states must have a HilbertSpace band axis.")
+    bloch = bloch_dim
     mesh = states
     if isinstance(leading, MomentumBlockSpace):
         left = leading.left()

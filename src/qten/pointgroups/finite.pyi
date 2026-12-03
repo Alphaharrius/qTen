@@ -5,6 +5,9 @@ from .basis import PointGroupBasis as PointGroupBasis
 from .elements import PointGroupElement as PointGroupElement
 
 def _matrix_key(matrix: sy.ImmutableDenseMatrix) -> tuple[float, ...]: ...
+def _subgroup_from_members(
+    group: "FinitePointGroup", members: Sequence[PointGroupElement]
+) -> "FinitePointGroup": ...
 @dataclass(frozen=True)
 class FinitePointGroup:
     generators: tuple[PointGroupElement, ...]
