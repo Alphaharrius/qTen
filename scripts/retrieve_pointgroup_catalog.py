@@ -2,9 +2,11 @@
 
 Ordinary class tables are a pinned Bilbao cache. This script never rewrites
 those names or numbers. Spinor class tables are computed from QTen's
-principal SU(2) lift and stored in the same shape as ``irreps``. ``--check``
-verifies that the generated group still realizes the packaged ordinary table.
-spgrep is used only by ``--check-spgrep``; it is never written into the JSON.
+principal SU(2) lift and stored in the same shape as ``irreps``. Each spinor
+row also gets a Koster Γ ``bilbao_label``; χ numbers are never taken from
+double-group pages. ``--check`` verifies the generated group still realizes
+the packaged ordinary table and that every spinor row is labeled. spgrep is
+used only by ``--check-spgrep``; it is never written into the JSON.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import sympy as sy
 
 from qten.phys.spin import SU2_SECTION_CONVENTION
 from qten.pointgroups._characters import (
+    _koster_dpg_labels,
     compute_ordinary_irreps,
     compute_spinor_irreps,
     parse_class_character,
@@ -94,14 +97,74 @@ def _matrix_list(
     return encoded
 
 
+def _row_chi(row: dict[str, Any]) -> np.ndarray:
+    return np.asarray(
+        [parse_class_character(value) for value in row["characters"]],
+        dtype=complex,
+    )
+
+
+def _chi_close(left: np.ndarray, right: np.ndarray, *, atol: float = 1e-6) -> bool:
+    return bool(np.allclose(left, right, rtol=0.0, atol=atol))
+
+
+def _package_spinor_table(
+    table: dict[str, Any], labels: dict[str, str]
+) -> dict[str, Any]:
+    irreps = {}
+    for name, row in table["irreps"].items():
+        packed = {
+            "bilbao_label": labels[name],
+            "characters": row["characters"],
+            "dim": row["dim"],
+        }
+        irreps[name] = packed
+    return {
+        "class_labels": table["class_labels"],
+        "irreps": irreps,
+        "multiplicities": table["multiplicities"],
+        "source": table["source"],
+    }
+
+
+def _inherit_dpg_labels(
+    child_table: dict[str, Any], parent_table: dict[str, Any]
+) -> dict[str, str]:
+    parent_irreps = parent_table["irreps"]
+    unused = set(parent_irreps)
+    assigned: dict[str, str] = {}
+    for name, row in child_table["irreps"].items():
+        child_chi = _row_chi(row)
+        if name in unused and _chi_close(child_chi, _row_chi(parent_irreps[name])):
+            assigned[name] = parent_irreps[name]["bilbao_label"]
+            unused.remove(name)
+            continue
+        match = next(
+            (
+                parent_name
+                for parent_name in unused
+                if _chi_close(child_chi, _row_chi(parent_irreps[parent_name]))
+            ),
+            None,
+        )
+        if match is None:
+            raise SystemExit(
+                f"Cannot inherit Koster labels: no parent row matches {name}."
+            )
+        assigned[name] = parent_irreps[match]["bilbao_label"]
+        unused.remove(match)
+    return assigned
+
+
 def _attach_3d_spinor(record: dict[str, Any]) -> dict[str, Any]:
     print(f"  spinor {record['symbol']}", flush=True)
     group = _group_from_3d(record)
     table = compute_spinor_irreps(group)
+    labels = _koster_dpg_labels(record["irreps"]["irreps"], table)
     updated = dict(record)
     updated["dim"] = 3
     updated["frame"] = "xyz"
-    updated["spinor_irreps"] = table
+    updated["spinor_irreps"] = _package_spinor_table(table, labels)
     return updated
 
 
@@ -139,6 +202,7 @@ def _two_d_record(parent: dict[str, Any]) -> dict[str, Any]:
         spin="electron",
     )
     print(f"  spinor {symbol} (2D xy)", flush=True)
+    table = compute_spinor_irreps(group)
     return {
         "aliases": list(parent.get("aliases", [])),
         "crystal_system": parent["crystal_system"],
@@ -150,7 +214,10 @@ def _two_d_record(parent: dict[str, Any]) -> dict[str, Any]:
         },
         "irreps": parent.get("irreps"),
         "source_encoding": parent.get("source_encoding"),
-        "spinor_irreps": compute_spinor_irreps(group),
+        "spinor_irreps": _package_spinor_table(
+            table,
+            _inherit_dpg_labels(table, parent["spinor_irreps"]),
+        ),
         "symbol": symbol,
     }
 
@@ -174,6 +241,7 @@ def _one_d_record(parent: dict[str, Any]) -> dict[str, Any]:
         spin="electron",
     )
     print(f"  spinor {symbol} (1D x)", flush=True)
+    table = compute_spinor_irreps(group)
     return {
         "aliases": list(parent.get("aliases", [])),
         "crystal_system": parent["crystal_system"],
@@ -185,7 +253,10 @@ def _one_d_record(parent: dict[str, Any]) -> dict[str, Any]:
         },
         "irreps": parent.get("irreps"),
         "source_encoding": parent.get("source_encoding"),
-        "spinor_irreps": compute_spinor_irreps(group),
+        "spinor_irreps": _package_spinor_table(
+            table,
+            _inherit_dpg_labels(table, parent["spinor_irreps"]),
+        ),
         "symbol": symbol,
     }
 
@@ -195,14 +266,47 @@ def generate() -> dict[str, Any]:
     parents = {record["symbol"]: record for record in _three_d_records(data)}
     print("Computing 3D spinor class tables", flush=True)
     three_d = [_attach_3d_spinor(record) for record in parents.values()]
+    labeled = {record["symbol"]: record for record in three_d}
     print("Computing 2D/1D embeddings", flush=True)
-    embedded = [_two_d_record(parents[symbol]) for symbol in TWO_D_PARENTS]
-    embedded.extend(_one_d_record(parents[symbol]) for symbol in ONE_D_PARENTS)
+    embedded = [_two_d_record(labeled[symbol]) for symbol in TWO_D_PARENTS]
+    embedded.extend(_one_d_record(labeled[symbol]) for symbol in ONE_D_PARENTS)
     records = three_d + embedded
     records.sort(key=lambda record: (int(record.get("dim", 3)), record["symbol"]))
     return {
         "schema_version": 3,
         "section_convention": SU2_SECTION_CONVENTION,
+        "source": data.get("source"),
+        "point_groups": records,
+    }
+
+
+def relabel_existing(data: dict[str, Any]) -> dict[str, Any]:
+    """Write Koster Γ labels onto packaged spinor χ without recomputing numbers."""
+    three_d = []
+    for record in _three_d_records(data):
+        table = record["spinor_irreps"]
+        labels = _koster_dpg_labels(record["irreps"]["irreps"], table)
+        updated = dict(record)
+        updated["spinor_irreps"] = _package_spinor_table(table, labels)
+        three_d.append(updated)
+    labeled = {record["symbol"]: record for record in three_d}
+    others = []
+    for record in data["point_groups"]:
+        if record.get("dim", 3) == 3 and record.get("frame", "xyz") == "xyz":
+            continue
+        parent = labeled[record["symbol"]]
+        table = record["spinor_irreps"]
+        updated = dict(record)
+        updated["spinor_irreps"] = _package_spinor_table(
+            table,
+            _inherit_dpg_labels(table, parent["spinor_irreps"]),
+        )
+        others.append(updated)
+    records = three_d + others
+    records.sort(key=lambda record: (int(record.get("dim", 3)), record["symbol"]))
+    return {
+        "schema_version": data.get("schema_version", 3),
+        "section_convention": data.get("section_convention", SU2_SECTION_CONVENTION),
         "source": data.get("source"),
         "point_groups": records,
     }
@@ -238,12 +342,18 @@ def _write_provenance() -> None:
                 "`spinor_irreps` uses the same `class_labels` / `{name: {dim, characters}}`",
                 "shape. The numbers are computed from QTen's principal SU(2) lift",
                 f"`{SU2_SECTION_CONVENTION}` of each element's `rotation3`. They are not",
-                "copied from Bilbao double-group pages (those tables have no U(g), so a",
-                "section cannot be aligned).",
+                "copied from Bilbao double-group pages (those tables have no U(g)).",
+                "",
+                "Each spinor row has `bilbao_label`, the Koster Γ continuation of",
+                "the ordinary table (same numbering Representations DPG uses).",
+                "Spinor χ stays the live lift. Ordinary Γ indices continue; centrosymmetric",
+                "irreps split as Γn^+ / Γn^- by χ(i). This script does not fetch double-group",
+                "pages. `--check` still verifies live-lift χ and that every spinor row has",
+                "`bilbao_label`.",
                 "",
                 "2D and 1D records add `dim`, `frame`, and paired `spatial` / `rotation3`",
                 "generators. Spin still uses the stored 3D rotation, never a padded 2D",
-                "matrix.",
+                "matrix. Their Koster labels are inherited from the parent 3D table.",
                 "",
                 "## spgrep",
                 "",
@@ -379,6 +489,17 @@ def check_self(data: dict[str, Any], *, live: bool = True) -> None:
             raise SystemExit(
                 f"Spinor dimensions do not satisfy sum(dim^2)=|G| for {record['symbol']}."
             )
+        labels = [
+            str(row.get("bilbao_label") or "") for row in spinor["irreps"].values()
+        ]
+        if any(not label for label in labels):
+            raise SystemExit(
+                f"{record['symbol']} is missing spinor bilbao_label on at least one row."
+            )
+        if len(set(labels)) != len(labels):
+            raise SystemExit(
+                f"{record['symbol']} spinor bilbao_label values are not unique."
+            )
         if record.get("dim", 3) < 3:
             generators = record["generators"]
             if not isinstance(generators, dict):
@@ -422,6 +543,19 @@ def check_self(data: dict[str, Any], *, live: bool = True) -> None:
             raise SystemExit(
                 f"Packaged spinor table does not match the live lift for {record['symbol']}."
             )
+
+    three_d_by_symbol = {record["symbol"]: record for record in three_d}
+    for record in data["point_groups"]:
+        if record.get("dim", 3) == 3:
+            continue
+        parent = three_d_by_symbol[record["symbol"]]
+        expected = _inherit_dpg_labels(record["spinor_irreps"], parent["spinor_irreps"])
+        for name, row in record["spinor_irreps"]["irreps"].items():
+            if row.get("bilbao_label") != expected[name]:
+                raise SystemExit(
+                    f"{record['symbol']} dim={record['dim']} {name} Koster label "
+                    f"{row.get('bilbao_label')!r} does not inherit {expected[name]!r}."
+                )
 
 
 def _close_integer_group(generators: list[list[list[int]]]) -> list[np.ndarray]:
@@ -557,7 +691,8 @@ def main() -> None:
         action="store_true",
         help=(
             "Validate the packaged catalog: ordinary Bilbao χ still matches "
-            "the generated group, and spinor χ matches the live QTen lift."
+            "the generated group, spinor χ matches the live QTen lift, and "
+            "every spinor row has a Koster Γ bilbao_label."
         ),
     )
     parser.add_argument(
@@ -570,6 +705,13 @@ def main() -> None:
         action="store_true",
         help="With --check, skip recomputing spinor tables from the lift.",
     )
+    parser.add_argument(
+        "--labels-only",
+        action="store_true",
+        help=(
+            "Write Koster Γ bilbao_label onto existing spinor χ without recomputing."
+        ),
+    )
     args = parser.parse_args()
 
     if args.check or args.check_spgrep:
@@ -579,7 +721,12 @@ def main() -> None:
             check_spgrep(data)
         return
 
-    generated = generate()
+    if args.labels_only:
+        data = _load_catalog()
+        print("Assigning Koster Γ labels from packaged spinor χ", flush=True)
+        generated = relabel_existing(data)
+    else:
+        generated = generate()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     DATA_PATH.write_text(
         json.dumps(generated, indent=2, sort_keys=True) + "\n", encoding="utf-8"
