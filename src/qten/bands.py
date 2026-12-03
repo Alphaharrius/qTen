@@ -260,21 +260,23 @@ def _assert_hermitian_wigner_seitz(
         for slot in slots:
             cell = tuple(int(value) for value in mesh[slot] + period * image)
             if orbital_axes:
-                pairs = np.argwhere(mask[slot])
+                pairs = [
+                    (int(row), int(column)) for row, column in np.argwhere(mask[slot])
+                ]
             else:
-                pairs = ((0, 0),)
+                pairs = [(0, 0)]
             bucket = selected[int(slot)]
             for row, column in pairs:
-                bucket.setdefault((int(row), int(column)), set()).add(cell)
+                bucket.setdefault((row, column), set()).add(cell)
     lookup = {
         tuple(int(value) for value in row): index for index, row in enumerate(mesh)
     }
     half = (period + 1) // 2
-    for slot, row in enumerate(mesh):
+    for mesh_slot, row in enumerate(mesh):
         wrapped = np.mod(-row, period)
         centered = np.where(wrapped < half, wrapped, wrapped - period)
         partner = lookup[tuple(int(value) for value in centered)]
-        for (row_index, column_index), cells in selected[slot].items():
+        for (row_index, column_index), cells in selected[mesh_slot].items():
             mirrored = {tuple(-component for component in cell) for cell in cells}
             observed = selected[partner].get((column_index, row_index), set())
             if mirrored != observed:
