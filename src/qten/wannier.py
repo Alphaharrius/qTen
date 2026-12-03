@@ -567,10 +567,10 @@ def hopping_fourth_and_gradient(
     n_k = _shape(hamiltonian)[0]
     lap = _mesh_laplacian(hamiltonian, neighbors, weights, phases, _ready=_ready)
     energy = lap.abs().square().sum(dim=(-2, -1))
-    q4 = math.sqrt(float(energy.square().sum().item()) / n_k)
+    q4 = math.sqrt(_num(energy.square().sum()) / n_k)
     if not math.isfinite(q4) or q4 < _FOURTH_Q_FLOOR:
         return _scalar(0.0), zeros_like(hamiltonian)
-    q2 = float(energy.mean().item())
+    q2 = _num(energy.mean())
     q_mix = (1.0 - eta) * q2 + eta * q4
     if eta == 0.0:
         weighted = lap
