@@ -146,6 +146,11 @@ are the Seitz / EBR-cone / indicator counterparts.
 is the real-space line stabilizer of a vector.
 [`point_group_operator_symmetrize`][qten.pointgroups.ops.point_group_operator_symmetrize]
 twirls an operator (no \(\chi\) needed).
+[`hermiticity_error`][qten.pointgroups.residuals.hermiticity_error],
+[`point_group_symmetry_error`][qten.pointgroups.residuals.point_group_symmetry_error],
+[`time_reversal_error`][qten.pointgroups.residuals.time_reversal_error], and
+[`polish_symmetry`][qten.pointgroups.residuals.polish_symmetry] measure and
+clean a Bloch operator. Time reversal is optional.
 [`joint_point_group_column_symmetrize`][qten.pointgroups.ops.joint_point_group_column_symmetrize]
 and [`joint_point_group_basis`][qten.pointgroups.ops.joint_point_group_basis]
 handle a commuting family.
@@ -166,6 +171,15 @@ from .sectors import (
     SpinorIrrepSector as SpinorIrrepSector,
     SpinfulPhaseSector as SpinfulPhaseSector,
     SymmetryDegeneracy as SymmetryDegeneracy,
+)
+from .residuals import (
+    hermiticity_error as hermiticity_error,
+    point_group_average as point_group_average,
+    point_group_symmetry_error as point_group_symmetry_error,
+    polish_symmetry as polish_symmetry,
+    time_reversal_average as time_reversal_average,
+    time_reversal_error as time_reversal_error,
+    time_reversal_unitary as time_reversal_unitary,
 )
 from .ops import (
     axis_stabilizer as axis_stabilizer,
