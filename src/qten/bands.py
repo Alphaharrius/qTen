@@ -72,7 +72,7 @@ from .geometries import (
     PeriodicBoundary,
     ReciprocalLattice,
 )
-from .geometries.fourier import fourier_transform
+from .geometries.fourier import fourier_apply, fourier_transform
 from .linalg import eigh
 from .linalg._mb_tensor import MomentumBlockTensor
 from .linalg.tensors import Tensor
@@ -260,7 +260,9 @@ def _assert_hermitian_wigner_seitz(
         for slot in slots:
             cell = tuple(int(value) for value in mesh[slot] + period * image)
             if orbital_axes:
-                pairs = [(int(row), int(column)) for row, column in np.argwhere(mask[slot])]
+                pairs = [
+                    (int(row), int(column)) for row, column in np.argwhere(mask[slot])
+                ]
             else:
                 pairs = [(0, 0)]
             bucket = selected[int(slot)]
@@ -463,25 +465,29 @@ def _scaled_separation_reverses(
     partner_key: tuple[sy.Expr, ...],
     scale: tuple[int, ...],
 ) -> tuple[int, ...] | None:
-    """Coarse-cell shift when scaling reverses the stored sublattice bond.
+    """Bloch cell ``m = c_old + c_new`` when scaling reverses a two-site bond.
 
-    Blocking can store the long image of a short bond: ``3 * 1/4 = 3/4``,
-    and ``3/4`` is ``-1/4``.  Folding that label writes ``+1/4`` while ``H(k)``
-    still points along ``-1/4``.  A factor that does not reverse the bond,
-    such as ``5 * 1/4 = 5/4`` which reduces to ``+1/4``, returns ``None``.
-    A bond that is already its own minimum image is also left alone, so a
-    primitive cell refined by an odd factor is not regauged.
+    Each separation splits into an integer cell plus a minimum image in
+    ``(-1/2, 1/2]``:
+
+    ``tau1 - tau0 = c_old + delta_old`` and
+    ``(s*tau1 mod 1) - (s*tau0 mod 1) = c_new + delta_new``.
+
+    A reversal is ``delta_new = -delta_old``. Exchanging the sublattices and
+    multiplying by ``exp(-2πi k·m)`` then puts the short bond on ``delta_new``
+    with no leftover cell. ``m = 0`` is still a reversal: the honeycomb
+    ``1/3 -> -1/3`` refinement only exchanges the sites. A bond that does not
+    reverse, including a half-integer separation whose two images are the same
+    representative, returns ``None``.
     """
     cells: list[int] = []
     for axis, factor in enumerate(scale):
         cell, stored = _min_image_parts(partner_key[axis] - anchor_key[axis])
         folded = (factor * partner_key[axis]) % 1 - (factor * anchor_key[axis]) % 1
-        _folded_cell, folded_min = _min_image_parts(folded)
+        folded_cell, folded_min = _min_image_parts(folded)
         if sy.simplify(folded_min + stored) != 0:
             return None
-        cells.append(cell)
-    if all(shift == 0 for shift in cells):
-        return None
+        cells.append(cell + folded_cell)
     return tuple(cells)
 
 
@@ -494,12 +500,12 @@ def _restore_inverted_sublattice(
 ) -> torch.Tensor:
     """Undo a sublattice inversion left behind by folding coordinates.
 
-    The gauge runs only when the scaled separation is the opposite of the
-    stored minimum image and that image is not the representative already
-    written on the coarse cell.  Exchanging the two sublattices and
-    multiplying the off-diagonal block by the Bloch phase of the dropped
-    coarse cell puts the short bond back on the primitive neighbor.
-    Spaces that do not fold onto unique labels are left unchanged.
+    The gauge runs when the scaled separation is the opposite of the stored
+    minimum image.  Exchanging the two sublattices and, when
+    ``m = c_old + c_new`` is nonzero, multiplying the off-diagonal block by
+    ``exp(-2πi k·m)`` puts the short bond on the refined neighbor.  A zero
+    cell keeps the exchanged matrix in its original dtype.  Spaces that do
+    not fold onto unique labels are left unchanged.
     """
     groups = _sublattice_groups(space)
     if groups is None or len(groups) != 2:
@@ -523,6 +529,10 @@ def _restore_inverted_sublattice(
         order[left], order[right] = order[right], order[left]
     permutation = torch.tensor(order, device=data.device)
     gauged = data.index_select(1, permutation).index_select(2, permutation)
+    # m = 0 exchanges the sites and leaves a real matrix real. Skipping the
+    # phase also keeps the rectangular FFT path off torch.exp.
+    if all(shift == 0 for shift in cell):
+        return gauged
     if not torch.is_complex(gauged):
         complex_dtype = (
             torch.complex128 if gauged.dtype == torch.float64 else torch.complex64
@@ -619,8 +629,8 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
         stays unique, so a courier at ``0`` and ``3/4`` becomes ``0`` and
         ``1/4``.  Supercell images that would share one primitive site keep
         their cell index.  Complex input keeps its dtype.  Real input stays
-        real unless the odd-scale sublattice isometry applies, in which case
-        the Bloch phase promotes the matrix to complex.
+        real when the sublattice exchange has cell ``m = 0``.  A nonzero Bloch
+        phase promotes the matrix to complex.
 
     Notes
     -----
@@ -644,7 +654,7 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
         raise ValueError("upsample requires equal, square Hilbert-space matrix legs.")
 
     k_space = cast(MomentumSpace, tensor.dims[0])
-    if not k_space.elements():
+    if k_space.dim == 0:
         raise ValueError("upsample requires a nonempty MomentumSpace.")
     reciprocal = _wannier_reciprocal_lattice(k_space)
     lattice = reciprocal.dual
@@ -1516,17 +1526,7 @@ def _get_band_fold_from_spaces(
     *,
     device: Optional[Device] = None,
 ) -> MomentumBlockTensor:
-    if not k_space.elements():
-        raise ValueError("MomentumSpace is empty")
-    lattice_set = set(map(lambda k: k.space, k_space))
-    if len(lattice_set) != 1:
-        raise ValueError("Invalid BZ")
-    reciprocal_lattice = lattice_set.pop()
-    if not isinstance(reciprocal_lattice, ReciprocalLattice):
-        raise TypeError(
-            f"Space of momentum should be ReciprocalLattice, but got {type(reciprocal_lattice)}"
-        )
-    reciprocal_lattice = cast(ReciprocalLattice, reciprocal_lattice)
+    reciprocal_lattice = _reciprocal_of_momentum_space(k_space)
     lattice = reciprocal_lattice.dual
 
     scaled_lattice = transform(lattice)
@@ -2080,18 +2080,7 @@ def bandunfold(
         )
 
     k_space = cast(MomentumSpace, tensor.dims[0])
-    if not k_space.elements():
-        raise ValueError("MomentumSpace is empty")
-    lattice_set = set(map(lambda k: k.space, k_space))
-    if len(lattice_set) != 1:
-        raise ValueError("Invalid BZ")
-    folded_reciprocal_lattice = lattice_set.pop()
-    if not isinstance(folded_reciprocal_lattice, ReciprocalLattice):
-        raise TypeError(
-            "Space of momentum should be ReciprocalLattice, but got "
-            f"{type(folded_reciprocal_lattice)}"
-        )
-    folded_reciprocal_lattice = cast(ReciprocalLattice, folded_reciprocal_lattice)
+    folded_reciprocal_lattice = _reciprocal_of_momentum_space(k_space)
     folded_lattice = folded_reciprocal_lattice.dual
 
     primitive_lattice = cast(Lattice, inverse_transform(folded_lattice))
@@ -2467,21 +2456,25 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
     return Tensor(data=packed, dims=(kspace, band_space, out_dim))
 
 
-def _wannier_reciprocal_lattice(k_space: MomentumSpace) -> ReciprocalLattice:
-    if not k_space.elements():
+def _reciprocal_of_momentum_space(k_space: MomentumSpace) -> ReciprocalLattice:
+    """Return the unique reciprocal lattice, preserving the historical errors."""
+    if k_space.dim == 0:
         raise ValueError("MomentumSpace is empty")
-
-    lattice_set = {k.space for k in k_space}
-    if len(lattice_set) != 1:
-        raise ValueError("Invalid BZ")
-
-    reciprocal_lattice = lattice_set.pop()
-    if not isinstance(reciprocal_lattice, ReciprocalLattice):
+    try:
+        found = k_space.extract(ReciprocalLattice)
+    except ValueError as exc:
+        if "unique ReciprocalLattice" in str(exc):
+            raise ValueError("Invalid BZ") from exc
+        raise
+    if not isinstance(found, ReciprocalLattice):
         raise TypeError(
-            "Space of momentum should be ReciprocalLattice, but got "
-            f"{type(reciprocal_lattice)}"
+            f"Space of momentum should be ReciprocalLattice, but got {type(found)}"
         )
-    return cast(ReciprocalLattice, reciprocal_lattice)
+    return found
+
+
+def _wannier_reciprocal_lattice(k_space: MomentumSpace) -> ReciprocalLattice:
+    return _reciprocal_of_momentum_space(k_space)
 
 
 def _infer_wannier_bridge(
@@ -3061,11 +3054,10 @@ def nearest_bands(
         raise TypeError("The third dimension of the tensor must be a HilbertSpace.")
 
     kspace = cast(MomentumSpace, h_k.dims[0])
-    k_items = list(kspace.structure.items())
-    if not k_items:
+    if kspace.dim == 0:
         raise ValueError("MomentumSpace is empty")
 
-    dim = k_items[0][0].space.dim
+    dim = int(kspace.fractional_coords().shape[1])
     if isinstance(point, str):
         if points is not None and point in points:
             target_frac = tuple(float(x) for x in points[point])
@@ -3085,11 +3077,8 @@ def nearest_bands(
         )
 
     precision = get_precision_config()
-    k_frac = np.array(
-        [[float(k.rep[j, 0]) for j in range(dim)] for k, _ in k_items],
-        dtype=precision.np_float,
-    )
-    k_indices = np.array([idx for _, idx in k_items], dtype=np.int64)
+    k_frac = np.asarray(kspace.fractional_coords(), dtype=precision.np_float)
+    k_indices = np.fromiter(kspace.structure.values(), dtype=np.int64, count=kspace.dim)
     target_arr = np.asarray(target_frac, dtype=precision.np_float)
     diff = k_frac - target_arr
     diff = diff - np.round(diff)
@@ -3348,15 +3337,11 @@ def proj_wannierization(
             "of seeds must be HilbertSpace."
         )
 
-    # Perform Fourier transform on local seeds to move them to momentum space
-    # `f` has dims `(MomentumSpace, BlochHilbertSpace, LocalSeedHilbertSpace)`.
-    f = fourier_transform(
-        kspace, bloch_space, local_seed_space, device=eigenvectors.device
+    # Fourier-transform the local seeds without materializing the sparse
+    # (K, B, R) kernel. This matches fourier_transform(...) @ seeds.
+    crystal_seeds = fourier_apply(
+        kspace, bloch_space, seeds, device=eigenvectors.device
     )
-
-    # Map the seeds to crystal momentum seeds
-    # f @ local_seeds -> (MomentumSpace, HilbertSpace_out, IndexSpace)
-    crystal_seeds = f @ seeds
 
     return svd_projection(
         eigenvectors,

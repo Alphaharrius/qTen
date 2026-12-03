@@ -744,6 +744,122 @@ def test_upsample_identity_scale_keeps_long_representative():
     assert torch.allclose(result.data, source.data, atol=1e-12)
 
 
+def _honeycomb_nearest(mass: sy.Expr, shape: tuple[int, int] = (6, 6)) -> Tensor:
+    """Three equal bonds on the blocked ``2b`` carbons ``(1/3, 1/3)`` and ``(2/3, 2/3)``.
+
+    The basis is twice the primitive honeycomb, so those bonds have length
+    ``2/√3``.  ``upsample(..., (2, 2))`` folds them onto the primitive
+    nearest-neighbor length ``1/√3``.
+    """
+    half = sy.Rational(1, 2)
+    primitive = ImmutableDenseMatrix([[1, half], [0, sy.sqrt(3) / 2]])
+    lattice = Lattice(
+        basis=primitive * 2,
+        unit_cell={
+            "A": ImmutableDenseMatrix([sy.Rational(1, 3), sy.Rational(1, 3)]),
+            "B": ImmutableDenseMatrix([sy.Rational(2, 3), sy.Rational(2, 3)]),
+        },
+        shape=shape,
+    )
+    k_space = brillouin_zone(lattice.dual)
+    sublattice_a = U1Basis.new(lattice.at("A"))
+    sublattice_b = U1Basis.new(lattice.at("B"))
+    space = HilbertSpace.new([sublattice_a, sublattice_b])
+    coords = torch.tensor(
+        [
+            [float(momentum.rep[axis, 0]) % 1.0 for axis in range(2)]
+            for momentum in k_space.elements()
+        ],
+        dtype=torch.float64,
+    )
+    # Bond = -R + (tau_B - tau_A), with R in {(0, 0), (1, 0), (0, 1)}.
+    hopping = -(
+        1.0
+        + torch.exp(-2j * torch.pi * coords[:, 0])
+        + torch.exp(-2j * torch.pi * coords[:, 1])
+    )
+    data = torch.zeros((k_space.dim, 2, 2), dtype=torch.complex128)
+    data[:, 0, 1] = hopping
+    data[:, 1, 0] = hopping.conj()
+    data[:, 0, 0] = complex(mass)
+    data[:, 1, 1] = -complex(mass)
+    return Tensor(data=data, dims=(k_space, space, space))
+
+
+def _mesh_origin(operator: Tensor) -> Offset:
+    lattice = operator.dims[0].elements()[0].space.lattice
+    return Offset(sy.ImmutableDenseMatrix.zeros(lattice.dim, 1), lattice)
+
+
+def _offdiag_peak_distances(operator: Tensor) -> tuple[float, list[float]]:
+    """Lengths of the dominant ``H_01`` images, using ``-R + tau_1 - tau_0``."""
+    lattice = operator.dims[0].elements()[0].space.lattice
+    shape = tuple(int(lattice.shape[axis]) for axis in range(2))
+    cube = operator.data.detach().cpu().numpy().reshape(*shape, 2, 2)
+    hop = np.fft.fftshift(np.fft.ifftn(cube[..., 0, 1], axes=(0, 1)), axes=(0, 1))
+    center = np.array(shape) // 2
+    grid = (np.indices(shape) - center.reshape(2, 1, 1)).reshape(2, -1)
+    amplitude = np.abs(hop.reshape(-1))
+    offsets = [
+        state.irrep_of(Offset).fractional() for state in operator.dims[1].elements()
+    ]
+    taus = [
+        np.array([float(offset.rep[axis, 0]) for axis in range(2)], dtype=float)
+        for offset in offsets
+    ]
+    basis = np.array(lattice.basis.evalf(), dtype=float)
+    peaks = np.flatnonzero(amplitude > 0.5 * float(amplitude.max()))
+    distances = [
+        float(np.linalg.norm(basis @ (-grid[:, sample] + (taus[1] - taus[0]))))
+        for sample in peaks
+    ]
+    return float(amplitude.max()), distances
+
+
+def test_upsample_honeycomb_keeps_nearest_neighbor_and_c6():
+    """``scale=2`` on the ``2b`` carbons exchanges the sites and keeps ``C6``."""
+    from qten.pointgroups import point_group_symmetry_error, pointgroup
+
+    source = _honeycomb_nearest(sy.Integer(0))
+    group = pointgroup("C6", plane="xy", spin="trivial")
+    assert (
+        point_group_symmetry_error(source, group, fixpoint=_mesh_origin(source)) < 1e-12
+    )
+
+    result = upsample(source, (2, 2))
+    residual = point_group_symmetry_error(result, group, fixpoint=_mesh_origin(result))
+    assert residual < 1e-14
+    amplitude, distances = _offdiag_peak_distances(result)
+    assert amplitude == pytest.approx(1.0, abs=1e-8)
+    assert len(distances) == 3
+    assert distances == pytest.approx([1.0 / np.sqrt(3.0)] * 3, abs=1e-8)
+
+
+def test_upsample_real_honeycomb_exchange_stays_real():
+    """Cell ``m = 0`` exchanges the carbons without promoting a real matrix."""
+    source = _honeycomb_nearest(sy.Integer(0))
+    data = torch.zeros(source.data.shape, dtype=torch.float64)
+    data[:, 0, 1] = 1.0
+    data[:, 1, 0] = 1.0
+    result = upsample(Tensor(data=data, dims=source.dims), (2, 2))
+    assert result.data.dtype == torch.float64
+    swapped = data[:, [1, 0]][:, :, [1, 0]]
+    fine = swapped[0].expand(result.data.shape[0], 2, 2).contiguous()
+    assert torch.allclose(result.data, fine, atol=1e-12)
+
+
+def test_upsample_honeycomb_mass_keeps_c3_and_zero_chern():
+    """A staggered mass stays a trivial ``C3`` insulator after the site exchange."""
+    from qten.pointgroups import point_group_symmetry_error, pointgroup
+    from qten.topology import chern_number
+
+    result = upsample(_honeycomb_nearest(sy.Rational(3, 2)), (2, 2))
+    group = pointgroup("C3", plane="xy", spin="trivial")
+    residual = point_group_symmetry_error(result, group, fixpoint=_mesh_origin(result))
+    assert residual < 1e-14
+    assert int(chern_number(result, n_occupied=1)["nearest_integer"]) == 0
+
+
 def test_upsample_is_available_from_ops():
     from qten.ops import upsample as ops_upsample
 

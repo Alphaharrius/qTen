@@ -59,7 +59,7 @@ repository's bounded-lattice workflows rather than a continuum transform API.
 """
 
 from ..utils.devices import Device
-from typing import Dict, Tuple, overload, Optional, Literal
+from typing import Dict, Sequence, Tuple, Union, overload, Optional, Literal
 from typing import cast
 
 from multimethod import multimethod
@@ -68,7 +68,7 @@ import numpy as np
 import torch
 from ..precision import get_precision_config
 
-from . import Momentum, Offset
+from . import Momentum, Offset, ReciprocalLattice
 from ..symbolics import (
     HilbertSpace,
     MomentumBlockSpace,
@@ -95,7 +95,10 @@ def _bloch_key(state: U1Basis) -> Tuple[Offset, Tuple[object, ...]]:
 
 
 def fourier_kernel(
-    K: Tuple[Momentum, ...], R: Tuple[Offset, ...], *, device: Optional[Device] = None
+    K: Union[MomentumSpace, Sequence[Momentum]],
+    R: Tuple[Offset, ...],
+    *,
+    device: Optional[Device] = None,
 ) -> torch.Tensor:
     r"""
     Compute the raw discrete Fourier kernel for momentum points and offsets.
@@ -131,15 +134,25 @@ def fourier_kernel(
     torch_device = device.torch_device() if device is not None else None
 
     # Batch-extract K Cartesian coordinates via numpy matrix multiply
-    # instead of per-element sympy to_vec calls.
-    k_space = K[0].space
-    k_dim = k_space.dim
-    k_basis_np = np.array(k_space.basis.evalf(), dtype=precision.np_float)
-    k_frac = np.array(
-        [[float(k.rep[j, 0]) for j in range(k_dim)] for k in K],
-        dtype=precision.np_float,
-    )
-    ten_K = torch.from_numpy(k_frac @ k_basis_np.T).to(  # (K, d)
+    # instead of per-element sympy to_vec calls. A MomentumSpace uses its
+    # cached fractional coordinates.
+    if isinstance(K, MomentumSpace) and K.dim == 0:
+        K = ()
+    if isinstance(K, MomentumSpace):
+        reciprocal = K.extract(ReciprocalLattice)
+        k_dim = reciprocal.dim
+        k_basis_np = np.array(reciprocal.basis.evalf(), dtype=precision.np_float)
+        k_frac = np.asarray(K.fractional_coords(), dtype=precision.np_float)
+    else:
+        reciprocal = K[0].space
+        k_dim = reciprocal.dim
+        k_basis_np = np.array(reciprocal.basis.evalf(), dtype=precision.np_float)
+        k_frac = np.empty((len(K), k_dim), dtype=precision.np_float)
+        for row, momentum in enumerate(K):
+            rep = momentum.rep
+            for axis in range(k_dim):
+                k_frac[row, axis] = float(rep[axis, 0])
+    ten_K = torch.from_numpy(np.ascontiguousarray(k_frac @ k_basis_np.T)).to(  # (K, d)
         device=torch_device
     )
 
@@ -197,11 +210,10 @@ def fourier_transform(
     [`fourier_kernel`][qten.geometries.fourier.fourier_kernel]
         Low-level Fourier phase matrix used internally by this function.
     """
-    K: Tuple[Momentum, ...] = k_space.elements()
     R: Tuple[Offset, ...] = tuple(
         cast(U1Basis, el).irrep_of(Offset) for el in region_space.elements()
     )
-    f = fourier_kernel(K, R, device=device)  # (K, R)
+    f = fourier_kernel(k_space, R, device=device)  # (K, R)
 
     region_to_bloch: Dict[U1Basis, U1Basis] = matchby(
         region_space,
@@ -215,6 +227,83 @@ def fourier_transform(
     # (K, 1, R) * (1, B, R)
     f = f.to(map.data.device).unsqueeze(1) * map.data.unsqueeze(0)
     return Tensor(data=f, dims=(k_space, bloch_space, region_space))  # (K, B, R)
+
+
+def fourier_apply(
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    seeds: Tensor,
+    *,
+    device: Optional[Device] = None,
+) -> Tensor:
+    """Apply a Fourier transform to seed columns without a dense ``(K, B, R)`` tensor.
+
+    ``fourier_transform(...) @ seeds`` multiplies a phase kernel by a mapping
+    that sends each real-space orbital ``r`` to one Bloch orbital ``b(r)``.
+    Almost every entry of that rank-3 tensor is zero. This routine groups the
+    seed rows by ``b(r)`` and accumulates
+    ``kernel[:, r_of_b] @ seeds[r_of_b, :]`` into column ``b``.
+
+    Parameters
+    ----------
+    k_space : MomentumSpace
+        Momentum samples. A regular mesh uses cached fractional coordinates.
+    bloch_space : HilbertSpace
+        Bloch orbitals that label the output rows.
+    seeds : Tensor
+        Rank-2 tensor with dims ``(region_space, column_space)``.
+
+    Returns
+    -------
+    Tensor
+        Rank-3 tensor with dims ``(k_space, bloch_space, seeds.dims[1])``,
+        equal to ``fourier_transform(k_space, bloch_space, region_space) @ seeds``.
+    """
+    if seeds.rank() != 2:
+        raise ValueError("seeds must be a rank-2 Tensor.")
+    region_space = seeds.dims[0]
+    if not isinstance(region_space, HilbertSpace):
+        raise TypeError(
+            "The first dimension of seeds must be a HilbertSpace, "
+            f"got {type(region_space).__name__}."
+        )
+    if not isinstance(bloch_space, HilbertSpace):
+        raise TypeError(
+            f"bloch_space must be a HilbertSpace, got {type(bloch_space).__name__}."
+        )
+
+    offsets: Tuple[Offset, ...] = tuple(
+        cast(U1Basis, element).irrep_of(Offset) for element in region_space.elements()
+    )
+    kernel = fourier_kernel(k_space, offsets, device=device)
+    region_to_bloch: Dict[U1Basis, U1Basis] = matchby(
+        region_space,
+        bloch_space,
+        lambda psi: _bloch_key(cast(U1Basis, psi)),
+    )
+    grouped: Dict[int, list[int]] = {}
+    for region_state, bloch_state in region_to_bloch.items():
+        bloch_index = int(bloch_space.structure[bloch_state])
+        region_index = int(region_space.structure[region_state])
+        grouped.setdefault(bloch_index, []).append(region_index)
+    for region_indices in grouped.values():
+        region_indices.sort()
+
+    n_k = int(kernel.shape[0])
+    n_band = int(bloch_space.dim)
+    n_seed = int(seeds.data.shape[-1])
+    seed_data = seeds.data.to(device=kernel.device, dtype=kernel.dtype)
+    output = torch.zeros(
+        (n_k, n_band, n_seed), dtype=kernel.dtype, device=kernel.device
+    )
+    for bloch_index, region_indices in grouped.items():
+        columns = torch.as_tensor(
+            region_indices, dtype=torch.long, device=kernel.device
+        )
+        output[:, bloch_index, :] = kernel.index_select(
+            1, columns
+        ) @ seed_data.index_select(0, columns)
+    return Tensor(data=output, dims=(k_space, bloch_space, seeds.dims[1]))
 
 
 def _region_restrict_spaces(
