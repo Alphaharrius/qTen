@@ -1,7 +1,10 @@
+import pickle
+
 import numpy as np
 import pytest
 import sympy as sy
 import torch
+from dataclasses import replace
 from sympy import ImmutableDenseMatrix
 from qten.geometries.spatials import (
     Lattice,
@@ -546,3 +549,44 @@ def test_lattice_at_rejects_wrong_cell_offset_dim():
 
     with pytest.raises(ValueError, match="cell_offset must have length 2"):
         lattice.at("r", (1,))
+
+
+def test_lattice_and_reciprocal_hash_cache_replace_and_pickle():
+    boundaries = PeriodicBoundary(ImmutableDenseMatrix.diag(3, 4))
+    lattice = Lattice(basis=ImmutableDenseMatrix.eye(2), boundaries=boundaries)
+    twin = Lattice(
+        basis=ImmutableDenseMatrix.eye(2),
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(3, 4)),
+    )
+    assert lattice == twin
+    assert hash(lattice) == hash(twin)
+    reciprocal = lattice.dual
+    assert reciprocal == twin.dual
+    assert hash(reciprocal) == hash(twin.dual)
+    assert "_qten_hash" in lattice.__dict__
+    assert "_qten_hash" in reciprocal.__dict__
+
+    copied_lattice = replace(lattice, boundaries=lattice.boundaries)
+    copied_reciprocal = replace(reciprocal, lattice=reciprocal.lattice)
+    assert "_qten_hash" not in copied_lattice.__dict__
+    assert "_qten_hash" not in copied_reciprocal.__dict__
+    assert copied_lattice == lattice
+    assert copied_reciprocal == reciprocal
+    assert hash(copied_lattice) == hash(lattice)
+    assert hash(copied_reciprocal) == hash(reciprocal)
+
+    decorated = Lattice(
+        basis=ImmutableDenseMatrix.eye(2),
+        boundaries=boundaries,
+        unit_cell={"r": ImmutableDenseMatrix([sy.Rational(1, 2), 0])},
+    )
+    restored_lattice = pickle.loads(pickle.dumps(decorated))
+    restored_reciprocal = pickle.loads(pickle.dumps(decorated.dual))
+    assert "_qten_hash" not in restored_lattice.__dict__
+    assert "_qten_hash" not in restored_reciprocal.__dict__
+    assert restored_lattice == decorated
+    assert restored_reciprocal == decorated.dual
+    assert hash(restored_lattice) == hash(decorated)
+    assert hash(restored_reciprocal) == hash(decorated.dual)
+    assert {restored_lattice: 1}[decorated] == 1
+    assert {restored_reciprocal: 2}[decorated.dual] == 2
