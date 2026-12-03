@@ -20,7 +20,7 @@ from ._utils import (
     analyze_bandstructure_sampling,
     band_path_positions,
     compute_bonds,
-    interpolate_path_on_grid,
+    band_path_eigenvalues,
     pointcloud_marker_for_mpl,
     pointcloud_size_for_mpl,
     triangulate_surface_points,
@@ -1176,9 +1176,7 @@ def plot_bandstructure_mpl(
             if k_space == bz_path.k_space:
                 plot_eigvals = eigvals_np[list(bz_path.path_order)]
             else:
-                H_np = obj.data.detach().cpu().numpy()
-                H_interp = interpolate_path_on_grid(bz_path, k_space, H_np)
-                plot_eigvals = np.linalg.eigvalsh(H_interp)
+                plot_eigvals = band_path_eigenvalues(bz_path, k_space, obj.data)
         else:
             x_vals = band_path_positions(k_space, k_cart)
             plot_eigvals = eigvals_np

@@ -24,12 +24,26 @@ from collections.abc import Iterator, Sequence
 from functools import lru_cache
 from itertools import islice
 
+import numpy as np
 from multimethod import multimethod
 
 from ..abstracts import Convertible, Operable, Span
 from ..validations import need_validation
 from ..geometries import Lattice, Momentum, ReciprocalLattice
 from ..geometries.spatials import Spatial
+
+# Instance caches. They are not dataclass fields, so they stay out of
+# init, repr, compare, and replace(). Pickle drops them and rebuilds on use.
+_CACHE_ELEMENTS = "_qten_elements"
+_CACHE_HASH = "_qten_hash"
+_CACHE_RECIPROCAL = "_qten_reciprocal"
+_CACHE_FRACTIONAL = "_qten_fractional"
+_CACHE_ATTRS = (
+    _CACHE_ELEMENTS,
+    _CACHE_HASH,
+    _CACHE_RECIPROCAL,
+    _CACHE_FRACTIONAL,
+)
 
 
 T = TypeVar("T")
@@ -42,9 +56,7 @@ def _check_contiguous_indices(s: "StateSpace") -> None:
     This is a standalone function version of `ValidateContiguousIndices.validate`
     for use in `@need_validation` without needing to define a separate class.
     """
-    values = tuple(s.structure.values())
-    n = len(values)
-    if values != tuple(range(n)):
+    if any(value != index for index, value in enumerate(s.structure.values())):
         raise ValueError(
             "StateSpace.structure values must match insertion order as contiguous "
             "indices 0..n-1."
@@ -83,8 +95,16 @@ class StateSpace(Spatial, Convertible, Generic[T], Span[T]):
 
     @override
     def elements(self) -> Tuple[T, ...]:
-        """Return the spatial elements as a tuple."""
-        return tuple(self.structure.keys())
+        """Return the spatial elements as a tuple.
+
+        The tuple is cached on the instance. ``dataclasses.replace`` and
+        unpickling start from an empty cache.
+        """
+        cached = self.__dict__.get(_CACHE_ELEMENTS)
+        if cached is None:
+            cached = tuple(self.structure.keys())
+            object.__setattr__(self, _CACHE_ELEMENTS, cached)
+        return cached
 
     def __len__(self) -> int:
         """Return the number of spatial elements."""
@@ -93,6 +113,16 @@ class StateSpace(Spatial, Convertible, Generic[T], Span[T]):
     def __iter__(self) -> Iterator[T]:
         """Iterate over spatial elements."""
         return iter(self.structure.keys())
+
+    def __eq__(self, other: object) -> bool:
+        """Return whether two spaces have the same ordered structure."""
+        if self is other:
+            return True
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        if len(self.structure) != len(other.structure):
+            return False
+        return self.structure == other.structure
 
     def __hash__(self) -> int:
         """
@@ -114,7 +144,28 @@ class StateSpace(Spatial, Convertible, Generic[T], Span[T]):
         int
             Hash value for the ordered `(element, index)` mapping.
         """
-        return hash(tuple(self.structure.items()))
+        if _CACHE_HASH in self.__dict__:
+            return self.__dict__[_CACHE_HASH]
+        digest = hash(tuple(self.structure.items()))
+        object.__setattr__(self, _CACHE_HASH, digest)
+        return digest
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickle the logical fields and drop derived caches."""
+        return {
+            key: value
+            for key, value in self.__dict__.items()
+            if key not in _CACHE_ATTRS
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore a pickled space, including checkpoints written without caches."""
+        if not isinstance(state, dict):
+            raise TypeError(f"StateSpace state must be a dict, got {type(state)!r}.")
+        restored = {
+            key: value for key, value in state.items() if key not in _CACHE_ATTRS
+        }
+        object.__setattr__(self, "__dict__", restored)
 
     def __getitem__(
         self, key: Union[int, slice, range, Sequence[int]]
@@ -402,7 +453,11 @@ def same_rays(a: StateSpace, b: StateSpace) -> bool:
         `True` when the two state spaces contain the same set of basis keys,
         ignoring ordering and stored integer indices.
     """
-    return set(a.structure.keys()) == set(b.structure.keys())
+    if a is b:
+        return True
+    if len(a.structure) != len(b.structure):
+        return False
+    return a.structure.keys() == b.structure.keys()
 
 
 @Operable.__add__.register
@@ -451,11 +506,15 @@ def _(a: StateSpace, b: StateSpace):
 
 @Operable.__eq__.register
 def _(a: StateSpace, b: StateSpace):
+    if a is b:
+        return True
+    if len(a.structure) != len(b.structure):
+        return False
     return a.structure == b.structure
 
 
 @need_validation()
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class MomentumSpace(StateSpace[Momentum]):
     """
     Ordered state space of momentum points over one reciprocal lattice.
@@ -524,9 +583,33 @@ class MomentumSpace(StateSpace[Momentum]):
         )
         return header + body
 
+    def fractional_coords(self) -> np.ndarray:
+        """Return cached read-only fractional coordinates of shape ``(N_k, D)``.
+
+        A regular mesh built by [`brillouin_zone`][qten.symbolics.state_space.brillouin_zone]
+        stores a NumPy grid directly. Any other momentum space fills the cache
+        on the first call. The array is ``float64`` and not writeable.
+        """
+        cached = self.__dict__.get(_CACHE_FRACTIONAL)
+        if isinstance(cached, np.ndarray):
+            return cached
+        count = self.dim
+        if count == 0:
+            coords = np.zeros((0, 0), dtype=np.float64)
+        else:
+            dimension = int(next(iter(self.structure)).rep.shape[0])
+            coords = np.empty((count, dimension), dtype=np.float64)
+            for row, momentum in enumerate(self.structure.keys()):
+                rep = momentum.rep
+                for axis in range(dimension):
+                    coords[row, axis] = float(rep[axis, 0])
+        coords.setflags(write=False)
+        object.__setattr__(self, _CACHE_FRACTIONAL, coords)
+        return coords
+
 
 @need_validation()
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class MomentumBlockSpace(StateSpace[Tuple[Momentum, Momentum]]):
     """
     Ordered state space of momentum-pair block labels.
@@ -714,14 +797,17 @@ def _(space: MomentumSpace, _: type[ReciprocalLattice]) -> ReciprocalLattice:
         If the space is empty or contains momenta from multiple reciprocal
         lattices.
     """
-    if not space.elements():
+    cached = space.__dict__.get(_CACHE_RECIPROCAL)
+    if cached is not None:
+        return cached
+    if space.dim == 0:
         raise ValueError("MomentumSpace is empty")
 
-    reciprocal_lattices = {k.space for k in space}
-    if len(reciprocal_lattices) != 1:
+    first = next(iter(space)).space
+    if not all(k.space is first or k.space == first for k in space):
         raise ValueError("MomentumSpace does not have a unique ReciprocalLattice")
-
-    return reciprocal_lattices.pop()
+    object.__setattr__(space, _CACHE_RECIPROCAL, first)
+    return first
 
 
 @StateSpace.extract.register
@@ -770,7 +856,39 @@ def brillouin_zone(lattice: ReciprocalLattice) -> MomentumSpace:
     """
     elements = lattice.cartes()
     structure = OrderedDict((el, n) for n, el in enumerate(elements))
-    return MomentumSpace(structure=structure)
+    space = MomentumSpace(structure=structure)
+    fractional = _regular_fractional_grid(lattice)
+    if fractional is not None and fractional.shape[0] == space.dim:
+        fractional.setflags(write=False)
+        object.__setattr__(space, _CACHE_FRACTIONAL, fractional)
+    object.__setattr__(space, _CACHE_RECIPROCAL, lattice)
+    return space
+
+
+def _regular_fractional_grid(lattice: ReciprocalLattice) -> np.ndarray | None:
+    """Fractional coordinates of a diagonal reciprocal mesh, in ``cartes`` order.
+
+    ``itertools.product`` walks the first axis slowest. ``meshgrid(..., indexing="ij")``
+    followed by C-order ravel matches that order for a positive diagonal boundary.
+    """
+    boundary = lattice.lattice.boundaries.basis
+    if not boundary.is_diagonal():
+        return None
+    shape: list[int] = []
+    for axis in range(boundary.rows):
+        entry = boundary[axis, axis]
+        try:
+            period = int(entry)
+        except (TypeError, ValueError):
+            return None
+        if period <= 0 or period != entry:
+            return None
+        shape.append(period)
+    if not shape:
+        return np.zeros((1, 0), dtype=np.float64)
+    axes = [np.arange(period, dtype=np.float64) / period for period in shape]
+    grids = np.meshgrid(*axes, indexing="ij")
+    return np.column_stack([grid.ravel(order="C") for grid in grids])
 
 
 @dataclass(frozen=True)
@@ -779,7 +897,7 @@ class _BAxis:
 
 
 @need_validation()
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class BroadcastSpace(StateSpace[_BAxis]):
     """
     Metadata marker for singleton/broadcast tensor axes.
@@ -900,7 +1018,7 @@ def _(a: BroadcastSpace, b: StateSpace):
 
 
 @need_validation()
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class IndexSpace(StateSpace[int]):
     """
     A simple state space where the spatial elements are just integer indices.
