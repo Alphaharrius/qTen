@@ -7,7 +7,14 @@ from sympy import ImmutableDenseMatrix
 from qten.geometries.spatials import Lattice, Offset, Momentum
 from qten.symbolics.state_space import brillouin_zone
 from qten.symbolics.hilbert_space import U1Basis, HilbertSpace
-from qten.geometries.fourier import fourier_kernel, fourier_transform, region_restrict
+from qten.geometries.fourier import (
+    fourier_apply,
+    fourier_kernel,
+    fourier_transform,
+    region_restrict,
+)
+from qten.linalg.tensors import Tensor
+from qten.symbolics.state_space import IndexSpace
 from qten.geometries.boundary import PeriodicBoundary
 
 
@@ -203,3 +210,29 @@ def test_region_restrict_rejects_invalid_side():
 
     with pytest.raises(ValueError, match="side must be 'left' or 'right'"):
         region_restrict(ft_tensor, region_space, side="rigth")  # type: ignore[arg-type]
+
+
+def test_fourier_apply_matches_dense_transform():
+    basis = ImmutableDenseMatrix([[1, 0], [0, 1]])
+    lat = Lattice(
+        basis=basis,
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(4, 3)),
+        unit_cell={
+            "a": ImmutableDenseMatrix([0, 0]),
+            "b": ImmutableDenseMatrix([sy.Rational(1, 2), 0]),
+        },
+    )
+    k_space = brillouin_zone(lat.dual)
+    sites = list(lat.cartes())
+    region = HilbertSpace.new([_mode(site, "s") for site in sites])
+    bloch = HilbertSpace.new([_mode(lat.at("a"), "s"), _mode(lat.at("b"), "s")])
+    columns = IndexSpace.linear(2)
+    rng = np.random.default_rng(0)
+    values = rng.normal(size=(region.dim, 2)) + 1j * rng.normal(size=(region.dim, 2))
+    seeds = Tensor(
+        data=torch.tensor(values, dtype=torch.complex128), dims=(region, columns)
+    )
+    dense = fourier_transform(k_space, bloch, region) @ seeds
+    applied = fourier_apply(k_space, bloch, seeds)
+    assert applied.dims == dense.dims
+    assert torch.allclose(applied.data, dense.data, atol=1e-12, rtol=0.0)

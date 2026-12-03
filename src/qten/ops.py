@@ -19,6 +19,7 @@ Fourier and band operations
 ---------------------------
 - [`fourier_kernel()`][qten.geometries.fourier.fourier_kernel]
 - [`fourier_transform()`][qten.geometries.fourier.fourier_transform]
+- [`fourier_apply()`][qten.geometries.fourier.fourier_apply]
 - [`region_restrict()`][qten.geometries.fourier.region_restrict]
 - [`interpolate_path()`][qten.bands.interpolate_path]
 - [`upsample()`][qten.bands.upsample]
@@ -60,6 +61,7 @@ above. This module does not wrap or alter the imported functions.
 """
 
 from .geometries.fourier import (
+    fourier_apply as fourier_apply,
     fourier_kernel as fourier_kernel,
     fourier_transform as fourier_transform,
     region_restrict as region_restrict,
