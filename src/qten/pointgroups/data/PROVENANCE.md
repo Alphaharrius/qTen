@@ -24,12 +24,18 @@ Schoenflies aliases are added by qten.
 `spinor_irreps` uses the same `class_labels` / `{name: {dim, characters}}`
 shape. The numbers are computed from QTen's principal SU(2) lift
 `qten-su2-principal-v1` of each element's `rotation3`. They are not
-copied from Bilbao double-group pages (those tables have no U(g), so a
-section cannot be aligned).
+copied from Bilbao double-group pages (those tables have no U(g)).
+
+Each spinor row has `bilbao_label`, the Koster Γ continuation of
+the ordinary table (same numbering Representations DPG uses).
+Spinor χ stays the live lift. Ordinary Γ indices continue; centrosymmetric
+irreps split as Γn^+ / Γn^- by χ(i). This script does not fetch double-group
+pages. `--check` still verifies live-lift χ and that every spinor row has
+`bilbao_label`.
 
 2D and 1D records add `dim`, `frame`, and paired `spatial` / `rotation3`
 generators. Spin still uses the stored 3D rotation, never a padded 2D
-matrix.
+matrix. Their Koster labels are inherited from the parent 3D table.
 
 ## spgrep
 

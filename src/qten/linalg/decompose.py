@@ -591,3 +591,16 @@ def svd(
         )
 
     return SVD(u, s, vh)
+
+
+def matrix_exp(tensor: Tensor) -> Tensor:
+    """Matrix exponential of the last two axes.
+
+    Those axes must be square and span the same rays. Leading dims are kept.
+    """
+    if tensor.rank() < 2:
+        raise ValueError(f"matrix_exp requires rank >= 2, got {tensor.rank()}.")
+    row_dim, col_dim = tensor.dims[-2], tensor.dims[-1]
+    if row_dim.dim != col_dim.dim or not same_rays(row_dim, col_dim):
+        raise ValueError("matrix_exp requires square axes that span the same rays.")
+    return Tensor(data=torch.linalg.matrix_exp(tensor.data), dims=tensor.dims)
