@@ -118,9 +118,9 @@ def batched_cpu_linalg(fn: Callable[[torch.Tensor], Any], data: torch.Tensor) ->
     batch_shape = data.shape[:-2]
     batch = math.prod(batch_shape)
     rows, cols = data.shape[-2], data.shape[-1]
-    if batch < 64 or batch * rows * cols < 65536:
+    if batch < 4 or batch * rows * cols < 65536:
         return fn(data)
-    workers = min(n_threads, batch // 16)
+    workers = min(n_threads, batch)
     if workers <= 1:
         return fn(data)
     if not _BATCH_LOCK.acquire(blocking=False):
