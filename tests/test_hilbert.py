@@ -1,6 +1,10 @@
+import pickle
+
+import numpy as np
 import pytest
 import sympy as sy
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, replace
 from sympy import ImmutableDenseMatrix
 
 from qten.symbolics.hilbert_space import U1Basis, U1Span, HilbertSpace
@@ -10,7 +14,7 @@ from qten.symbolics.ops import (
     region_hilbert,
     translate_opr,
 )
-from qten.symbolics.state_space import MomentumSpace, brillouin_zone
+from qten.symbolics.state_space import MomentumSpace, brillouin_zone, same_rays
 from qten.geometries.spatials import (
     AffineSpace,
     Lattice,
@@ -739,3 +743,62 @@ def test_hilbert_space_factorize_rejects_ambiguous_coef_assignment():
     )
     with pytest.raises(ValueError, match="does not determine a unique coefficient"):
         h.factorize((int,), (str,), coef_on=0)
+
+
+def test_momentum_space_caches_reset_on_replace_and_pickle():
+    basis = ImmutableDenseMatrix.eye(3)
+    lattice = Lattice(
+        basis=basis,
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(4, 3, 2)),
+    )
+    space = brillouin_zone(lattice.dual)
+    manual = np.array(
+        [
+            [float(momentum.rep[axis, 0]) for axis in range(3)]
+            for momentum in space.elements()
+        ],
+        dtype=np.float64,
+    )
+    cached = space.fractional_coords()
+    assert cached.shape == manual.shape
+    assert np.array_equal(cached, manual)
+    assert not cached.flags.writeable
+    with pytest.raises(ValueError):
+        cached[0, 0] = 0.0
+    assert space.extract(ReciprocalLattice) is lattice.dual
+    assert same_rays(space, space)
+    digest = hash(space)
+
+    copied = replace(space, structure=space.structure)
+    assert "_qten_elements" not in copied.__dict__
+    assert "_qten_hash" not in copied.__dict__
+    assert "_qten_fractional" not in copied.__dict__
+    assert "_qten_reciprocal" not in copied.__dict__
+    assert copied == space
+    assert hash(copied) == digest
+    assert np.array_equal(copied.fractional_coords(), cached)
+    assert copied.extract(ReciprocalLattice) == lattice.dual
+
+    restored = pickle.loads(pickle.dumps(space))
+    assert "_qten_hash" not in restored.__dict__
+    assert "_qten_fractional" not in restored.__dict__
+    assert restored == space
+    assert hash(restored) == digest
+    assert np.array_equal(restored.fractional_coords(), cached)
+    assert {restored: "ok"}[space] == "ok"
+
+    shuffled = MomentumSpace(
+        structure=OrderedDict(
+            (momentum, index)
+            for index, momentum in enumerate(reversed(space.elements()))
+        )
+    )
+    assert same_rays(shuffled, space)
+    assert shuffled != space
+    assert np.allclose(
+        shuffled.fractional_coords(),
+        [
+            [float(momentum.rep[axis, 0]) for axis in range(3)]
+            for momentum in shuffled.elements()
+        ],
+    )
