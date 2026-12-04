@@ -1,7 +1,11 @@
+import pytest
 import torch
 import sympy as sy
 
-from qten.linalg.decompose import eig, eigh, eigvals, qr, svd
+from threadpoolctl import ThreadpoolController
+
+from qten.linalg._parallel import batched_cpu_linalg
+from qten.linalg.decompose import eig, eigh, eigvals, qr, svd, svdvals
 from qten.symbolics.state_space import IndexSpace
 from qten.symbolics.hilbert_space import U1Basis, HilbertSpace
 from qten.linalg.tensors import Tensor
@@ -169,3 +173,169 @@ def test_svd_full_matrices_reconstructs():
 
     recon = u.data @ s.data.to(u.data.dtype) @ vh.data
     assert torch.allclose(recon, data, atol=1e-6, rtol=1e-6)
+
+
+def _close(actual, expected) -> None:
+    if isinstance(expected, tuple):
+        assert isinstance(actual, tuple)
+        assert len(actual) == len(expected)
+        for left, right in zip(actual, expected, strict=True):
+            assert left.shape == right.shape
+            assert torch.allclose(left, right, atol=1e-12, rtol=1e-12)
+        return
+    assert actual.shape == expected.shape
+    assert torch.allclose(actual, expected, atol=1e-12, rtol=1e-12)
+
+
+def _single_thread(fn, data):
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        return fn(data)
+    finally:
+        torch.set_num_threads(previous)
+
+
+def test_svdvals_matches_svd_spectrum_and_dims():
+    torch.manual_seed(0)
+    rows = _space("row", 5)
+    cols = _space("col", 3)
+    batch = IndexSpace.linear(4)
+    data = torch.randn(4, 5, 3, dtype=torch.complex128)
+    tensor = Tensor(data=data, dims=(batch, rows, cols))
+
+    values = svdvals(tensor)
+    spectrum = svd(tensor).S
+
+    assert values.dims[:-1] == tensor.dims[:-2]
+    assert isinstance(values.dims[-1], IndexSpace)
+    assert values.dims[-1].dim == 3
+    assert spectrum.dims[-1].dim == 3
+    assert torch.allclose(values.data, spectrum.data, atol=1e-12, rtol=1e-12)
+
+
+def testbatched_cpu_linalg_matches_single_thread_native():
+    """Multi-dimensional batch above the workload gate, against one intra-op thread.
+
+    ``(4, 32, 16, 12)`` is 24576 entries and stays on the native kernel.
+    ``(4, 128, 16, 12)`` and the square ``(4, 128, 12, 12)`` cross the gate.
+    """
+    torch.manual_seed(0)
+    rectangular = torch.randn(4, 128, 16, 12, dtype=torch.complex128)
+    raw = torch.randn(4, 128, 12, 12, dtype=torch.complex128)
+    square = 0.5 * (raw + raw.transpose(-1, -2).conj())
+    ops = {
+        "svd": (lambda matrix: torch.linalg.svd(matrix, full_matrices=False), rectangular),
+        "svdvals": (torch.linalg.svdvals, rectangular),
+        "qr": (lambda matrix: torch.linalg.qr(matrix, mode="reduced"), rectangular),
+        "eigh": (torch.linalg.eigh, square),
+        "eigvalsh": (torch.linalg.eigvalsh, square),
+    }
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+    try:
+        for name, (fn, data) in ops.items():
+            reference = _single_thread(fn, data)
+            calls = 0
+
+            def wrapped(matrix, fn=fn):
+                nonlocal calls
+                calls += 1
+                assert torch.get_num_threads() == 1
+                return fn(matrix)
+
+            actual = batched_cpu_linalg(wrapped, data)
+            assert calls > 1, name
+            _close(actual, reference)
+            assert torch.get_num_threads() == 4, name
+    finally:
+        torch.set_num_threads(previous)
+
+
+def testbatched_cpu_linalg_restores_threads_when_fn_raises():
+    data = torch.randn(4, 128, 16, 12, dtype=torch.complex128)
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+
+    def boom(_matrix):
+        raise RuntimeError("split failed")
+
+    try:
+        with pytest.raises(RuntimeError, match="split failed"):
+            batched_cpu_linalg(boom, data)
+        assert torch.get_num_threads() == 4
+    finally:
+        torch.set_num_threads(previous)
+
+
+@pytest.mark.parametrize("flag", ["0", "false", "off"])
+def testbatched_cpu_linalg_can_be_disabled(monkeypatch, flag):
+    monkeypatch.setenv("QTEN_BATCHED_LINALG", flag)
+    data = torch.randn(4, 128, 16, 12, dtype=torch.complex128)
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+    seen: list[tuple[int, ...]] = []
+
+    def record(matrix):
+        seen.append(tuple(matrix.shape))
+        return matrix
+
+    try:
+        out = batched_cpu_linalg(record, data)
+        assert seen == [tuple(data.shape)]
+        assert out.shape == data.shape
+        assert torch.get_num_threads() == 4
+    finally:
+        torch.set_num_threads(previous)
+
+
+def _runtime_threads() -> tuple[tuple[str, str, int], ...]:
+    rows = []
+    for info in ThreadpoolController().info():
+        user = str(info.get("user_api", ""))
+        internal = str(info.get("internal_api", ""))
+        count = info.get("num_threads")
+        rows.append((user, internal, -1 if count is None else int(count)))
+    return tuple(sorted(rows))
+
+
+def test_batched_cpu_linalg_restores_main_thread_pools():
+    data = torch.randn(4, 128, 16, 12, dtype=torch.complex128)
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+
+    def boom(_matrix: torch.Tensor) -> torch.Tensor:
+        raise RuntimeError("split failed")
+
+    try:
+        before = _runtime_threads()
+        out = batched_cpu_linalg(lambda matrix: matrix, data)
+        assert out.shape == data.shape
+        assert torch.get_num_threads() == 4
+        assert _runtime_threads() == before
+        with pytest.raises(RuntimeError, match="split failed"):
+            batched_cpu_linalg(boom, data)
+        assert torch.get_num_threads() == 4
+        assert _runtime_threads() == before
+    finally:
+        torch.set_num_threads(previous)
+
+
+def testbatched_cpu_linalg_skips_gradients_and_non_cpu():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(4)
+    try:
+        graded = torch.randn(4, 128, 16, 12, dtype=torch.float64, requires_grad=True)
+        meta = torch.empty(4, 128, 16, 12, device="meta")
+        for data in (graded, meta):
+            seen: list[tuple[int, ...]] = []
+
+            def record(matrix, seen=seen):
+                seen.append(tuple(matrix.shape))
+                return matrix
+
+            out = batched_cpu_linalg(record, data)
+            assert seen == [tuple(data.shape)]
+            assert out is data
+    finally:
+        torch.set_num_threads(previous)

@@ -21,6 +21,8 @@ Decompositions
   Symmetric orthonormalization of matrix columns.
 - [`svd`][qten.linalg.decompose.svd]
   Singular value decomposition.
+- [`svdvals`][qten.linalg.decompose.svdvals]
+  Singular values only.
 
 Convenience re-exports
 ----------------------
@@ -43,6 +45,7 @@ from .decompose import (
     matrix_exp as matrix_exp,
     qr as qr,
     svd as svd,
+    svdvals as svdvals,
 )
 from .orthogonalize import lowdin_orthonormalize as lowdin_orthonormalize
 from .tensors import (
