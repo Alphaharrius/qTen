@@ -95,7 +95,8 @@ def _restore_batch(parts: list[Any], batch_shape: torch.Size) -> Any:
     first = parts[0]
     if isinstance(first, tuple):
         return tuple(
-            _cat_batch([part[index] for part in parts], batch_shape) for index in range(len(first))
+            _cat_batch([part[index] for part in parts], batch_shape)
+            for index in range(len(first))
         )
     return _cat_batch(parts, batch_shape)
 

@@ -225,7 +225,10 @@ def testbatched_cpu_linalg_matches_single_thread_native():
     raw = torch.randn(4, 128, 12, 12, dtype=torch.complex128)
     square = 0.5 * (raw + raw.transpose(-1, -2).conj())
     ops = {
-        "svd": (lambda matrix: torch.linalg.svd(matrix, full_matrices=False), rectangular),
+        "svd": (
+            lambda matrix: torch.linalg.svd(matrix, full_matrices=False),
+            rectangular,
+        ),
         "svdvals": (torch.linalg.svdvals, rectangular),
         "qr": (lambda matrix: torch.linalg.qr(matrix, mode="reduced"), rectangular),
         "eigh": (torch.linalg.eigh, square),
