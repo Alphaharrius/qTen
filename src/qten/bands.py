@@ -94,6 +94,12 @@ from .symbolics import (
     rebase_opr,
     restructure,
 )
+from .symbolics.state_space import (
+    _diagonal_periods,
+    _first_indices,
+    _reduced_momentum_pq,
+    _void_keys,
+)
 from .pointgroups.elements import PointGroupOpr
 from .pointgroups.ops import _point_group_band_blocks
 from .utils.devices import Device
@@ -629,15 +635,14 @@ def _restore_inverted_sublattice(
         )
         gauged = gauged.to(complex_dtype)
 
-    coords = torch.zeros(
-        (k_space.dim, len(scale)), dtype=torch.float64, device=data.device
+    fractional = np.mod(
+        np.asarray(k_space.fractional_coords(), dtype=np.float64), 1.0
     )
-    for momentum, index in k_space.structure.items():
-        coords[int(index)] = torch.tensor(
-            [float(momentum.rep[axis, 0]) % 1.0 for axis in range(len(scale))],
-            dtype=torch.float64,
-            device=data.device,
-        )
+    coords = torch.tensor(
+        np.array(fractional[:, : len(scale)], dtype=np.float64, copy=True),
+        dtype=torch.float64,
+        device=data.device,
+    )
     phase = torch.exp(
         -2j
         * torch.pi
@@ -917,12 +922,12 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
     complex_dtype = torch.complex64 if real_dtype == torch.float32 else torch.complex128
     device = tensor.data.device
     old_k = torch.tensor(
-        [[float(k.rep[i, 0]) for i in range(dim)] for k in k_space.elements()],
+        np.array(k_space.fractional_coords(), dtype=np.float64, copy=True),
         dtype=real_dtype,
         device=device,
     )
     new_k = torch.tensor(
-        [[float(k.rep[i, 0]) for i in range(dim)] for k in new_k_space.elements()],
+        np.array(new_k_space.fractional_coords(), dtype=np.float64, copy=True),
         dtype=real_dtype,
         device=device,
     )
@@ -1190,8 +1195,7 @@ def _momentum_match_indices(
     \(\kappa' = M\kappa + c \pmod{1}\). In code, source fractional coordinates are rows, so the matrix product is
     `src_frac @ M.T`, followed by optional `+ c`.
     """
-    src_elements = src.elements()
-    if not src_elements:
+    if src.dim == 0:
         torch_device = device.torch_device() if device is not None else None
         return Tensor(
             data=cast(
@@ -1201,42 +1205,29 @@ def _momentum_match_indices(
             dims=(src,),
         )
 
+    src_recip = src.extract(ReciprocalLattice)
     if callable(transform):
-        recip_lat = src_elements[0].space
-        M, c, _ = _probe_affine(transform, recip_lat)
+        M, c, _ = _probe_affine(transform, src_recip)
     else:
         M, c = transform, None
 
     precision = get_precision_config()
-    src_frac = np.array(
-        [
-            [float(k.rep[j, 0]) for j in range(src_elements[0].space.dim)]
-            for k in src_elements
-        ],
-        dtype=precision.np_float,
-    )
+    src_frac = np.asarray(src.fractional_coords(), dtype=precision.np_float)
     mapped = src_frac @ M.T
     if c is not None:
         mapped = mapped + c
     mapped_wrapped = mapped - np.floor(mapped)
 
-    first_dest_k = next(iter(dest.structure))
-    dim = first_dest_k.space.dim
+    dest_recip = dest.extract(ReciprocalLattice)
     boundary_np = np.array(
-        first_dest_k.space.lattice.boundaries.basis.evalf(),
+        dest_recip.lattice.boundaries.basis.evalf(),
         dtype=precision.np_float,
     )
     D = abs(int(round(np.linalg.det(boundary_np))))
     mapped_scaled = np.rint(mapped_wrapped * D).astype(np.int64) % D
-    dest_items = list(dest.structure.items())
-    dest_coords = np.array(
-        [
-            [int(round(float(k.rep[j, 0]) * D)) % D for j in range(dim)]
-            for k, _ in dest_items
-        ],
-        dtype=np.int64,
-    )
-    dest_indices = np.array([idx for _, idx in dest_items], dtype=np.int64)
+    dest_frac = np.asarray(dest.fractional_coords(), dtype=precision.np_float)
+    dest_coords = np.rint(dest_frac * D).astype(np.int64) % D
+    dest_indices = np.arange(dest.dim, dtype=np.int64)
 
     def _row_keys(arr: np.ndarray) -> np.ndarray:
         arr_c = np.ascontiguousarray(arr)
@@ -1283,18 +1274,17 @@ def _momentum_map(
     transformation matrix has been determined by probing with ``d + 1``
     reference momenta.
     """
-    k_elements = kspace.elements()
-    if not k_elements:
+    if kspace.dim == 0:
         return kspace
 
-    recip_lat = k_elements[0].space
+    recip_lat = kspace.extract(ReciprocalLattice)
     dim = recip_lat.dim
     M, c, result_space = _probe_affine(raw_opr, recip_lat)
     precision = get_precision_config()
-    k_frac = np.array(
-        [[float(k.rep[j, 0]) for j in range(dim)] for k in k_elements],
-        dtype=precision.np_float,
-    )
+    lazy_image = _lazy_mapped_momentum_space(kspace, M, c, result_space, dim)
+    if lazy_image is not None:
+        return lazy_image
+    k_frac = np.asarray(kspace.fractional_coords(), dtype=precision.np_float)
     new_frac = k_frac @ M.T + c
     new_frac_wrapped = new_frac - np.floor(new_frac)
 
@@ -1306,13 +1296,39 @@ def _momentum_map(
     grid_ints = np.rint(new_frac_wrapped * D).astype(np.int64) % D
 
     new_structure: OrderedDict[Momentum, int] = OrderedDict()
-    for i, (k, idx) in enumerate(kspace.structure.items()):
+    for i in range(kspace.dim):
         rep = ImmutableDenseMatrix(
             [sy.Rational(int(grid_ints[i, j]), D) for j in range(dim)]
         )
-        new_structure[Momentum(rep=rep, space=result_space)] = idx
+        new_structure[Momentum(rep=rep, space=result_space)] = i
 
     return MomentumSpace(structure=restructure(new_structure))
+
+
+def _lazy_mapped_momentum_space(
+    kspace: MomentumSpace,
+    transform: np.ndarray,
+    offset: np.ndarray,
+    result_space: ReciprocalLattice,
+    dim: int,
+) -> MomentumSpace | None:
+    """Permute a diagonal rational mesh without building one momentum per point."""
+    periods = _diagonal_periods(result_space)
+    if periods is None or len(periods) != dim:
+        return None
+    fractional = np.asarray(kspace.fractional_coords(), dtype=np.float64)
+    wrapped = fractional @ transform.T + offset
+    wrapped = wrapped - np.floor(wrapped)
+    denoms = np.asarray(periods, dtype=np.float64)
+    scaled = wrapped * denoms
+    nearest = np.rint(scaled)
+    if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        return None
+    numerators = np.mod(nearest.astype(np.int64), np.asarray(periods, dtype=np.int64))
+    numerators = np.ascontiguousarray(numerators, dtype=np.int32)
+    keys = _void_keys(numerators.astype(np.int64, copy=False))
+    numerators = numerators[np.sort(_first_indices(keys))]
+    return MomentumSpace.from_rational_grid(result_space, numerators, periods)
 
 
 def _validate_block_transformable_tensor(
@@ -1346,14 +1362,9 @@ def _validate_block_transformable_tensor(
 def _pair_space_for_band_transform(
     mapped_kspace: MomentumSpace, kspace: MomentumSpace
 ) -> MomentumBlockSpace:
-    return MomentumBlockSpace(
-        structure=OrderedDict(
-            ((mapped_k, src_k), i)
-            for i, (mapped_k, src_k) in enumerate(
-                zip(mapped_kspace.elements(), kspace.elements())
-            )
-        )
-    )
+    count = min(mapped_kspace.dim, kspace.dim)
+    index = np.arange(count, dtype=np.int32)
+    return MomentumBlockSpace.from_indexed_pairs(mapped_kspace, kspace, index, index)
 
 
 def _get_band_transform_from_spaces(
@@ -1649,17 +1660,10 @@ def _get_band_fold_from_spaces(
     )
     M_rebase = np.linalg.solve(new_basis_np, old_basis_np)
     k_indices = _momentum_match_indices(k_space, new_k_space, M_rebase, device=device)
-    new_k_elements = new_k_space.elements()
-    pair_space = MomentumBlockSpace(
-        structure=OrderedDict(
-            (
-                (new_k_elements[int(dst_idx)], src_k),
-                i,
-            )
-            for i, (src_k, dst_idx) in enumerate(
-                zip(k_space.elements(), k_indices.data.tolist())
-            )
-        )
+    dst_idx = np.ascontiguousarray(k_indices.data.detach().cpu().numpy(), dtype=np.int32)
+    src_idx = np.arange(k_space.dim, dtype=np.int32)
+    pair_space = MomentumBlockSpace.from_indexed_pairs(
+        new_k_space, k_space, dst_idx, src_idx
     )
 
     return MomentumBlockTensor(
@@ -2088,7 +2092,10 @@ def bandfold(
         return cast(Tensor, tensor @ right_fold.h(-2, -1))
 
     left_fold = get_band_fold(transform, tensor, side="left")
-    right_fold = get_band_fold(transform, tensor, side="right")
+    if tensor.dims[1] == tensor.dims[2]:
+        right_fold = left_fold
+    else:
+        right_fold = get_band_fold(transform, tensor, side="right")
     return cast(Tensor, left_fold @ tensor @ right_fold.h(-2, -1))
 
 
@@ -2416,7 +2423,7 @@ def assert_pure(
     if bad_count <= report_limit:
         lines.append("Violating momentum sectors:")
         for idx in ranked.tolist():
-            k = tuple(kspace.structure.keys())[idx]
+            k = kspace[int(idx)]
             value = float(entropy.data[idx].item())
             lines.append(f"  k[{idx}] = {k}: S = {value:.6e}")
     else:
@@ -2424,7 +2431,7 @@ def assert_pure(
             f"Largest {min(report_limit, bad_count)} violating momentum sectors:"
         )
         for idx in ranked[:report_limit].tolist():
-            k = tuple(kspace.structure.keys())[idx]
+            k = kspace[int(idx)]
             value = float(entropy.data[idx].item())
             lines.append(f"  k[{idx}] = {k}: S = {value:.6e}")
 
@@ -2621,30 +2628,64 @@ def _infer_wannier_bridge(
     )
     fh = f.h(-2, -1).replace_dim(1, seed_col_space).replace_dim(2, wannier_hilbert)
 
-    new_by_rep = {
-        tuple(cast(Momentum, new_k).rep): cast(Momentum, new_k)
-        for new_k in new_k_space.elements()
-    }
-    gather_indices = []
-    pair_structure: "OrderedDict[tuple[Momentum, Momentum], int]" = OrderedDict()
-    for i, old_k in enumerate(old_k_space.elements()):
-        new_k = new_by_rep.get(tuple(old_k.rep))
-        if new_k is None:
-            return None
-        gather_indices.append(new_k_space.structure[new_k])
-        pair_structure[(old_k, new_k)] = i
+    matched = _match_rational_momenta(old_k_space, new_k_space)
+    if matched is False:
+        return None
+    if matched is None:
+        new_by_rep = {
+            tuple(cast(Momentum, new_k).rep): cast(Momentum, new_k)
+            for new_k in new_k_space.elements()
+        }
+        gather_indices = []
+        pair_structure: "OrderedDict[tuple[Momentum, Momentum], int]" = OrderedDict()
+        for i, old_k in enumerate(old_k_space.elements()):
+            new_k = new_by_rep.get(tuple(old_k.rep))
+            if new_k is None:
+                return None
+            gather_indices.append(new_k_space.structure[new_k])
+            pair_structure[(old_k, new_k)] = i
+        pair_space = MomentumBlockSpace(structure=pair_structure)
+        gather = torch.tensor(gather_indices, dtype=torch.long, device=fh.data.device)
+    else:
+        pair_space = MomentumBlockSpace.from_indexed_pairs(
+            old_k_space,
+            new_k_space,
+            np.arange(old_k_space.dim, dtype=np.int32),
+            matched,
+        )
+        gather = torch.as_tensor(matched, dtype=torch.long, device=fh.data.device)
 
-    gathered = fh.data[
-        torch.tensor(gather_indices, dtype=torch.long, device=fh.data.device)
-    ]
+    gathered = fh.data[gather]
     return MomentumBlockTensor(
         data=gathered,
-        dims=(
-            MomentumBlockSpace(structure=pair_structure),
-            seed_col_space,
-            wannier_hilbert,
-        ),
+        dims=(pair_space, seed_col_space, wannier_hilbert),
     )
+
+
+def _match_rational_momenta(
+    old_k_space: MomentumSpace, new_k_space: MomentumSpace
+) -> np.ndarray | bool | None:
+    """Index of each old momentum inside ``new_k_space``.
+
+    Returns ``None`` when either mesh is not rational, ``False`` when a rational
+    momentum is absent from the new mesh, and an ``int32`` index vector otherwise.
+    """
+    old_rows = _reduced_momentum_pq(old_k_space)
+    new_rows = _reduced_momentum_pq(new_k_space)
+    if old_rows is None or new_rows is None:
+        return None
+    if old_k_space.dim == 0:
+        return np.zeros((0,), dtype=np.int32)
+    old_keys = _void_keys(np.concatenate([old_rows[1], old_rows[2]], axis=1))
+    new_keys = _void_keys(np.concatenate([new_rows[1], new_rows[2]], axis=1))
+    order = np.argsort(new_keys, kind="mergesort")
+    sorted_keys = new_keys[order]
+    position = np.searchsorted(sorted_keys, old_keys)
+    if sorted_keys.size == 0 or np.any(position >= sorted_keys.size):
+        return False
+    if np.any(sorted_keys[position] != old_keys):
+        return False
+    return np.ascontiguousarray(order[position], dtype=np.int32)
 
 
 def svd_projection(
@@ -3171,7 +3212,7 @@ def nearest_bands(
 
     precision = get_precision_config()
     k_frac = np.asarray(kspace.fractional_coords(), dtype=precision.np_float)
-    k_indices = np.fromiter(kspace.structure.values(), dtype=np.int64, count=kspace.dim)
+    k_indices = np.arange(kspace.dim, dtype=np.int64)
     target_arr = np.asarray(target_frac, dtype=precision.np_float)
     diff = k_frac - target_arr
     diff = diff - np.round(diff)

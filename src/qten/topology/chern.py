@@ -88,6 +88,41 @@ class _Grid:
         return len(self.neighbors)
 
 
+def _diagonal_chern_index(
+    coords: np.ndarray,
+    boundary: PeriodicBoundary,
+    grid_shape: tuple[int, ...],
+) -> tuple[np.ndarray, tuple[np.ndarray, ...]] | None:
+    """Canonical slot of each momentum, for a diagonal cell whose shape matches."""
+    basis = boundary.basis
+    if not basis.is_diagonal() or coords.ndim != 2 or coords.shape[1] != len(grid_shape):
+        return None
+    periods = np.array(
+        [int(basis[axis, axis]) for axis in range(coords.shape[1])], dtype=np.float64
+    )
+    if tuple(int(period) for period in periods) != grid_shape or np.any(periods <= 0):
+        return None
+    scaled = coords * periods
+    nearest = np.rint(scaled)
+    if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        return None
+    rows = np.mod(nearest, periods).astype(np.int64)
+    flat = np.ravel_multi_index(np.ascontiguousarray(rows.T), grid_shape)
+    if int(np.unique(flat).size) != int(flat.size):
+        raise ValueError("Duplicate momentum quotient representative.")
+    if int(flat.size) != int(np.prod(grid_shape)):
+        raise ValueError("Momentum points do not form a complete reciprocal grid.")
+    order = np.empty(flat.size, dtype=np.int64)
+    order[flat] = np.arange(flat.size, dtype=np.int64)
+    canon = np.stack(np.unravel_index(np.arange(flat.size), grid_shape), axis=1)
+    neighbors: list[np.ndarray] = []
+    for axis, period in enumerate(grid_shape):
+        shifted = np.array(canon, copy=True)
+        shifted[:, axis] = (shifted[:, axis] + 1) % period
+        neighbors.append(np.ravel_multi_index(np.ascontiguousarray(shifted.T), grid_shape))
+    return order, tuple(neighbors)
+
+
 def _topology_grid(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None,
@@ -114,10 +149,10 @@ def _topology_grid(
         raise ValueError("n_occupied must lie strictly between 0 and n_bands.")
 
     k_space = bloch_hamiltonian.dims[0]
-    momenta = k_space.elements()
-    if not momenta:
+    if k_space.dim == 0:
         raise ValueError("The momentum grid must not be empty.")
-    momentum_dim = len(momenta[0].rep)
+    coords = np.asarray(k_space.fractional_coords(), dtype=np.float64)
+    momentum_dim = int(coords.shape[1])
     if momentum_dim not in (1, 2, 3):
         raise ValueError(
             "A one-, two-, or three-dimensional momentum grid is required."
@@ -128,30 +163,62 @@ def _topology_grid(
     if not isinstance(direct_boundary, PeriodicBoundary):
         raise ValueError("The momentum grid requires periodic lattice boundaries.")
     dual_boundary = PeriodicBoundary(ImmutableDenseMatrix(direct_boundary.basis.T))
+    grid_shape = tuple(int(size) for size in reciprocal_lattice.lattice.shape)
+    diagonal = _diagonal_chern_index(coords, direct_boundary, grid_shape)
 
     def rep_key(rep: ImmutableDenseMatrix) -> tuple[sy.Expr, ...]:
         return tuple(sy.sympify(rep[i, 0]) for i in range(rep.rows))
 
-    representative_to_index: dict[tuple[sy.Expr, ...], int] = {}
-    for momentum in momenta:
-        integer_rep = ImmutableDenseMatrix(direct_boundary.basis.T @ momentum.rep)
-        if any(not sy.sympify(value).is_integer for value in integer_rep):
-            raise ValueError(
-                "Momentum grid contains a point outside the reciprocal quotient."
-            )
-        key = rep_key(dual_boundary.wrap(integer_rep))
-        if key in representative_to_index:
-            raise ValueError(f"Duplicate momentum quotient representative {key}.")
-        representative_to_index[key] = k_space.structure[momentum]
+    if diagonal is None:
+        momenta = k_space.elements()
+        representative_to_index: dict[tuple[sy.Expr, ...], int] = {}
+        for row, momentum in enumerate(momenta):
+            integer_rep = ImmutableDenseMatrix(direct_boundary.basis.T @ momentum.rep)
+            if any(not sy.sympify(value).is_integer for value in integer_rep):
+                raise ValueError(
+                    "Momentum grid contains a point outside the reciprocal quotient."
+                )
+            key = rep_key(dual_boundary.wrap(integer_rep))
+            if key in representative_to_index:
+                raise ValueError(f"Duplicate momentum quotient representative {key}.")
+            representative_to_index[key] = row
 
-    canonical_reps = dual_boundary.representatives()
-    if len(representative_to_index) != len(canonical_reps) or any(
-        rep_key(rep) not in representative_to_index for rep in canonical_reps
-    ):
-        raise ValueError("Momentum points do not form a complete reciprocal grid.")
-    canonical_position = {
-        rep_key(rep): position for position, rep in enumerate(canonical_reps)
-    }
+        canonical_reps = dual_boundary.representatives()
+        if len(representative_to_index) != len(canonical_reps) or any(
+            rep_key(rep) not in representative_to_index for rep in canonical_reps
+        ):
+            raise ValueError("Momentum points do not form a complete reciprocal grid.")
+        canonical_position = {
+            rep_key(rep): position for position, rep in enumerate(canonical_reps)
+        }
+        canonical_indices = torch.tensor(
+            [representative_to_index[rep_key(rep)] for rep in canonical_reps],
+            dtype=torch.long,
+            device=data.device,
+        )
+        neighbor_lists = tuple(
+            [rep_key(dual_boundary.wrap(rep + unit)) for rep in canonical_reps]
+            for unit in (
+                ImmutableDenseMatrix(
+                    [int(component == direction) for component in range(momentum_dim)]
+                )
+                for direction in range(momentum_dim)
+            )
+        )
+        neighbors = tuple(
+            torch.tensor(
+                [canonical_position[key] for key in keys],
+                dtype=torch.long,
+                device=data.device,
+            )
+            for keys in neighbor_lists
+        )
+    else:
+        order, neighbor_rows = diagonal
+        canonical_indices = torch.as_tensor(order, dtype=torch.long, device=data.device)
+        neighbors = tuple(
+            torch.as_tensor(row, dtype=torch.long, device=data.device) for row in neighbor_rows
+        )
 
     decomposition = eigh(bloch_hamiltonian)
     energies = decomposition.eigenvalues.data
@@ -167,29 +234,6 @@ def _topology_grid(
             stacklevel=warning_stacklevel,
         )
 
-    units = tuple(
-        ImmutableDenseMatrix(
-            [int(component == direction) for component in range(momentum_dim)]
-        )
-        for direction in range(momentum_dim)
-    )
-    neighbor_keys = tuple(
-        [rep_key(dual_boundary.wrap(rep + unit)) for rep in canonical_reps]
-        for unit in units
-    )
-    canonical_indices = torch.tensor(
-        [representative_to_index[rep_key(rep)] for rep in canonical_reps],
-        dtype=torch.long,
-        device=data.device,
-    )
-    neighbors = tuple(
-        torch.tensor(
-            [canonical_position[key] for key in keys],
-            dtype=torch.long,
-            device=data.device,
-        )
-        for keys in neighbor_keys
-    )
     occupied = eigenvectors[..., :n_occupied]
     occupied = occupied[canonical_indices]
     projectors = occupied @ occupied.conj().transpose(-2, -1)

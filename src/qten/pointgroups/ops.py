@@ -45,6 +45,7 @@ from itertools import product
 from math import prod
 from typing import Any, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 
+import numpy as np
 import sympy as sy
 import torch
 from sympy.matrices.normalforms import smith_normal_decomp  # type: ignore[import-untyped]
@@ -1981,36 +1982,107 @@ def _reciprocal_of_hilbert(space: HilbertSpace) -> ReciprocalLattice | None:
     return None if found is None else found.dual
 
 
+def _rational_component(value: Any) -> tuple[int, int] | None:
+    """Reduced ``(p, q)`` of one coordinate that is already an exact rational."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return int(value), 1
+    if isinstance(value, sy.Rational):
+        return int(value.p), int(value.q)
+    return None
+
+
+def _target_reduced_pq(targets: MomentumSpace) -> tuple[np.ndarray, np.ndarray] | None:
+    """Reduced ``(p, q)`` of a few momenta, including ``sy.Float`` coordinates.
+
+    ``_reduced_momentum_pq`` only accepts ``sy.Rational`` components, so a
+    high-symmetry point stored from a Python ``float`` would otherwise miss
+    the mesh. ``_momentum_rep_key`` already simplifies those few points.
+    """
+    from ..symbolics.state_space import _canonical_reduced_pq
+
+    rows_p: list[list[int]] = []
+    rows_q: list[list[int]] = []
+    for momentum in targets.elements():
+        row_p: list[int] = []
+        row_q: list[int] = []
+        for value in _momentum_rep_key(momentum):
+            parsed = _rational_component(value)
+            if parsed is None:
+                return None
+            row_p.append(parsed[0])
+            row_q.append(parsed[1])
+        rows_p.append(row_p)
+        rows_q.append(row_q)
+    if not rows_p:
+        return None
+    return _canonical_reduced_pq(rows_p, rows_q)
+
+
+def _rational_mesh_indices(mesh: MomentumSpace, targets: MomentumSpace) -> np.ndarray | None:
+    """Index of each target momentum in ``mesh``, matched by reduced fractions."""
+    from ..symbolics.state_space import _reduced_momentum_pq, _void_keys
+
+    mesh_rows = _reduced_momentum_pq(mesh)
+    if mesh_rows is None or targets.dim == 0:
+        return None
+    target_rows = _reduced_momentum_pq(targets)
+    if target_rows is None:
+        parsed = _target_reduced_pq(targets)
+        if parsed is None:
+            return None
+        target_p, target_q = parsed
+    else:
+        target_p, target_q = target_rows[1], target_rows[2]
+    if target_p.shape[1] != mesh_rows[1].shape[1]:
+        return None
+    mesh_keys = _void_keys(np.concatenate([mesh_rows[1], mesh_rows[2]], axis=1))
+    target_keys = _void_keys(np.concatenate([target_p, target_q], axis=1))
+    order = np.argsort(mesh_keys, kind="mergesort")
+    sorted_keys = mesh_keys[order]
+    position = np.searchsorted(sorted_keys, target_keys)
+    if sorted_keys.size == 0 or np.any(position >= sorted_keys.size):
+        return None
+    if np.any(sorted_keys[position] != target_keys):
+        return None
+    return np.ascontiguousarray(order[position], dtype=np.int64)
+
+
 def _complete_brillouin_zone(k_space: MomentumSpace) -> bool:
     if k_space.dim == 0:
         return False
-    recip = k_space.elements()[0].space
-    if not isinstance(recip, ReciprocalLattice):
+    try:
+        recip = k_space.extract(ReciprocalLattice)
+    except ValueError:
         return False
     complete = brillouin_zone(recip)
-    if k_space.dim != complete.dim:
-        return False
-    return {_momentum_rep_key(k) for k in k_space.elements()} == {
-        _momentum_rep_key(k) for k in complete.elements()
-    }
+    return k_space.dim == complete.dim and k_space.same_rays(complete)
 
 
 def _interpolate_mesh_to_kpoints(tensor: Tensor, kpts: KPointSet) -> Tensor:
     """Sample or Fourier-interpolate a complete-BZ tensor onto `kpts`."""
     k_space = cast(MomentumSpace, tensor.dims[0])
-    recip = k_space.elements()[0].space
+    recip = k_space.extract(ReciprocalLattice)
     rebased = kpts.rebase(cast(ReciprocalLattice, recip))
     target_space = _momentum_space_from_kpoints(rebased)
 
-    mesh_index = {_momentum_rep_key(k): i for i, k in enumerate(k_space.elements())}
-    gather: list[int] = []
-    missing = False
-    for k in target_space.elements():
-        idx = mesh_index.get(_momentum_rep_key(k))
-        if idx is None:
-            missing = True
-            break
-        gather.append(idx)
+    from ..symbolics.state_space import _reduced_momentum_pq
+
+    if _reduced_momentum_pq(k_space) is not None:
+        matched = _rational_mesh_indices(k_space, target_space)
+        gather = [] if matched is None else matched.tolist()
+        missing = matched is None
+    else:
+        mesh_index = {_momentum_rep_key(k): i for i, k in enumerate(k_space.elements())}
+        gather = []
+        missing = False
+        for k in target_space.elements():
+            idx = mesh_index.get(_momentum_rep_key(k))
+            if idx is None:
+                missing = True
+                break
+            gather.append(idx)
     if not missing:
         data = tensor.data[
             torch.tensor(gather, dtype=torch.long, device=tensor.data.device)
@@ -2023,6 +2095,140 @@ def _interpolate_mesh_to_kpoints(tensor: Tensor, kpts: KPointSet) -> Tensor:
             "mesh. Fourier localized seeds, or pass a complete Brillouin zone."
         )
 
+    from ..symbolics.state_space import _diagonal_periods
+
+    periods = _diagonal_periods(recip)
+    if periods is not None:
+        return _ifft_interpolate_mesh(tensor, target_space, periods)
+    return _kernel_interpolate_mesh(tensor, k_space, target_space, recip)
+
+
+_INTERP_CHUNK_BYTES = 256 * 1024 * 1024
+
+
+def _sample_dtypes(dtype: torch.dtype) -> tuple[torch.dtype, torch.dtype]:
+    real_dtype = (
+        torch.float32
+        if dtype in (torch.float16, torch.bfloat16, torch.float32, torch.complex64)
+        else torch.float64
+    )
+    complex_dtype = torch.complex64 if real_dtype == torch.float32 else torch.complex128
+    return real_dtype, complex_dtype
+
+
+def _ifft_interpolate_mesh(
+    tensor: Tensor,
+    target_space: MomentumSpace,
+    periods: tuple[int, ...],
+) -> Tensor:
+    """Sample ``H(k)`` from inverse FFTs of a diagonal Brillouin zone.
+
+    ``R_centered = R - N floor(R / N + 1/2)`` is the FFT frequency index. The
+    dense kernel keeps the real part of that centered sum.
+    """
+    data = tensor.data
+    shape = tuple(int(period) for period in periods)
+    if prod(shape) != data.shape[0]:
+        raise ValueError(
+            "Diagonal Fourier interpolation needs one sample in every cell of "
+            f"{shape}, got {data.shape[0]} momenta."
+        )
+    coords = np.mod(np.asarray(tensor.dims[0].fractional_coords(), dtype=np.float64), 1.0)
+    periods_f = np.asarray(shape, dtype=np.float64)
+    scaled = coords * periods_f
+    nearest = np.rint(scaled)
+    if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        raise ValueError(
+            "Diagonal Brillouin zone is not the integer mesh i/N, so Fourier "
+            "interpolation cannot use an FFT."
+        )
+    rows = np.mod(nearest, periods_f).astype(np.int64)
+    flat = np.ravel_multi_index(np.ascontiguousarray(rows.T), shape)
+    if int(np.unique(flat).size) != data.shape[0]:
+        raise ValueError("Diagonal Brillouin zone repeats a momentum cell.")
+
+    real_dtype, complex_dtype = _sample_dtypes(data.dtype)
+    values = data if torch.is_complex(data) else data.to(complex_dtype)
+    grid = torch.empty(
+        (*shape, *values.shape[1:]), dtype=values.dtype, device=values.device
+    )
+    slots = tuple(
+        torch.as_tensor(
+            np.array(rows[:, axis], dtype=np.int64, copy=True),
+            dtype=torch.long,
+            device=values.device,
+        )
+        for axis in range(len(shape))
+    )
+    grid[slots] = values
+    spatial = tuple(range(len(shape)))
+    # -N/2 is not closed under negation, so the centered kernel is complex off
+    # the mesh. The dense formula keeps its real part: (S(H) + conj(S(conj H))) / 2.
+    hops = torch.fft.ifftn(grid, dim=spatial)
+    partner = torch.fft.ifftn(grid.conj(), dim=spatial)
+    frequencies = [
+        torch.fft.fftfreq(count, d=1.0 / count, dtype=real_dtype, device=values.device)
+        for count in shape
+    ]
+    lattice = torch.stack(torch.meshgrid(*frequencies, indexing="ij"), dim=-1)
+    centered = lattice.reshape(-1, len(shape))
+    new_k = torch.tensor(
+        np.array(target_space.fractional_coords(), dtype=np.float64, copy=True),
+        dtype=real_dtype,
+        device=values.device,
+    )
+    synthesized = _real_phase_sum(
+        hops.reshape(-1, *values.shape[1:]),
+        partner.reshape(-1, *values.shape[1:]),
+        new_k,
+        centered,
+        complex_dtype,
+    )
+    if not torch.is_complex(data):
+        synthesized = synthesized.real
+    synthesized = synthesized.to(dtype=data.dtype)
+    return Tensor(
+        data=synthesized, dims=(target_space, tensor.dims[1], tensor.dims[2])
+    )
+
+
+def _real_phase_sum(
+    hops: torch.Tensor,
+    partner: torch.Tensor,
+    new_k: torch.Tensor,
+    centered: torch.Tensor,
+    complex_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Real part of the centered kernel applied to ``H``, via two phase sums."""
+    n_kpt = int(new_k.shape[0])
+    n_cell = int(centered.shape[0])
+    element = torch.empty((), dtype=complex_dtype).element_size()
+    chunk = max(1, _INTERP_CHUNK_BYTES // max(n_cell * element, 1))
+    flat = hops.reshape(n_cell, -1)
+    flat_partner = partner.reshape(n_cell, -1)
+    direct: list[torch.Tensor] = []
+    conjugated: list[torch.Tensor] = []
+    for start in range(0, n_kpt, chunk):
+        stop = min(start + chunk, n_kpt)
+        phase = torch.exp(
+            (-2j * torch.pi) * (new_k[start:stop] @ centered.T).to(complex_dtype)
+        )
+        phase = phase.to(dtype=flat.dtype)
+        direct.append(phase @ flat)
+        conjugated.append(phase @ flat_partner)
+    summed = torch.cat(direct, dim=0)
+    partner_sum = torch.cat(conjugated, dim=0)
+    combined = 0.5 * (summed + partner_sum.conj())
+    return combined.reshape(n_kpt, *hops.shape[1:])
+
+
+def _kernel_interpolate_mesh(
+    tensor: Tensor,
+    k_space: MomentumSpace,
+    target_space: MomentumSpace,
+    recip: ReciprocalLattice,
+) -> Tensor:
+    """Centered Fourier sum for a boundary that is not a diagonal period box."""
     lattice = recip.dual
     dim = lattice.dim
     boundary = lattice.boundaries.basis
@@ -2035,21 +2241,15 @@ def _interpolate_mesh_to_kpoints(tensor: Tensor, kpts: KPointSet) -> Tensor:
         )
         centered_reps.append(sy.ImmutableDenseMatrix(rep - boundary @ shift))
 
-    real_dtype = (
-        torch.float32
-        if tensor.data.dtype
-        in (torch.float16, torch.bfloat16, torch.float32, torch.complex64)
-        else torch.float64
-    )
-    complex_dtype = torch.complex64 if real_dtype == torch.float32 else torch.complex128
+    real_dtype, complex_dtype = _sample_dtypes(tensor.data.dtype)
     device = tensor.data.device
     old_k = torch.tensor(
-        [[float(k.rep[i, 0]) for i in range(dim)] for k in k_space.elements()],
+        np.array(k_space.fractional_coords(), dtype=np.float64, copy=True),
         dtype=real_dtype,
         device=device,
     )
     new_k = torch.tensor(
-        [[float(k.rep[i, 0]) for i in range(dim)] for k in target_space.elements()],
+        np.array(target_space.fractional_coords(), dtype=np.float64, copy=True),
         dtype=real_dtype,
         device=device,
     )
@@ -2115,7 +2315,7 @@ def _region_fourier_transform(
 
     real_dtype = transform.data.real.dtype
     kappa = torch.tensor(
-        [[float(k.rep[i, 0]) for i in range(dim)] for k in k_space.elements()],
+        np.array(k_space.fractional_coords(), dtype=np.float64, copy=True),
         dtype=real_dtype,
         device=transform.data.device,
     )

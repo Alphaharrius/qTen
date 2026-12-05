@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from .geometries import Offset
+from .geometries import Offset, ReciprocalLattice
 from .linalg import (
     atan2,
     einsum,
@@ -1260,6 +1260,28 @@ def _covariant_residual(
     return residual
 
 
+def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
+    """Fractional rows of a gauge axis and the reciprocal lattice they live on."""
+    from .symbolics.state_space import MomentumBlockSpace, MomentumSpace, lazy_momentum_block
+
+    space = gauge.dims[0]
+    if isinstance(space, MomentumSpace):
+        return (
+            np.asarray(space.fractional_coords(), dtype=float),
+            space.extract(ReciprocalLattice),
+        )
+    if isinstance(space, MomentumBlockSpace):
+        block = lazy_momentum_block(space)
+        if block is not None:
+            base = np.asarray(block.left_space.fractional_coords(), dtype=float)
+            rows = base[np.asarray(block.left_idx, dtype=np.int64)]
+            return rows, block.left_space.extract(ReciprocalLattice)
+    from .pointgroups.residuals import mesh_fractional_rows
+
+    momenta = _coefficient_momenta(gauge)
+    return np.asarray(mesh_fractional_rows(momenta), dtype=float), momenta[0].space
+
+
 def _coefficient_momenta(gauge: Any) -> list[Any]:
     """Momentum of each coefficient row, unwrapping a ``(k_old, k_new)`` pair."""
     momenta = []
@@ -1317,15 +1339,13 @@ def subspace_sewing(
     from .bands import _probe_affine
     from .pointgroups.elements import PointGroupOpr
     from .pointgroups.residuals import (
-        mesh_fractional_rows,
         scaled_mesh_keys,
         spinful_band_blocks,
         time_reversal_unitary,
     )
 
-    momenta = _coefficient_momenta(gauge)
-    fractions = np.asarray(mesh_fractional_rows(momenta), dtype=float)
-    reciprocal = momenta[0].space
+    fractions, reciprocal = _gauge_mesh(gauge)
+    fractions = np.asarray(fractions, dtype=float)
     lattice = reciprocal.lattice
     boundary = np.array(lattice.boundaries.basis.evalf(), dtype=float)
     period = abs(int(round(float(np.linalg.det(boundary)))))
@@ -1333,7 +1353,7 @@ def subspace_sewing(
     lookup = {
         tuple(int(value) for value in row): index for index, row in enumerate(keys)
     }
-    if len(lookup) != len(momenta):
+    if len(lookup) != fractions.shape[0]:
         raise RuntimeError("The gauge mesh is not a full reciprocal cell.")
     reciprocal_basis = np.array(reciprocal.basis.evalf(), dtype=float)
     center = _resolve_fixpoint(fixpoint, lattice)
@@ -1551,7 +1571,7 @@ def optimize_gauge(
                 f"({_shape(coefficients)[0]}, {n_band}, {n_band})."
             )
         coarse = folded
-        lattice = _coefficient_momenta(gauge)[0].space.lattice
+        lattice = _gauge_mesh(gauge)[1].lattice
         dimension = int(packed["reciprocal_basis"].shape[0])
         columns = _orbital_positions(gauge.dims[2], lattice)
         if columns.shape != (n_band, dimension):
@@ -1574,7 +1594,7 @@ def optimize_gauge(
             moment_weight = 0.0
     precond_fn = None
     if precondition:
-        area_lattice = _coefficient_momenta(gauge)[0].space.lattice
+        area_lattice = _gauge_mesh(gauge)[1].lattice
         area_cell = characteristic_area(
             np.array(area_lattice.basis.evalf(), dtype=float)
         )
