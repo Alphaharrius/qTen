@@ -38,6 +38,7 @@ the momentum-sector matrices when filling or selecting bands.
 """
 
 from collections import OrderedDict
+from functools import lru_cache
 import math
 from typing import (
     Any,
@@ -176,6 +177,25 @@ def _conjugate_wigner_seitz_placements(
     return positive, negative
 
 
+_WIGNER_SEITZ_TOLERANCE = 1e-8
+
+
+def _array_cache_key(array: np.ndarray) -> tuple[Any, ...]:
+    """Hashable geometry for one numeric array, independent of its strides."""
+    values = np.ascontiguousarray(array)
+    return (values.shape, str(values.dtype), values.tobytes())
+
+
+def _array_from_cache_key(key: tuple[Any, ...]) -> np.ndarray:
+    shape, dtype_name, payload = key
+    flat = np.frombuffer(payload, dtype=np.dtype(dtype_name))
+    return flat.reshape(shape).copy()
+
+
+def _freeze_readonly(array: np.ndarray) -> None:
+    array.flags.writeable = False
+
+
 def _wigner_seitz_plan(
     shape: tuple[int, ...],
     scale: tuple[int, ...],
@@ -186,7 +206,60 @@ def _wigner_seitz_plan(
     list[tuple[np.ndarray, np.ndarray]],
     list[dict[tuple[int, int], set[tuple[int, ...]]]],
 ]:
-    """Placement weights and the selected unwrapped cells for one Fourier sign."""
+    """Placement weights and the selected unwrapped cells for one Fourier sign.
+
+    Repeated calls with the same mesh, scale, basis, orbital fractions, Fourier
+    sign, and tie tolerance reuse one plan. The Hermitian check runs only when
+    that plan is built. Returned arrays are read-only.
+    """
+    if fourier_sign not in (-1, 1):
+        raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
+    offset_key = None if orbital_offsets is None else _array_cache_key(orbital_offsets)
+    return _wigner_seitz_plan_cached(
+        tuple(int(size) for size in shape),
+        tuple(int(factor) for factor in scale),
+        _array_cache_key(basis),
+        offset_key,
+        int(fourier_sign),
+        _WIGNER_SEITZ_TOLERANCE,
+    )
+
+
+@lru_cache(maxsize=64)
+def _wigner_seitz_plan_cached(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis_key: tuple[Any, ...],
+    offset_key: tuple[Any, ...] | None,
+    fourier_sign: int,
+    tolerance: float,
+) -> tuple[
+    list[tuple[np.ndarray, np.ndarray]],
+    list[dict[tuple[int, int], set[tuple[int, ...]]]],
+]:
+    basis = _array_from_cache_key(basis_key)
+    orbital_offsets = None if offset_key is None else _array_from_cache_key(offset_key)
+    placement, selected = _compute_wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, fourier_sign, tolerance
+    )
+    for fine_index, weight in placement:
+        _freeze_readonly(fine_index)
+        _freeze_readonly(weight)
+    return placement, selected
+
+
+def _compute_wigner_seitz_plan(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None,
+    fourier_sign: int,
+    tolerance: float,
+) -> tuple[
+    list[tuple[np.ndarray, np.ndarray]],
+    list[dict[tuple[int, int], set[tuple[int, ...]]]],
+]:
+    """Build one Wigner–Seitz plan. Callers use the cached wrapper."""
     if fourier_sign not in (-1, 1):
         raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
     dim = len(shape)
@@ -227,7 +300,6 @@ def _wigner_seitz_plan(
     best = distances[0].copy()
     for dist in distances[1:]:
         np.minimum(best, dist, out=best)
-    tolerance = 1e-8
     masks = [dist <= best + tolerance for dist in distances]
     selected = _assert_hermitian_wigner_seitz(mesh, periods, images, masks)
     count = np.zeros(best.shape, dtype=np.int32)
@@ -329,6 +401,23 @@ def _assert_conjugate_wigner_seitz(
                 )
 
 
+def _placement_tensor(
+    array: np.ndarray,
+    *,
+    dtype: torch.dtype | None = None,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    """Read a placement array. A cached plan is read-only, so copy it."""
+    if array.flags.writeable:
+        tensor = torch.as_tensor(array, device=device)
+        if dtype is not None and tensor.dtype != dtype:
+            return tensor.to(dtype=dtype)
+        return tensor
+    if dtype is None:
+        return torch.tensor(array, device=device)
+    return torch.tensor(array, dtype=dtype, device=device)
+
+
 def _scatter_realspace(
     coefficients: torch.Tensor,
     placement: list[tuple[np.ndarray, np.ndarray]] | None,
@@ -344,7 +433,7 @@ def _scatter_realspace(
     flat = padded.reshape(-1, *orbitals)
     values = coefficients.reshape(-1, *orbitals)
     for fine_index, weight in placement:
-        gate = torch.as_tensor(weight, device=coefficients.device)
+        gate = _placement_tensor(weight, device=coefficients.device)
         if not bool(torch.any(gate)):
             continue
         gate = gate.to(dtype=values.dtype)
@@ -354,7 +443,7 @@ def _scatter_realspace(
             contribution = values * gate.reshape(-1, *([1] * (values.ndim - 1)))
         flat.index_add_(
             0,
-            torch.as_tensor(fine_index, dtype=torch.long, device=coefficients.device),
+            _placement_tensor(fine_index, dtype=torch.long, device=coefficients.device),
             contribution,
         )
     return padded

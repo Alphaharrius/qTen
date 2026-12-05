@@ -20,6 +20,11 @@ Fourier and band operations
 - [`fourier_kernel()`][qten.geometries.fourier.fourier_kernel]
 - [`fourier_transform()`][qten.geometries.fourier.fourier_transform]
 - [`fourier_apply()`][qten.geometries.fourier.fourier_apply]
+- [`fourier_sandwich()`][qten.geometries.fourier.fourier_sandwich]
+- [`fourier_restrict_columns()`][qten.geometries.fourier.fourier_restrict_columns]
+- [`real_space_operator()`][qten.geometries.fourier.real_space_operator]
+- [`region_bloch_map()`][qten.geometries.fourier.region_bloch_map]
+- [`region_transfer()`][qten.geometries.fourier.region_transfer]
 - [`region_restrict()`][qten.geometries.fourier.region_restrict]
 - [`interpolate_path()`][qten.bands.interpolate_path]
 - [`upsample()`][qten.bands.upsample]
@@ -63,8 +68,13 @@ above. This module does not wrap or alter the imported functions.
 from .geometries.fourier import (
     fourier_apply as fourier_apply,
     fourier_kernel as fourier_kernel,
+    fourier_restrict_columns as fourier_restrict_columns,
+    fourier_sandwich as fourier_sandwich,
     fourier_transform as fourier_transform,
+    real_space_operator as real_space_operator,
+    region_bloch_map as region_bloch_map,
     region_restrict as region_restrict,
+    region_transfer as region_transfer,
 )
 from .geometries import (
     center_of_region as center_of_region,

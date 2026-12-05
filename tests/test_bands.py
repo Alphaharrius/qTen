@@ -447,6 +447,37 @@ def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
     assert float(np.max(distance[amplitude > 0.1])) < 7.0
 
 
+def test_wigner_seitz_plan_reuses_one_geometry():
+    from qten.bands import _wigner_seitz_plan, _wigner_seitz_plan_cached
+
+    _wigner_seitz_plan_cached.cache_clear()
+    basis = np.eye(3)
+    offsets = np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]])
+    shape = (2, 2, 2)
+    scale = (2, 2, 2)
+    first_place, first_cells = _wigner_seitz_plan(shape, scale, basis, offsets, -1)
+    assert first_place
+    assert _wigner_seitz_plan_cached.cache_info().misses == 1
+    assert _wigner_seitz_plan_cached.cache_info().hits == 0
+    second_place, second_cells = _wigner_seitz_plan(
+        shape, scale, np.array(basis), np.array(offsets), -1
+    )
+    info = _wigner_seitz_plan_cached.cache_info()
+    assert info.hits == 1
+    assert info.misses == 1
+    assert first_place[0][0] is second_place[0][0]
+    assert first_cells is second_cells
+    for (left_index, left_weight), (right_index, right_weight) in zip(
+        first_place, second_place, strict=True
+    ):
+        assert np.array_equal(left_index, right_index)
+        assert np.array_equal(left_weight, right_weight)
+        assert left_index.flags.writeable is False
+        assert left_weight.flags.writeable is False
+    _wigner_seitz_plan(shape, scale, basis, offsets, 1)
+    assert _wigner_seitz_plan_cached.cache_info().misses == 2
+
+
 def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
     from qten.bands import _wigner_seitz_placement
 
