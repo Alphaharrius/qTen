@@ -263,18 +263,40 @@ def exponential_window(
     values: np.ndarray,
     *,
     half_cell: float,
+    min_radius: float | None = None,
+    max_radius: float | None = None,
+    noise_floor: float = 1e-12,
 ) -> np.ndarray:
-    """Mask samples past the nearest shell, inside the cell, and above the fit floor."""
-    usable = radii > 1e-6
+    """Mask samples in ``[r_min, r_max]`` inside the cell without amplitude clipping.
+
+    ``r_min`` is ``nearest * 1.15`` (or ``max(nearest * 1.15, min_radius)``
+    when ``min_radius`` is provided). ``r_max`` defaults to ``0.8 * half_cell``
+    (``0.4 * L``) to avoid periodic wraparound, or ``min(0.8 * half_cell, max_radius)``.
+    Samples at or below ``peak * noise_floor`` (default ``1e-12``) are dropped
+    only as numerical zero.
+    """
+    radii = np.asarray(radii, dtype=float)
+    values = np.asarray(values, dtype=float)
+    usable = (radii > 1e-6) & (values > 0.0)
     window = np.zeros(radii.shape, dtype=bool)
     if not np.any(usable):
         return window
     peak = float(np.max(values[usable]))
-    visible = usable & (values > peak * 1e-6) & (radii < half_cell)
-    if not np.any(visible):
+    if peak <= 0.0:
         return window
-    nearest = float(np.min(radii[visible]))
-    return visible & (radii > nearest * 1.15) & (values > peak * 1e-4)
+    inside = usable & (values > peak * float(noise_floor)) & (radii < half_cell)
+    if not np.any(inside):
+        return window
+    nearest = float(np.min(radii[inside]))
+    lower = nearest * 1.15
+    if min_radius is not None and float(min_radius) > lower:
+        past_min = radii >= float(min_radius)
+    else:
+        past_min = radii > lower
+    upper = 0.8 * float(half_cell)
+    if max_radius is not None:
+        upper = min(upper, float(max_radius))
+    return inside & past_min & (radii <= upper)
 
 
 def exponential_fit(
@@ -282,27 +304,44 @@ def exponential_fit(
     values: np.ndarray,
     *,
     half_cell: float,
+    min_radius: float | None = None,
+    max_radius: float | None = None,
+    noise_floor: float = 1e-12,
+    visible_floor: float = 1e-12,
 ) -> dict[str, Any] | None:
-    """Fit ``log(amplitude)`` against distance the way the hopping tail does.
+    """Fit ``log(amplitude)`` against distance on an unbiased radial window.
 
-    Radii at or below ``1e-6`` are dropped. Visible samples stay inside
-    `half_cell` and above ``1e-6`` of the peak. Callers pass the Wigner–Seitz
-    inradius there. The exponential, power-law, and hybrid
-    ``A r^{-β} exp(-κ r)`` fits use samples past ``1.15`` times the nearest
-    visible radius and above ``1e-4`` of the peak, and they are reported only
-    for four or more samples. ``alpha_eff`` is ``β + κ r`` on those radii.
+    Radii at or below ``1e-6`` and non-positive amplitudes are dropped. Visible
+    samples stay inside ``half_cell`` and above ``peak * visible_floor``
+    (default ``1e-12``). The exponential, power-law, and hybrid
+    ``A r^{-β} exp(-κ r)`` fits use :func:`exponential_window` on
+    ``[r_min, r_max]`` above ``peak * noise_floor`` and are reported for four
+    or more samples. ``alpha_eff`` is ``β + κ r`` on those radii.
     """
-    usable = radii > 1e-6
+    radii = np.asarray(radii, dtype=float)
+    values = np.asarray(values, dtype=float)
+    usable = (radii > 1e-6) & (values > 0.0)
     if not np.any(usable):
         return None
     peak = float(np.max(values[usable]))
-    visible_mask = usable & (values > peak * 1e-6) & (radii < half_cell)
+    if peak <= 0.0:
+        return None
+    visible_mask = (
+        usable & (values > peak * float(visible_floor)) & (radii < half_cell)
+    )
     if not np.any(visible_mask):
         return None
     order = np.argsort(radii[visible_mask], kind="mergesort")
     visible_radii = radii[visible_mask][order]
     visible_values = values[visible_mask][order]
-    window = exponential_window(radii, values, half_cell=half_cell)
+    window = exponential_window(
+        radii,
+        values,
+        half_cell=half_cell,
+        min_radius=min_radius,
+        max_radius=max_radius,
+        noise_floor=noise_floor,
+    )
     result: dict[str, Any] = {
         "distance": [float(radius) for radius in visible_radii],
         "amplitude": [float(value) for value in visible_values],

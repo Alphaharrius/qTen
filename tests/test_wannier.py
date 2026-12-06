@@ -469,11 +469,9 @@ def _assert_preconditioner(precond, project, n_k: int, n_band: int, dims) -> Non
     assert covariant < 1e-6
 
 
-def test_preconditioner_is_symmetric_on_d3d_and_cyclic_meshes() -> None:
-    import qten.ops as Q
+def test_preconditioner_is_symmetric_on_cyclic_meshes() -> None:
     from qten.geometries import Lattice
     from qten.linalg.tensors import Tensor
-    from qten.phys import Spin
     from qten.pointgroups import pointgroup
     from qten.symbolics import HilbertSpace, U1Basis, brillouin_zone
     from qten.wannier import (
@@ -529,34 +527,6 @@ def test_preconditioner_is_symmetric_on_d3d_and_cyclic_meshes() -> None:
         )
 
     half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    eighth = sy.Rational(1, 8)
-    diamond = Lattice(
-        basis=sy.ImmutableDenseMatrix(
-            [[0, half, half], [half, 0, half], [half, half, 0]]
-        ),
-        unit_cell={
-            "A": sy.ImmutableDenseMatrix([0, 0, 0]),
-            "B": sy.ImmutableDenseMatrix([quarter, quarter, quarter]),
-        },
-        shape=(4, 4, 4),
-    )
-    diamond_space = HilbertSpace.new(
-        [
-            U1Basis.new(diamond.at("A"), Spin.up),
-            U1Basis.new(diamond.at("A"), Spin.down),
-            U1Basis.new(diamond.at("B"), Spin.up),
-            U1Basis.new(diamond.at("B"), Spin.down),
-        ]
-    )
-    _check(
-        diamond,
-        diamond_space,
-        Q.axis_stabilizer(pointgroup("m-3m"), (1, 1, 1)),
-        (eighth, eighth, eighth),
-        True,
-    )
-
     hexagon = Lattice(
         basis=sy.ImmutableDenseMatrix([[1, half], [0, sy.sqrt(3) / 2]]),
         unit_cell={

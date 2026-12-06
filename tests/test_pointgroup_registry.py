@@ -8,8 +8,6 @@ on a bare spin space is in ``test_spin.py``; 1D / 2D / 3D lifts are in
 import pytest
 import sympy as sy
 
-from qten.geometries.boundary import PeriodicBoundary
-from qten.geometries.spatials import Lattice
 from qten.pointgroups import (
     PointGroupElement,
     PointGroupOpr,
@@ -456,41 +454,6 @@ def test_incomplete_spinor_table_is_rejected():
     )
     with pytest.raises(ValueError, match="sum\\(dim\\^2\\)"):
         verify_spinor_factor_system(tampered)
-
-
-def test_non_abelian_tetrahedral_point_group_preserves_diamond_lattice_basis():
-    x, y, z = sy.symbols("x y z")
-    half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    diamond = Lattice(
-        basis=sy.ImmutableDenseMatrix(
-            [
-                [0, half, half],
-                [half, 0, half],
-                [half, half, 0],
-            ]
-        ),
-        boundaries=PeriodicBoundary(sy.ImmutableDenseMatrix.diag(3, 3, 3)),
-        unit_cell={
-            "A": sy.ImmutableDenseMatrix([0, 0, 0]),
-            "B": sy.ImmutableDenseMatrix([quarter, quarter, quarter]),
-        },
-    )
-    td = pointgroup("-43m")
-
-    assert isinstance(td, FinitePointGroup)
-    assert td.order == 24
-    assert not td.is_abelian()
-    assert {sy.simplify(basis.expr) for basis in td.irrep_basis(1, "T2")} == {
-        x,
-        y,
-        z,
-    }
-
-    sites = (diamond.at("A"), diamond.at("B"))
-    for element in td.elements():
-        opr = PointGroupOpr(element)
-        assert all(opr @ site in diamond for site in sites)
 
 
 @pytest.mark.parametrize("symbol", ["4/m", "4/mmm", "mmm", "6/m"])

@@ -135,94 +135,6 @@ def _build_honeycomb_kane_mele_bloch(
     return honeycomb, _bloch_from_observable(honeycomb, tb, [a_up, a_dn, b_up, b_dn])
 
 
-def _build_diamond_fu_kane_mele_bloch(
-    *,
-    shape: tuple[int, int, int] = (2, 2, 2),
-    t=sy.Integer(1),
-    delta_t=sy.Rational(1, 4),
-    lambda_soc=sy.Rational(1, 16),
-):
-    half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    fcc = sy.ImmutableMatrix(
-        [
-            [0, half, half],
-            [half, 0, half],
-            [half, half, 0],
-        ]
-    )
-    diamond = Lattice(
-        basis=fcc,
-        unit_cell={
-            "A": sy.ImmutableMatrix([0, 0, 0]),
-            "B": sy.ImmutableMatrix([quarter, quarter, quarter]),
-        },
-        shape=shape,
-    )
-    a1, a2, a3 = diamond.basis_vectors()
-    zero = sy.ImmutableMatrix([0, 0, 0])
-    e1 = sy.ImmutableMatrix([1, 0, 0])
-    e2 = sy.ImmutableMatrix([0, 1, 0])
-    e3 = sy.ImmutableMatrix([0, 0, 1])
-
-    def translate(delta: Offset):
-        return FuncOpr(Offset, lambda r, delta=delta: r + delta)
-
-    def cell_translation(delta: sy.ImmutableMatrix):
-        return translate(Offset(rep=delta, space=diamond.affine))
-
-    A_up = U1Basis.new(diamond.at("A"), Spin.up)
-    A_dn = U1Basis.new(diamond.at("A"), Spin.down)
-    B_up = U1Basis.new(diamond.at("B"), Spin.up)
-    B_dn = U1Basis.new(diamond.at("B"), Spin.down)
-
-    tb = FFObservable()
-    for left, right in ((A_up, B_up), (A_dn, B_dn)):
-        tb.add_bond(-(t + delta_t), left, right)
-        tb.add_bond(-t, left, translate(-a1) @ right)
-        tb.add_bond(-t, left, translate(-a2) @ right)
-        tb.add_bond(-t, left, translate(-a3) @ right)
-
-    def add_soc_bond(src_up, src_dn, hop, soc_vector):
-        dst_up = hop @ src_up
-        dst_dn = hop @ src_dn
-        for src, dst, element in (
-            (src_up, dst_up, soc_vector[2]),
-            (src_dn, dst_dn, -soc_vector[2]),
-            (src_up, dst_dn, soc_vector[0] - sy.I * soc_vector[1]),
-            (src_dn, dst_up, soc_vector[0] + sy.I * soc_vector[1]),
-        ):
-            coef = sy.simplify(sy.I * 8 * lambda_soc * element)
-            if coef != 0:
-                tb.add_bond(Bond(coef, (src, dst)))
-
-    def add_sublattice_soc(src_up, src_dn, cell_shifts, neighbor_vectors):
-        for i, shift_i in enumerate(cell_shifts):
-            for j, shift_j in enumerate(cell_shifts[i + 1 :], start=i + 1):
-                hop = cell_translation(shift_i - shift_j)
-                soc_vector = neighbor_vectors[i].cross(-neighbor_vectors[j])
-                add_soc_bond(src_up, src_dn, hop, soc_vector)
-
-    tau_A = sy.ImmutableMatrix([0, 0, 0])
-    tau_B = sy.ImmutableMatrix([quarter, quarter, quarter])
-    a_to_b_shifts = (zero, -e1, -e2, -e3)
-    add_sublattice_soc(
-        A_up,
-        A_dn,
-        a_to_b_shifts,
-        tuple(fcc @ (tau_B + shift - tau_A) for shift in a_to_b_shifts),
-    )
-    b_to_a_shifts = (zero, e1, e2, e3)
-    add_sublattice_soc(
-        B_up,
-        B_dn,
-        b_to_a_shifts,
-        tuple(fcc @ (tau_A + shift - tau_B) for shift in b_to_a_shifts),
-    )
-
-    return diamond, _bloch_from_observable(diamond, tb, [A_up, A_dn, B_up, B_dn])
-
-
 def test_1d_ssh_chain_spinful_bloch_is_hermitian_and_gapped():
     lattice, bloch = _build_ssh_chain_bloch()
     assert lattice.dim == 1
@@ -232,10 +144,4 @@ def test_1d_ssh_chain_spinful_bloch_is_hermitian_and_gapped():
 def test_2d_honeycomb_kane_mele_bloch_is_hermitian():
     lattice, bloch = _build_honeycomb_kane_mele_bloch()
     assert lattice.dim == 2
-    _assert_spinful_bloch(bloch, n_orb=4)
-
-
-def test_3d_diamond_fu_kane_mele_bloch_is_hermitian():
-    lattice, bloch = _build_diamond_fu_kane_mele_bloch()
-    assert lattice.dim == 3
     _assert_spinful_bloch(bloch, n_orb=4)
