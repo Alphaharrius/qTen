@@ -635,9 +635,7 @@ def _restore_inverted_sublattice(
         )
         gauged = gauged.to(complex_dtype)
 
-    fractional = np.mod(
-        np.asarray(k_space.fractional_coords(), dtype=np.float64), 1.0
-    )
+    fractional = np.mod(np.asarray(k_space.fractional_coords(), dtype=np.float64), 1.0)
     coords = torch.tensor(
         np.array(fractional[:, : len(scale)], dtype=np.float64, copy=True),
         dtype=torch.float64,
@@ -1660,7 +1658,9 @@ def _get_band_fold_from_spaces(
     )
     M_rebase = np.linalg.solve(new_basis_np, old_basis_np)
     k_indices = _momentum_match_indices(k_space, new_k_space, M_rebase, device=device)
-    dst_idx = np.ascontiguousarray(k_indices.data.detach().cpu().numpy(), dtype=np.int32)
+    dst_idx = np.ascontiguousarray(
+        k_indices.data.detach().cpu().numpy(), dtype=np.int32
+    )
     src_idx = np.arange(k_space.dim, dtype=np.int32)
     pair_space = MomentumBlockSpace.from_indexed_pairs(
         new_k_space, k_space, dst_idx, src_idx

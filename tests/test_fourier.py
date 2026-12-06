@@ -254,9 +254,7 @@ def _square_mesh(periods: tuple[int, int]) -> tuple[Lattice, HilbertSpace]:
             "b": ImmutableDenseMatrix([sy.Rational(1, 2), 0]),
         },
     )
-    bloch = HilbertSpace.new(
-        [_mode(lattice.at("a"), "s"), _mode(lattice.at("b"), "s")]
-    )
+    bloch = HilbertSpace.new([_mode(lattice.at("a"), "s"), _mode(lattice.at("b"), "s")])
     return lattice, bloch
 
 
@@ -344,7 +342,9 @@ def test_sparse_fourier_matches_dense_kernel_on_a_wrapped_ball():
 
     order = list(k_space.structure)
     shuffled = MomentumSpace(
-        structure=OrderedDict((momentum, index) for index, momentum in enumerate(reversed(order)))
+        structure=OrderedDict(
+            (momentum, index) for index, momentum in enumerate(reversed(order))
+        )
     )
     permuted = Tensor(data=operator.data.flip(0), dims=(shuffled, bloch, bloch))
     permuted_dense = (
@@ -353,9 +353,9 @@ def test_sparse_fourier_matches_dense_kernel_on_a_wrapped_ball():
         @ fourier_transform(shuffled, bloch, region)
     ).mean(dim=0)
     assert real_space_operator(permuted) is not None
-    assert _max_abs(
-        fourier_sandwich(permuted, region).data, permuted_dense.data
-    ) < 1e-13
+    assert (
+        _max_abs(fourier_sandwich(permuted, region).data, permuted_dense.data) < 1e-13
+    )
 
 
 def _mode_list(lattice: Lattice) -> list[U1Basis]:
@@ -367,7 +367,9 @@ def test_sparse_fourier_falls_back_on_an_irregular_mesh():
     full = brillouin_zone(lattice.dual)
     chosen = list(full.structure)[:3]
     k_space = MomentumSpace(
-        structure=OrderedDict((momentum, index) for index, momentum in enumerate(chosen))
+        structure=OrderedDict(
+            (momentum, index) for index, momentum in enumerate(chosen)
+        )
     )
     region = HilbertSpace.new(_mode_list(lattice))
     other = HilbertSpace.new(
@@ -380,19 +382,27 @@ def test_sparse_fourier_falls_back_on_an_irregular_mesh():
     assert real_space_operator(operator) is None
     transform = fourier_transform(k_space, bloch, region)
     dense_sandwich = (transform.h(-2, -1) @ operator @ transform).mean(dim=0)
-    assert _max_abs(fourier_sandwich(operator, region).data, dense_sandwich.data) < 1e-13
+    assert (
+        _max_abs(fourier_sandwich(operator, region).data, dense_sandwich.data) < 1e-13
+    )
 
     columns = IndexSpace.linear(2)
     coeff = torch.randn(k_space.dim, bloch.dim, 2, dtype=torch.complex128)
     cols = Tensor(data=coeff, dims=(k_space, bloch, columns))
-    assert _max_abs(
-        fourier_restrict_columns(cols, region).data,
-        (transform.h(-2, -1) @ cols).data,
-    ) < 1e-13
+    assert (
+        _max_abs(
+            fourier_restrict_columns(cols, region).data,
+            (transform.h(-2, -1) @ cols).data,
+        )
+        < 1e-13
+    )
 
     src = transform
     dst = fourier_transform(k_space, bloch, other)
-    assert _max_abs(
-        region_transfer(region, other, k_space, bloch).data,
-        (dst.h(-2, -1) @ src).mean(dim=0).data,
-    ) < 1e-13
+    assert (
+        _max_abs(
+            region_transfer(region, other, k_space, bloch).data,
+            (dst.h(-2, -1) @ src).mean(dim=0).data,
+        )
+        < 1e-13
+    )

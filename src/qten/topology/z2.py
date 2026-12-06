@@ -354,7 +354,9 @@ def _unravel_index(index: int, shape: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(coords)
 
 
-def _mesh_coordinates(bloch_hamiltonian: Tensor) -> tuple[np.ndarray, ReciprocalLattice]:
+def _mesh_coordinates(
+    bloch_hamiltonian: Tensor,
+) -> tuple[np.ndarray, ReciprocalLattice]:
     """Fractional rows and their reciprocal lattice, without building every momentum."""
     space = bloch_hamiltonian.dims[0]
     if isinstance(space, MomentumSpace):
@@ -367,10 +369,13 @@ def _mesh_coordinates(bloch_hamiltonian: Tensor) -> tuple[np.ndarray, Reciprocal
 
         block = lazy_momentum_block(space)
         if block is not None and (
-            block.left_space is block.right_space or block.left_space == block.right_space
+            block.left_space is block.right_space
+            or block.left_space == block.right_space
         ):
             if np.array_equal(block.left_idx, block.right_idx):
-                base = np.asarray(block.left_space.fractional_coords(), dtype=np.float64)
+                base = np.asarray(
+                    block.left_space.fractional_coords(), dtype=np.float64
+                )
                 return (
                     base[np.asarray(block.left_idx, dtype=np.int64)],
                     block.left_space.extract(ReciprocalLattice),
@@ -396,7 +401,9 @@ def _diagonal_integer_rows(
     basis = direct_boundary.basis
     if not basis.is_diagonal() or coords.ndim != 2 or coords.shape[1] != basis.rows:
         return None
-    periods = np.array([int(basis[axis, axis]) for axis in range(basis.rows)], dtype=np.float64)
+    periods = np.array(
+        [int(basis[axis, axis]) for axis in range(basis.rows)], dtype=np.float64
+    )
     if np.any(periods <= 0):
         return None
     scaled = coords * periods

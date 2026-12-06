@@ -717,7 +717,9 @@ class MomentumSpace(StateSpace[Momentum]):
         object.__setattr__(space, _CACHE_RECIPROCAL, reciprocal)
         return space
 
-    def _materialize_structure(self, grid: _LazyMomentumGrid) -> OrderedDict[Momentum, int]:
+    def _materialize_structure(
+        self, grid: _LazyMomentumGrid
+    ) -> OrderedDict[Momentum, int]:
         structure: OrderedDict[Momentum, int] = OrderedDict()
         for index in range(int(grid.numerators.shape[0])):
             structure[self._momentum_at(grid, index)] = index
@@ -772,7 +774,9 @@ class MomentumSpace(StateSpace[Momentum]):
         object.__setattr__(self, _CACHE_HASH, digest)
         return digest
 
-    def __getitem__(self, key: Union[int, slice, range, Sequence[int]]) -> Union[Momentum, "MomentumSpace"]:
+    def __getitem__(
+        self, key: Union[int, slice, range, Sequence[int]]
+    ) -> Union[Momentum, "MomentumSpace"]:
         grid = self.__dict__.get("_lazy")
         if not isinstance(grid, _LazyMomentumGrid):
             return super().__getitem__(key)
@@ -819,9 +823,7 @@ class MomentumSpace(StateSpace[Momentum]):
                 "StateSpace indices must be int, slice, range, or a sequence of ints, "
                 f"not {type(key)}"
             )
-        return MomentumSpace.from_rational_grid(
-            grid.reciprocal, selected, grid.denoms
-        )
+        return MomentumSpace.from_rational_grid(grid.reciprocal, selected, grid.denoms)
 
     def __getstate__(self) -> dict[str, Any]:
         grid = self.__dict__.get("_lazy")
@@ -1000,7 +1002,9 @@ class MomentumBlockSpace(StateSpace[Tuple[Momentum, Momentum]]):
         right_idx: np.ndarray,
     ) -> "MomentumBlockSpace":
         """Build a lazy block from indices into ``left_space`` and ``right_space``."""
-        if not isinstance(left_space, MomentumSpace) or not isinstance(right_space, MomentumSpace):
+        if not isinstance(left_space, MomentumSpace) or not isinstance(
+            right_space, MomentumSpace
+        ):
             raise TypeError("Indexed pairs require MomentumSpace factors.")
         left = _readonly_block_index(left_idx, "left_idx", left_space.dim)
         right = _readonly_block_index(right_idx, "right_idx", right_space.dim)
@@ -1012,7 +1016,9 @@ class MomentumBlockSpace(StateSpace[Tuple[Momentum, Momentum]]):
             stacked = np.stack([left.astype(np.int64), right.astype(np.int64)], axis=1)
             keys = _void_keys(stacked)
             if int(_unique_sorted_keys(keys).shape[0]) != int(keys.shape[0]):
-                raise ValueError("MomentumBlockSpace contains duplicate (k1, k2) pairs.")
+                raise ValueError(
+                    "MomentumBlockSpace contains duplicate (k1, k2) pairs."
+                )
         space = cls(structure=OrderedDict())
         object.__setattr__(
             space,
@@ -1082,10 +1088,14 @@ class MomentumBlockSpace(StateSpace[Tuple[Momentum, Momentum]]):
         if isinstance(key, slice):
             left = block.left_idx[key]
             right = block.right_idx[key]
-        elif isinstance(key, (range, Sequence, np.ndarray)) and not isinstance(key, (str, bytes)):
+        elif isinstance(key, (range, Sequence, np.ndarray)) and not isinstance(
+            key, (str, bytes)
+        ):
             if isinstance(key, np.ndarray):
                 if key.ndim != 1 or not np.issubdtype(key.dtype, np.integer):
-                    raise TypeError("StateSpace sequence indices must contain only integers")
+                    raise TypeError(
+                        "StateSpace sequence indices must contain only integers"
+                    )
                 raw = key.astype(np.int64, copy=False)
             else:
                 raw_list: list[int] = []
@@ -1129,7 +1139,11 @@ class MomentumBlockSpace(StateSpace[Tuple[Momentum, Momentum]]):
     def __setstate__(self, state: dict[str, Any]) -> None:
         if not isinstance(state, dict):
             raise TypeError(f"StateSpace state must be a dict, got {type(state)!r}.")
-        if "_lazy" in state and "structure" not in state and _EAGER_STRUCTURE not in state:
+        if (
+            "_lazy" in state
+            and "structure" not in state
+            and _EAGER_STRUCTURE not in state
+        ):
             block = state["_lazy"]
             left = np.array(block.left_idx, dtype=np.int32, copy=True)
             right = np.array(block.right_idx, dtype=np.int32, copy=True)
@@ -1264,7 +1278,14 @@ def _rows_from_momenta(
 
 
 def _block_rational_hash(
-    reduced: tuple[ReciprocalLattice, np.ndarray, np.ndarray, ReciprocalLattice, np.ndarray, np.ndarray],
+    reduced: tuple[
+        ReciprocalLattice,
+        np.ndarray,
+        np.ndarray,
+        ReciprocalLattice,
+        np.ndarray,
+        np.ndarray,
+    ],
 ) -> int:
     left_recip, left_p, left_q, right_recip, right_p, right_q = reduced
     return hash(
@@ -1283,7 +1304,17 @@ def _block_rational_hash(
 
 def _block_rational_rows(
     space: "MomentumBlockSpace",
-) -> tuple[ReciprocalLattice, np.ndarray, np.ndarray, ReciprocalLattice, np.ndarray, np.ndarray] | None:
+) -> (
+    tuple[
+        ReciprocalLattice,
+        np.ndarray,
+        np.ndarray,
+        ReciprocalLattice,
+        np.ndarray,
+        np.ndarray,
+    ]
+    | None
+):
     cached = space.__dict__.get(_CACHE_REDUCED)
     if cached is not None:
         return cached
@@ -1316,7 +1347,9 @@ def _block_rational_rows(
     return reduced
 
 
-def _momentum_block_equal(left: "MomentumBlockSpace", right: "MomentumBlockSpace") -> bool:
+def _momentum_block_equal(
+    left: "MomentumBlockSpace", right: "MomentumBlockSpace"
+) -> bool:
     if left is right:
         return True
     if left.dim != right.dim:
@@ -1337,7 +1370,9 @@ def _momentum_block_equal(left: "MomentumBlockSpace", right: "MomentumBlockSpace
     )
 
 
-def _momentum_block_same_rays(left: "MomentumBlockSpace", right: "MomentumBlockSpace") -> bool:
+def _momentum_block_same_rays(
+    left: "MomentumBlockSpace", right: "MomentumBlockSpace"
+) -> bool:
     if left is right:
         return True
     if left.dim == 0 or right.dim == 0:
@@ -1700,9 +1735,7 @@ def _lazy_index_order(src: "StateSpace", dest: "StateSpace") -> Tuple[int, ...] 
     dest_reduced = _reduced_momentum_pq(dest)
     if src_reduced is None or dest_reduced is None or src_reduced[0] != dest_reduced[0]:
         return None
-    missing = (
-        "Cannot build permutation order: destination contains keys not present in source."
-    )
+    missing = "Cannot build permutation order: destination contains keys not present in source."
     return _search_index_order(
         src_reduced[1],
         src_reduced[2],
@@ -1733,7 +1766,9 @@ def _aligned_block_indices(
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Indices of ``block`` pairs inside ``left_space`` and ``right_space``."""
 
-    def _map(index: np.ndarray, source: "MomentumSpace", target: "MomentumSpace") -> np.ndarray | None:
+    def _map(
+        index: np.ndarray, source: "MomentumSpace", target: "MomentumSpace"
+    ) -> np.ndarray | None:
         values = np.asarray(index, dtype=np.int64)
         if source is target:
             return values
@@ -1754,7 +1789,10 @@ def _pair_index_keys(left_idx: np.ndarray, right_idx: np.ndarray) -> np.ndarray:
         stacked = np.zeros((0, 2), dtype=np.int64)
     else:
         stacked = np.stack(
-            [np.asarray(left_idx, dtype=np.int64), np.asarray(right_idx, dtype=np.int64)],
+            [
+                np.asarray(left_idx, dtype=np.int64),
+                np.asarray(right_idx, dtype=np.int64),
+            ],
             axis=1,
         )
     return _void_keys(stacked)
@@ -1764,7 +1802,9 @@ def _lazy_block_combine(
     left: "StateSpace", right: "StateSpace", operation: str
 ) -> "MomentumBlockSpace | None":
     """Union, difference, or intersection of two lazy momentum-block spaces."""
-    if not isinstance(left, MomentumBlockSpace) or not isinstance(right, MomentumBlockSpace):
+    if not isinstance(left, MomentumBlockSpace) or not isinstance(
+        right, MomentumBlockSpace
+    ):
         return None
     left_block = lazy_momentum_block(left)
     right_block = lazy_momentum_block(right)
@@ -1807,7 +1847,9 @@ def _lazy_block_index_order(
     src: "StateSpace", dest: "StateSpace"
 ) -> Tuple[int, ...] | None:
     """Index in ``src`` of every pair in ``dest``, without building momenta."""
-    if not isinstance(src, MomentumBlockSpace) or not isinstance(dest, MomentumBlockSpace):
+    if not isinstance(src, MomentumBlockSpace) or not isinstance(
+        dest, MomentumBlockSpace
+    ):
         return None
     if dest.dim == 0:
         return ()

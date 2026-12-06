@@ -63,9 +63,15 @@ def test_hybrid_fit_recovers_a_power_times_an_exponential() -> None:
 
 def test_oscillating_3d_exponential_tail_keeps_positive_hybrid_kappa() -> None:
     grid = np.arange(1, 55, dtype=float)
-    xs, ys, zs = np.meshgrid(grid, np.array([0.0, 1.0]), np.array([0.0, 1.0]), indexing="ij")
+    xs, ys, zs = np.meshgrid(
+        grid, np.array([0.0, 1.0]), np.array([0.0, 1.0]), indexing="ij"
+    )
     radii = np.unique(np.round(np.sqrt(xs**2 + ys**2 + zs**2), 6))
-    values = radii ** (-1.5) * np.exp(-0.2 * radii) * (0.1 + 0.9 * np.abs(np.cos(2.0 * radii)))
+    values = (
+        radii ** (-1.5)
+        * np.exp(-0.2 * radii)
+        * (0.1 + 0.9 * np.abs(np.cos(2.0 * radii)))
+    )
 
     fitted = exponential_fit(radii, values, half_cell=60.0, min_radius=2.0)
 

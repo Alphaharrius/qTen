@@ -2020,7 +2020,9 @@ def _target_reduced_pq(targets: MomentumSpace) -> tuple[np.ndarray, np.ndarray] 
     return _canonical_reduced_pq(rows_p, rows_q)
 
 
-def _rational_mesh_indices(mesh: MomentumSpace, targets: MomentumSpace) -> np.ndarray | None:
+def _rational_mesh_indices(
+    mesh: MomentumSpace, targets: MomentumSpace
+) -> np.ndarray | None:
     """Index of each target momentum in ``mesh``, matched by reduced fractions."""
     from ..symbolics.state_space import _reduced_momentum_pq, _void_keys
 
@@ -2133,7 +2135,9 @@ def _ifft_interpolate_mesh(
             "Diagonal Fourier interpolation needs one sample in every cell of "
             f"{shape}, got {data.shape[0]} momenta."
         )
-    coords = np.mod(np.asarray(tensor.dims[0].fractional_coords(), dtype=np.float64), 1.0)
+    coords = np.mod(
+        np.asarray(tensor.dims[0].fractional_coords(), dtype=np.float64), 1.0
+    )
     periods_f = np.asarray(shape, dtype=np.float64)
     scaled = coords * periods_f
     nearest = np.rint(scaled)
@@ -2187,9 +2191,7 @@ def _ifft_interpolate_mesh(
     if not torch.is_complex(data):
         synthesized = synthesized.real
     synthesized = synthesized.to(dtype=data.dtype)
-    return Tensor(
-        data=synthesized, dims=(target_space, tensor.dims[1], tensor.dims[2])
-    )
+    return Tensor(data=synthesized, dims=(target_space, tensor.dims[1], tensor.dims[2]))
 
 
 def _real_phase_sum(

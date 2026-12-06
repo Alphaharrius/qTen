@@ -95,7 +95,11 @@ def _diagonal_chern_index(
 ) -> tuple[np.ndarray, tuple[np.ndarray, ...]] | None:
     """Canonical slot of each momentum, for a diagonal cell whose shape matches."""
     basis = boundary.basis
-    if not basis.is_diagonal() or coords.ndim != 2 or coords.shape[1] != len(grid_shape):
+    if (
+        not basis.is_diagonal()
+        or coords.ndim != 2
+        or coords.shape[1] != len(grid_shape)
+    ):
         return None
     periods = np.array(
         [int(basis[axis, axis]) for axis in range(coords.shape[1])], dtype=np.float64
@@ -119,7 +123,12 @@ def _diagonal_chern_index(
     for axis, period in enumerate(grid_shape):
         shifted = np.array(canon, copy=True)
         shifted[:, axis] = (shifted[:, axis] + 1) % period
-        neighbors.append(np.ravel_multi_index(np.ascontiguousarray(shifted.T), grid_shape))
+        neighbors.append(
+            np.asarray(
+                np.ravel_multi_index(np.ascontiguousarray(shifted.T), grid_shape),
+                dtype=np.int64,
+            )
+        )
     return order, tuple(neighbors)
 
 
@@ -217,7 +226,8 @@ def _topology_grid(
         order, neighbor_rows = diagonal
         canonical_indices = torch.as_tensor(order, dtype=torch.long, device=data.device)
         neighbors = tuple(
-            torch.as_tensor(row, dtype=torch.long, device=data.device) for row in neighbor_rows
+            torch.as_tensor(row, dtype=torch.long, device=data.device)
+            for row in neighbor_rows
         )
 
     decomposition = eigh(bloch_hamiltonian)

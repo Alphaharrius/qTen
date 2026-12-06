@@ -1,4 +1,5 @@
 from typing import Literal, Optional, Sequence, Union, overload
+import numpy as np
 import torch
 
 from ..utils.devices import Device as Device
@@ -42,5 +43,30 @@ def region_restrict(
     region: tuple[Offset, ...],
     *,
     side: Literal["left", "right"] = "left",
+    device: Optional[Device] = None,
+) -> Tensor: ...
+def region_bloch_map(
+    bloch_space: HilbertSpace,
+    region_space: HilbertSpace,
+) -> tuple[np.ndarray, np.ndarray]: ...
+def real_space_operator(
+    operator: Tensor,
+) -> tuple[torch.Tensor, tuple[int, ...]] | None: ...
+def fourier_sandwich(
+    operator: Tensor,
+    region_space: HilbertSpace,
+    *,
+    real_cache: tuple[torch.Tensor, tuple[int, ...]] | None = None,
+) -> Tensor: ...
+def fourier_restrict_columns(
+    columns: Tensor,
+    region_space: HilbertSpace,
+) -> Tensor: ...
+def region_transfer(
+    src_region: HilbertSpace,
+    dst_region: HilbertSpace,
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    *,
     device: Optional[Device] = None,
 ) -> Tensor: ...
