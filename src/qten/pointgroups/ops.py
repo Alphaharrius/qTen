@@ -1027,7 +1027,11 @@ def hilbert_repr(
     _validate_hilbert_basis(space)
     if contains_spin(space):
         return spinful_hilbert_opr_repr(opr, space, device=device)
-    if not _contains_point_group_basis(space):
+    # A spinless unit cell of lattice offsets has no polynomial basis, but its
+    # images still leave the cell. Fold those the same way as a point-group basis.
+    if not _contains_point_group_basis(space) and not _space_uses_fractional_offsets(
+        space
+    ):
         return hilbert_opr_repr(opr, space, device=device)
 
     ray_to_basis = {psi.rays(): psi for psi in space.elements()}
@@ -1978,7 +1982,7 @@ def _reciprocal_of_hilbert(space: HilbertSpace) -> ReciprocalLattice | None:
 
 
 def _complete_brillouin_zone(k_space: MomentumSpace) -> bool:
-    if not k_space.elements():
+    if k_space.dim == 0:
         return False
     recip = k_space.elements()[0].space
     if not isinstance(recip, ReciprocalLattice):
@@ -2088,7 +2092,7 @@ def _region_fourier_transform(
     """
     transform = fourier_transform(k_space, bloch, region, device=device)
     offsets = [cast(U1Basis, psi).irrep_of(Offset) for psi in region.elements()]
-    if not offsets or not k_space.elements():
+    if not offsets or k_space.dim == 0:
         return transform
     lattice = offsets[0].space
     if not isinstance(lattice, Lattice) or any(r.space != lattice for r in offsets):

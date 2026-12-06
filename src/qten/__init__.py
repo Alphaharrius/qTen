@@ -49,6 +49,7 @@ For broader domain APIs, see:
 - [`qten.linalg`][qten.linalg]
 - [`qten.phys`][qten.phys]
 - [`qten.pointgroups`][qten.pointgroups]
+- [`qten.wannier`][qten.wannier]
 - [`qten.symbolics`][qten.symbolics]
 - [`qten.topology`][qten.topology]
 - [`qten.utils`][qten.utils]
@@ -120,3 +121,4 @@ from . import symbolics as symbolics
 from . import topology as topology
 from . import utils as utils
 from . import validations as validations
+from . import wannier as wannier
