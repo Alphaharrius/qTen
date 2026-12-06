@@ -2647,6 +2647,7 @@ def _infer_wannier_bridge(
         pair_space = MomentumBlockSpace(structure=pair_structure)
         gather = torch.tensor(gather_indices, dtype=torch.long, device=fh.data.device)
     else:
+        assert isinstance(matched, np.ndarray)
         pair_space = MomentumBlockSpace.from_indexed_pairs(
             old_k_space,
             new_k_space,
