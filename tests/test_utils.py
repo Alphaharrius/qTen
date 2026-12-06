@@ -22,6 +22,16 @@ def test_frozendict_immutability():
         d["a"] = 2
 
 
+def test_frozendict_hash_survives_pickle():
+    import pickle
+
+    original = FrozenDict({"a": 1, "b": 2})
+    restored = pickle.loads(pickle.dumps(original))
+    assert restored == original
+    assert hash(restored) == hash(original)
+    assert {original: "value"}[restored] == "value"
+
+
 def test_frozendict_hash():
     d1 = FrozenDict({"a": 1, "b": 2})
     d2 = FrozenDict({"b": 2, "a": 1})  # Order shouldn't matter

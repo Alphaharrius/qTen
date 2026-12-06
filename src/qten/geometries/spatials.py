@@ -33,10 +33,11 @@ translations, while fractional parts label positions inside a unit cell or
 inside the first reciprocal cell.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from collections import OrderedDict
 from numbers import Number
 from typing import (
+    Any,
     Tuple,
     Type,
     TypeVar,
@@ -167,6 +168,38 @@ def _rebase_transform_matrix(
     return ImmutableDenseMatrix(dest.basis.inv() @ src.basis)
 
 
+def _cached_dataclass_hash(obj: Any) -> int:
+    """Hash the dataclass fields once and reuse that integer.
+
+    The value matches the frozen-dataclass hash: every field whose ``hash``
+    flag is true, or whose ``compare`` flag is true when ``hash`` is unset.
+    ``dataclasses.replace`` builds a new instance, so the cache starts empty.
+    """
+    if "_qten_hash" in obj.__dict__:
+        return obj.__dict__["_qten_hash"]
+    values = []
+    for item in fields(obj):
+        include = item.compare if item.hash is None else item.hash
+        if include:
+            values.append(getattr(obj, item.name))
+    digest = hash(tuple(values))
+    object.__setattr__(obj, "_qten_hash", digest)
+    return digest
+
+
+def _geometry_getstate(obj: Any) -> dict[str, Any]:
+    """Drop the hash cache so a later process recomputes it under its own seed."""
+    return {key: value for key, value in obj.__dict__.items() if key != "_qten_hash"}
+
+
+def _geometry_setstate(obj: Any, state: dict[str, Any]) -> None:
+    """Restore a geometry object, including checkpoints pickled before the cache."""
+    if not isinstance(state, dict):
+        raise TypeError(f"Geometry state must be a dict, got {type(state)!r}.")
+    restored = {key: value for key, value in state.items() if key != "_qten_hash"}
+    object.__setattr__(obj, "__dict__", restored)
+
+
 @dataclass(frozen=True)
 class AbstractLattice(Generic[_O], AffineSpace, HasDual):
     """
@@ -283,6 +316,18 @@ class Lattice(AbstractLattice["Offset"]):
     def __repr__(self):
         """Return the same display string as [`__str__()`][qten.geometries.spatials.Lattice.__str__]."""
         return str(self)
+
+    def __hash__(self) -> int:
+        """Return the cached frozen-dataclass hash of this lattice."""
+        return _cached_dataclass_hash(self)
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickle the lattice fields without the derived hash cache."""
+        return _geometry_getstate(self)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore a pickled lattice and leave the hash cache empty."""
+        _geometry_setstate(self, state)
 
     @property
     @lru_cache
@@ -616,6 +661,18 @@ class ReciprocalLattice(AbstractLattice["Momentum"]):
     def __repr__(self):
         """Return the same display string as [`__str__()`][qten.geometries.spatials.ReciprocalLattice.__str__]."""
         return str(self)
+
+    def __hash__(self) -> int:
+        """Return the cached frozen-dataclass hash of this reciprocal lattice."""
+        return _cached_dataclass_hash(self)
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickle the reciprocal lattice without the derived hash cache."""
+        return _geometry_getstate(self)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore a pickled reciprocal lattice and leave the hash cache empty."""
+        _geometry_setstate(self, state)
 
     @property
     @lru_cache
