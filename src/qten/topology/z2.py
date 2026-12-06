@@ -126,6 +126,7 @@ import torch
 from sympy import ImmutableDenseMatrix
 
 from ..geometries import Lattice, Momentum, Offset, PeriodicBoundary, ReciprocalLattice
+from ..linalg._parallel import batched_cpu_linalg
 from ..linalg.tensors import Tensor
 from ..phys import Spin, as_spin, contains_spin
 from ..pointgroups import pointgroup
@@ -727,7 +728,7 @@ class _Z2Engine:
         self, k_string: torch.Tensor, loop_axis: int
     ) -> tuple[torch.Tensor, float]:
         ham = self.hamiltonians_at(k_string)
-        energies, vectors = torch.linalg.eigh(ham)
+        energies, vectors = batched_cpu_linalg(torch.linalg.eigh, ham)
         occupied = vectors[..., : self.n_occupied]
         if self.n_occupied < self.n_bands:
             gaps = energies[:, self.n_occupied] - energies[:, self.n_occupied - 1]

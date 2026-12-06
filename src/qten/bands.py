@@ -75,6 +75,7 @@ from .geometries import (
 from .geometries.fourier import fourier_apply, fourier_transform
 from .linalg import eigh
 from .linalg._mb_tensor import MomentumBlockTensor
+from .linalg._parallel import batched_cpu_linalg
 from .linalg.tensors import Tensor
 from .precision import get_precision_config
 from .symbolics import (
@@ -2766,7 +2767,10 @@ def svd_projection(
         local_target = packed_target[pair_mask, :, :n_target]
         local_source = packed_source[pair_mask, :, :n_source]
         overlap = local_target.conj().transpose(1, 2) @ local_source
-        u_data, s_data, vh_data = torch.linalg.svd(overlap, full_matrices=False)
+        u_data, s_data, vh_data = batched_cpu_linalg(
+            lambda matrix: torch.linalg.svd(matrix, full_matrices=False),
+            overlap,
+        )
         if s_data.numel():
             min_svd_val = min(min_svd_val, float(s_data.min().item()))
 

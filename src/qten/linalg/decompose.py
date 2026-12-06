@@ -19,6 +19,8 @@ Public decompositions
   QR factorization returning [`QR`][qten.linalg.decompose.QR].
 - [`svd`][qten.linalg.decompose.svd]
   Singular value decomposition returning [`SVD`][qten.linalg.decompose.SVD].
+- [`svdvals`][qten.linalg.decompose.svdvals]
+  Singular values only.
 
 Conventions
 -----------
@@ -40,6 +42,7 @@ from typing import NamedTuple, overload
 import torch
 
 from ..symbolics import IndexSpace, same_rays
+from ._parallel import batched_cpu_linalg
 from .tensors import Tensor
 
 
@@ -148,7 +151,7 @@ def eigh(tensor: Tensor) -> EigH:
 
     dim0 = tensor.dims[-2]
     target = tensor.align(-1, dim0)  # Align column space to match the row space
-    eigenvalues, eigenvectors = torch.linalg.eigh(target.data)
+    eigenvalues, eigenvectors = batched_cpu_linalg(torch.linalg.eigh, target.data)
 
     spectrum = IndexSpace.linear(eigenvalues.shape[-1])
 
@@ -196,7 +199,7 @@ def eigvalsh(tensor: Tensor) -> Tensor:
 
     dim0 = tensor.dims[-2]
     target = tensor.align(-1, dim0)  # Align column space to match the row space
-    eigenvalues = torch.linalg.eigvalsh(target.data)
+    eigenvalues = batched_cpu_linalg(torch.linalg.eigvalsh, target.data)
 
     spectrum = IndexSpace.linear(eigenvalues.shape[-1])
 
@@ -428,7 +431,10 @@ def qr(tensor: Tensor) -> QR:
     row_dim = tensor.dims[-2]
     col_dim = tensor.dims[-1]
 
-    q_data, r_data = torch.linalg.qr(tensor.data, mode="reduced")
+    q_data, r_data = batched_cpu_linalg(
+        lambda matrix: torch.linalg.qr(matrix, mode="reduced"),
+        tensor.data,
+    )
     spectral_dim = IndexSpace.linear(q_data.shape[-1])
 
     q = Tensor(
@@ -536,7 +542,10 @@ def svd(
     row_dim = tensor.dims[-2]
     col_dim = tensor.dims[-1]
 
-    u_data, s_data, vh_data = torch.linalg.svd(tensor.data, full_matrices=full_matrices)
+    u_data, s_data, vh_data = batched_cpu_linalg(
+        lambda matrix: torch.linalg.svd(matrix, full_matrices=full_matrices),
+        tensor.data,
+    )
 
     factor = IndexSpace.linear(s_data.shape[-1])
 
@@ -591,6 +600,35 @@ def svd(
         )
 
     return SVD(u, s, vh)
+
+
+def svdvals(tensor: Tensor) -> Tensor:
+    """Singular values of the last two tensor dimensions.
+
+    This is the values-only companion to [`svd`][qten.linalg.decompose.svd].
+    Leading dimensions are batch axes and are preserved. The returned vector
+    matches `svd(tensor).S` when singular values are not expanded into a matrix.
+
+    Parameters
+    ----------
+    tensor : Tensor
+        Input tensor whose last two dimensions form matrices.
+
+    Returns
+    -------
+    Tensor
+        Singular values as a [`Tensor`][qten.linalg.tensors.Tensor]. Its dims
+        keep the leading batch dimensions and replace the matrix axes with one
+        [`IndexSpace`][qten.symbolics.state_space.IndexSpace].
+    """
+    if tensor.rank() < 2:
+        raise ValueError(
+            "Input tensor must have at least two dimensions for matrix decomposition."
+        )
+
+    values = batched_cpu_linalg(torch.linalg.svdvals, tensor.data)
+    factor = IndexSpace.linear(values.shape[-1])
+    return Tensor(data=values, dims=tensor.dims[:-2] + (factor,))
 
 
 def matrix_exp(tensor: Tensor) -> Tensor:
