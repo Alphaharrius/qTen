@@ -109,6 +109,7 @@ from .utils import io as io
 # consistently for runtime access and editor discovery.
 from . import abstracts as abstracts
 from . import bands as bands
+from . import gaussian as gaussian
 from . import geometries as geometries
 from . import linalg as linalg
 from . import ops as ops
