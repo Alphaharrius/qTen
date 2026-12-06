@@ -1,4 +1,4 @@
-from typing import overload, Optional, Literal
+from typing import Literal, Optional, Sequence, Union, overload
 import torch
 
 from ..utils.devices import Device as Device
@@ -9,12 +9,22 @@ from .spatials import Momentum as Momentum, Offset as Offset
 
 def _bloch_key(state: U1Basis) -> tuple[Offset, tuple[object, ...]]: ...
 def fourier_kernel(
-    K: tuple[Momentum, ...], R: tuple[Offset, ...], *, device: Optional[Device] = None
+    K: Union[MomentumSpace, Sequence[Momentum]],
+    R: tuple[Offset, ...],
+    *,
+    device: Optional[Device] = None,
 ) -> torch.Tensor: ...
 def fourier_transform(
     k_space: MomentumSpace,
     bloch_space: HilbertSpace,
     region_space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+) -> Tensor: ...
+def fourier_apply(
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    seeds: Tensor,
     *,
     device: Optional[Device] = None,
 ) -> Tensor: ...
