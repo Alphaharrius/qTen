@@ -35,9 +35,7 @@ def _lattice(period: int, dim: int = 1) -> Lattice:
 
 
 def _bands(size: int) -> HilbertSpace:
-    return HilbertSpace.new(
-        U1Basis(coef=1, base=(("orb", i),)) for i in range(size)
-    )
+    return HilbertSpace.new(U1Basis(coef=1, base=(("orb", i),)) for i in range(size))
 
 
 def _eager_pairs(pairs) -> MomentumBlockSpace:
@@ -50,7 +48,10 @@ def _lazy_pairs(left: MomentumSpace, right: MomentumSpace, pairs) -> MomentumBlo
     left_idx = [left.structure[pair[0]] for pair in pairs]
     right_idx = [right.structure[pair[1]] for pair in pairs]
     return MomentumBlockSpace.from_indexed_pairs(
-        left, right, np.asarray(left_idx, dtype=np.int32), np.asarray(right_idx, dtype=np.int32)
+        left,
+        right,
+        np.asarray(left_idx, dtype=np.int32),
+        np.asarray(right_idx, dtype=np.int32),
     )
 
 
@@ -79,7 +80,9 @@ def test_lazy_block_matches_eager_algebra_and_pickle():
     assert "_materialized_structure" not in restored.__dict__
 
     legacy = MomentumBlockSpace.__new__(MomentumBlockSpace)
-    legacy.__setstate__({"structure": OrderedDict((pair, index) for index, pair in enumerate(pairs))})
+    legacy.__setstate__(
+        {"structure": OrderedDict((pair, index) for index, pair in enumerate(pairs))}
+    )
     assert legacy == eager
     assert pickle.loads(pickle.dumps(eager)) == lazy
 
@@ -136,7 +139,9 @@ def test_lazy_block_products_match_eager_products():
 
     many_left = ((k0, k0), (k0, k1))
     many_right = ((k0, k1), (k1, k1))
-    eager_many = _block(many_left, left_band, mid_band) @ _block(many_right, mid_band, right_band)
+    eager_many = _block(many_left, left_band, mid_band) @ _block(
+        many_right, mid_band, right_band
+    )
     lazy_many = _block(many_left, left_band, mid_band, lazy=True) @ _block(
         many_right, mid_band, right_band, lazy=True
     )
@@ -210,7 +215,13 @@ def test_forbid_flag_keeps_bandfold_and_products_unmaterialized(monkeypatch):
     assert block is not None
     assert folded.dims[0].dim == 1
     assert folded.dims[1].dim == 27
-    for space in (k_space, fold.dims[0], block.left_space, block.right_space, folded.dims[0]):
+    for space in (
+        k_space,
+        fold.dims[0],
+        block.left_space,
+        block.right_space,
+        folded.dims[0],
+    ):
         assert "_materialized_structure" not in space.__dict__
         with pytest.raises(RuntimeError, match="materialization forbidden"):
             space.structure
@@ -220,11 +231,15 @@ def test_forbid_flag_keeps_bandfold_and_products_unmaterialized(monkeypatch):
     pairs = MomentumBlockSpace.from_indexed_pairs(k_space, k_space, left_idx, right_idx)
     band = _bands(2)
     block_tensor = MomentumBlockTensor(
-        data=torch.arange(12, dtype=torch.float64).to(torch.complex128).reshape(3, 2, 2),
+        data=torch.arange(12, dtype=torch.float64)
+        .to(torch.complex128)
+        .reshape(3, 2, 2),
         dims=(pairs, band, band),
     )
     dense = Tensor(
-        data=torch.arange(k_space.dim * 4, dtype=torch.float64).to(torch.complex128).reshape(k_space.dim, 2, 2),
+        data=torch.arange(k_space.dim * 4, dtype=torch.float64)
+        .to(torch.complex128)
+        .reshape(k_space.dim, 2, 2),
         dims=(k_space, band, band),
     )
     right = block_tensor @ dense

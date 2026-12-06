@@ -23,7 +23,9 @@ from qten.symbolics.state_space import (
 )
 
 
-def _lattice(periods: tuple[int, ...], boundary: ImmutableDenseMatrix | None = None) -> Lattice:
+def _lattice(
+    periods: tuple[int, ...], boundary: ImmutableDenseMatrix | None = None
+) -> Lattice:
     dimension = len(periods)
     basis = ImmutableDenseMatrix.eye(dimension)
     if boundary is None:
@@ -37,7 +39,11 @@ def _lattice(periods: tuple[int, ...], boundary: ImmutableDenseMatrix | None = N
 
 def _eager_from_cartes(reciprocal: ReciprocalLattice) -> MomentumSpace:
     elements = reciprocal.cartes()
-    return MomentumSpace(structure=OrderedDict((momentum, index) for index, momentum in enumerate(elements)))
+    return MomentumSpace(
+        structure=OrderedDict(
+            (momentum, index) for index, momentum in enumerate(elements)
+        )
+    )
 
 
 def test_lazy_brillouin_zone_matches_eager_cartes_and_hash() -> None:
@@ -112,7 +118,9 @@ def test_irrational_and_nondiagonal_meshes_stay_eager() -> None:
     assert zone.dim == len(tuple(skewed.dual.cartes()))
 
 
-def test_forbid_flag_keeps_rational_operations_unmaterialized(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_forbid_flag_keeps_rational_operations_unmaterialized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lattice = _lattice((5, 7))
     space = brillouin_zone(lattice.dual)

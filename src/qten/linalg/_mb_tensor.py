@@ -81,7 +81,9 @@ from ..validations import need_validation
 _PAIR_PRODUCT_CHUNK_BYTES = 256 * 1024 * 1024
 
 
-def _pair_product_chunk(n_pairs: int, left_dim: int, right_dim: int, dtype: torch.dtype) -> int:
+def _pair_product_chunk(
+    n_pairs: int, left_dim: int, right_dim: int, dtype: torch.dtype
+) -> int:
     """How many pair products fit in the temporary budget.
 
     A product no larger than one chunk is evaluated in a single matmul.
@@ -538,7 +540,9 @@ def _middle_ids(
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Integer ids for the shared middle momentum, or ``None`` if not rational."""
     if left_space is right_space or left_space == right_space:
-        return left_idx.astype(np.int64, copy=False), right_idx.astype(np.int64, copy=False)
+        return left_idx.astype(np.int64, copy=False), right_idx.astype(
+            np.int64, copy=False
+        )
     left_reduced = _reduced_momentum_pq(left_space)
     right_reduced = _reduced_momentum_pq(right_space)
     if (
@@ -567,7 +571,9 @@ def _middle_ids(
     return np.searchsorted(universe, left_keys), np.searchsorted(universe, right_keys)
 
 
-def _pair_ranks(left_idx: np.ndarray, right_idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _pair_ranks(
+    left_idx: np.ndarray, right_idx: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """First-seen ranks of ``(left_idx, right_idx)`` and the kept row positions."""
     stacked = np.stack(
         [left_idx.astype(np.int64, copy=False), right_idx.astype(np.int64, copy=False)],
@@ -587,7 +593,9 @@ def _pair_ranks(left_idx: np.ndarray, right_idx: np.ndarray) -> tuple[np.ndarray
     return rank, first_positions
 
 
-def _expand_matches(mid_left: np.ndarray, mid_right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _expand_matches(
+    mid_left: np.ndarray, mid_right: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Left/right row pairs whose middle ids match, in left-then-right order."""
     if mid_right.size and np.unique(mid_right).size == mid_right.size:
         slot = np.full(int(mid_right.max()) + 1, -1, dtype=np.int64)
@@ -606,7 +614,9 @@ def _expand_matches(mid_left: np.ndarray, mid_right: np.ndarray) -> tuple[np.nda
     if total == 0:
         return np.zeros((0,), dtype=np.int64), np.zeros((0,), dtype=np.int64)
     left_rows = np.repeat(np.arange(mid_left.shape[0], dtype=np.int64), counts)
-    intra = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
+    intra = np.arange(total, dtype=np.int64) - np.repeat(
+        np.cumsum(counts) - counts, counts
+    )
     right_rows = order[np.repeat(starts, counts) + intra]
     return left_rows, right_rows
 
@@ -623,7 +633,11 @@ def _pairs_are_diagonal(
         return bool(np.array_equal(left_idx, right_idx))
     left_reduced = _reduced_momentum_pq(left_space)
     right_reduced = _reduced_momentum_pq(right_space)
-    if left_reduced is None or right_reduced is None or left_reduced[0] != right_reduced[0]:
+    if (
+        left_reduced is None
+        or right_reduced is None
+        or left_reduced[0] != right_reduced[0]
+    ):
         return False
     left_at = left_idx.astype(np.int64, copy=False)
     right_at = right_idx.astype(np.int64, copy=False)
@@ -676,8 +690,12 @@ def _lazy_block_product(
     ranks, kept = _pair_ranks(out_left, out_right)
     unique_left = out_left[kept]
     unique_right = out_right[kept]
-    left_gather = torch.as_tensor(matched_left, dtype=torch.long, device=self.data.device)
-    right_gather = torch.as_tensor(matched_right, dtype=torch.long, device=other.data.device)
+    left_gather = torch.as_tensor(
+        matched_left, dtype=torch.long, device=self.data.device
+    )
+    right_gather = torch.as_tensor(
+        matched_right, dtype=torch.long, device=other.data.device
+    )
     out_index = torch.as_tensor(ranks, dtype=torch.long, device=self.data.device)
     data = _accumulate_pair_products(
         self.data,

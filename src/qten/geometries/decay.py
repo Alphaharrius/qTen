@@ -326,9 +326,7 @@ def exponential_fit(
     peak = float(np.max(values[usable]))
     if peak <= 0.0:
         return None
-    visible_mask = (
-        usable & (values > peak * float(visible_floor)) & (radii < half_cell)
-    )
+    visible_mask = usable & (values > peak * float(visible_floor)) & (radii < half_cell)
     if not np.any(visible_mask):
         return None
     order = np.argsort(radii[visible_mask], kind="mergesort")

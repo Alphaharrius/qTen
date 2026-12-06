@@ -454,9 +454,7 @@ def fourier_path_hamiltonian(
         raise NonUniformMomentumMesh(
             "Momentum mesh does not share one reciprocal lattice."
         ) from exc
-    fractions = np.mod(
-        np.asarray(grid_k_space.fractional_coords(), dtype=float), 1.0
-    )
+    fractions = np.mod(np.asarray(grid_k_space.fractional_coords(), dtype=float), 1.0)
     indices = _uniform_mesh_indices(fractions)
     shape = tuple(int(indices[:, axis].max()) + 1 for axis in range(indices.shape[1]))
     if int(np.prod(shape)) != grid_k_space.dim:

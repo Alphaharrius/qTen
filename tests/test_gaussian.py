@@ -46,8 +46,7 @@ def _make_lattice(basis: ImmutableDenseMatrix, periods: tuple[int, ...]) -> Latt
 def _make_hilbert(lat: Lattice, n_orb: int) -> HilbertSpace:
     origin = Offset(rep=ImmutableDenseMatrix([0] * lat.dim), space=lat)
     return HilbertSpace.new(
-        U1Basis(coef=sy.Integer(1), base=(origin, _Orb(f"o{i}")))
-        for i in range(n_orb)
+        U1Basis(coef=sy.Integer(1), base=(origin, _Orb(f"o{i}"))) for i in range(n_orb)
     )
 
 
@@ -88,18 +87,19 @@ def test_schur_complement_2d_c3_and_3d_d3d() -> None:
     h2 = _make_hilbert(lat2, 3)
 
     # Cyclic C3 permutation on 3 orbitals.
-    c3 = torch.tensor(
-        [[0, 0, 1], [1, 0, 0], [0, 1, 0]], dtype=torch.complex128
+    c3 = torch.tensor([[0, 0, 1], [1, 0, 0], [0, 1, 0]], dtype=torch.complex128)
+    raw0 = torch.from_numpy(rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))).to(
+        torch.complex128
     )
-    raw0 = torch.from_numpy(
-        rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
-    ).to(torch.complex128)
     raw0 = 0.25 * (raw0 + raw0.mH)
     k0_2d = (raw0 + c3 @ raw0 @ c3.mH + (c3 @ c3) @ raw0 @ (c3 @ c3).mH) / 3.0
 
-    seed_b = torch.from_numpy(
-        rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
-    ).to(torch.complex128) * 0.2
+    seed_b = (
+        torch.from_numpy(rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))).to(
+            torch.complex128
+        )
+        * 0.2
+    )
     b1 = seed_b
     b2 = c3 @ b1 @ c3.mH
     b3 = c3 @ b2 @ c3.mH
@@ -117,9 +117,7 @@ def test_schur_complement_2d_c3_and_3d_d3d() -> None:
 
     eye2 = torch.eye(3, dtype=torch.complex128)
     b0_2d = Tensor(data=eye2 - 1j * k0_2d, dims=(h2, h2))
-    b_deltas_2d = {
-        d: Tensor(data=-1j * m, dims=(h2, h2)) for d, m in bonds_2d.items()
-    }
+    b_deltas_2d = {d: Tensor(data=-1j * m, dims=(h2, h2)) for d, m in bonds_2d.items()}
     kernel_2d = bond_svd_to_kernel(
         b0_2d,
         b_deltas_2d,
@@ -131,9 +129,7 @@ def test_schur_complement_2d_c3_and_3d_d3d() -> None:
     assert torch.max(torch.abs(u_schur_2d.data - u_exact_2d.data)).item() < 1e-13
     eye_batch_2d = eye2.unsqueeze(0).expand_as(u_schur_2d.data)
     assert (
-        torch.max(
-            torch.abs(u_schur_2d.data.mH @ u_schur_2d.data - eye_batch_2d)
-        ).item()
+        torch.max(torch.abs(u_schur_2d.data.mH @ u_schur_2d.data - eye_batch_2d)).item()
         < 1e-13
     )
 
@@ -165,9 +161,7 @@ def test_schur_complement_2d_c3_and_3d_d3d() -> None:
     u_exact_3d = cayley_unitary(k_tilde_3d, alpha=1j)
 
     b0_3d = Tensor(data=eye2 - 1j * k0_3d, dims=(h3, h3))
-    b_deltas_3d = {
-        d: Tensor(data=-1j * m, dims=(h3, h3)) for d, m in bonds_3d.items()
-    }
+    b_deltas_3d = {d: Tensor(data=-1j * m, dims=(h3, h3)) for d, m in bonds_3d.items()}
     kernel_3d = bond_svd_to_kernel(
         b0_3d,
         b_deltas_3d,
@@ -182,9 +176,7 @@ def test_schur_complement_2d_c3_and_3d_d3d() -> None:
     assert torch.max(torch.abs(u_schur_3d.data - u_exact_3d.data)).item() < 1e-13
     eye_batch_3d = eye2.unsqueeze(0).expand_as(u_schur_3d.data)
     assert (
-        torch.max(
-            torch.abs(u_schur_3d.data.mH @ u_schur_3d.data - eye_batch_3d)
-        ).item()
+        torch.max(torch.abs(u_schur_3d.data.mH @ u_schur_3d.data - eye_batch_3d)).item()
         < 1e-13
     )
 
@@ -202,15 +194,15 @@ def test_compose_gaussian_kernels_exact() -> None:
         ).to(torch.complex128)
         k0 = 0.2 * (k0 + k0.mH)
         bx = (
-            torch.from_numpy(
-                rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-            ).to(torch.complex128)
+            torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+                torch.complex128
+            )
             * seed_scale
         )
         by = (
-            torch.from_numpy(
-                rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-            ).to(torch.complex128)
+            torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+                torch.complex128
+            )
             * seed_scale
         )
         b0 = Tensor(data=eye - 1j * k0, dims=(h, h))
@@ -243,16 +235,16 @@ def test_compose_gaussian_kernels_permuted_inner_space() -> None:
     eye3 = torch.eye(3, dtype=torch.complex128)
 
     def _rand_hermitian() -> torch.Tensor:
-        m = torch.from_numpy(
-            rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
-        ).to(torch.complex128)
+        m = torch.from_numpy(rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))).to(
+            torch.complex128
+        )
         return 0.15 * (m + m.mH)
 
     def _rand_mat() -> torch.Tensor:
         return (
-            torch.from_numpy(
-                rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
-            ).to(torch.complex128)
+            torch.from_numpy(rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))).to(
+                torch.complex128
+            )
             * 0.1
         )
 
@@ -293,12 +285,18 @@ def test_block_gaussian_kernel_2d_and_3d_matches_bandfold() -> None:
     h2 = _make_hilbert(lat2, 2)
     eye2 = torch.eye(2, dtype=torch.complex128)
     k0_2 = torch.tensor([[0.2, 0.1j], [-0.1j, -0.2]], dtype=torch.complex128)
-    bx_2 = torch.from_numpy(
-        rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-    ).to(torch.complex128) * 0.15
-    by_2 = torch.from_numpy(
-        rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-    ).to(torch.complex128) * 0.15
+    bx_2 = (
+        torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+            torch.complex128
+        )
+        * 0.15
+    )
+    by_2 = (
+        torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+            torch.complex128
+        )
+        * 0.15
+    )
     kernel_2d = bond_svd_to_kernel(
         Tensor(data=eye2 - 1j * k0_2, dims=(h2, h2)),
         {
@@ -318,23 +316,30 @@ def test_block_gaussian_kernel_2d_and_3d_matches_bandfold() -> None:
         assert isinstance(k2_coarse, MomentumSpace)
         blocked_2d = block_gaussian_kernel(kernel_2d, m_mat)
         u_block_2d = schur_complement(blocked_2d, k2_coarse)
-        assert (
-            torch.max(torch.abs(u_block_2d.data - u_fold_2d.data)).item() < 1e-13
-        )
+        assert torch.max(torch.abs(u_block_2d.data - u_fold_2d.data)).item() < 1e-13
 
     # 3D 2x2x2 supercell
     lat3 = _make_lattice(ImmutableDenseMatrix.eye(3), (4, 4, 4))
     k3 = brillouin_zone(lat3.dual)
     h3 = _make_hilbert(lat3, 2)
-    bx_3 = torch.from_numpy(
-        rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-    ).to(torch.complex128) * 0.1
-    by_3 = torch.from_numpy(
-        rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-    ).to(torch.complex128) * 0.1
-    bz_3 = torch.from_numpy(
-        rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))
-    ).to(torch.complex128) * 0.1
+    bx_3 = (
+        torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+            torch.complex128
+        )
+        * 0.1
+    )
+    by_3 = (
+        torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+            torch.complex128
+        )
+        * 0.1
+    )
+    bz_3 = (
+        torch.from_numpy(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2))).to(
+            torch.complex128
+        )
+        * 0.1
+    )
     kernel_3d = bond_svd_to_kernel(
         Tensor(data=eye2 - 1j * k0_2, dims=(h3, h3)),
         {
@@ -363,9 +368,9 @@ def test_pade_fallback_near_minus_one() -> None:
     lat = _make_lattice(ImmutableDenseMatrix.eye(1), (4,))
     h_space = _make_hilbert(lat, 3)
     rng = np.random.default_rng(42)
-    q_raw = torch.from_numpy(
-        rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
-    ).to(torch.complex128)
+    q_raw = torch.from_numpy(rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))).to(
+        torch.complex128
+    )
     vec, _ = torch.linalg.qr(q_raw)
     eigvals = torch.tensor([np.pi - 1e-4, -np.pi + 2e-4, 0.7], dtype=torch.float64)
     h_mat = vec @ torch.diag(eigvals.to(torch.complex128)) @ vec.mH
@@ -414,9 +419,9 @@ def test_gaussian_kernel_to_fock_rdm_cross_check() -> None:
 
     # 1. Verify Fock blocks on a 4-mode unitary kernel (exact U(1) Slater minor).
     rng = np.random.default_rng(77)
-    raw_u = torch.from_numpy(
-        rng.normal(size=(4, 4)) + 1j * rng.normal(size=(4, 4))
-    ).to(torch.complex128)
+    raw_u = torch.from_numpy(rng.normal(size=(4, 4)) + 1j * rng.normal(size=(4, 4))).to(
+        torch.complex128
+    )
     u4, _ = torch.linalg.qr(raw_u)
     s2 = IndexSpace.linear(2)
     u_kernel = GaussianKernel(
@@ -487,13 +492,9 @@ def test_winding_onsite_fidelity_and_autograd() -> None:
 
     # factor_onsite_unitary: K(k) = K1 * cos(2pi k_x) has zero mean and
     # positive-definite mean of cayley_unitary(K(k)), so polar factor is u_onsite.
-    u_onsite = torch.tensor(
-        [[0.0, 1.0], [1j, 0.0]], dtype=torch.complex128
-    )
+    u_onsite = torch.tensor([[0.0, 1.0], [1j, 0.0]], dtype=torch.complex128)
     k1 = torch.tensor([[0.1, 0.05], [0.05, -0.1]], dtype=torch.complex128)
-    cos_kx = torch.from_numpy(np.cos(2.0 * np.pi * k_frac[:, 0])).to(
-        torch.complex128
-    )
+    cos_kx = torch.from_numpy(np.cos(2.0 * np.pi * k_frac[:, 0])).to(torch.complex128)
     k_odd = Tensor(
         data=cos_kx[:, None, None] * k1.unsqueeze(0),
         dims=(k_space, h, h),
@@ -504,12 +505,7 @@ def test_winding_onsite_fidelity_and_autograd() -> None:
     )
     u0_est, w_tilde = factor_onsite_unitary(w_fact)
     assert torch.max(torch.abs(u0_est.data - u_onsite)).item() < 1e-12
-    assert (
-        torch.max(
-            torch.abs(u0_est.data @ w_tilde.data - w_fact.data)
-        ).item()
-        < 1e-13
-    )
+    assert torch.max(torch.abs(u0_est.data @ w_tilde.data - w_fact.data)).item() < 1e-13
 
     # slater_fidelity
     p_exact = Tensor(
@@ -531,8 +527,6 @@ def test_winding_onsite_fidelity_and_autograd() -> None:
     assert k_param.grad is not None
 
     # Strict complex128 check
-    bad = Tensor(
-        data=torch.eye(2, dtype=torch.complex64), dims=(h, h)
-    )
+    bad = Tensor(data=torch.eye(2, dtype=torch.complex64), dims=(h, h))
     with pytest.raises(TypeError, match="complex128"):
         cayley_unitary(bad)

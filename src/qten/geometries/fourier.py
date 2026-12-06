@@ -377,9 +377,7 @@ def _diagonal_mesh_shape(k_space: MomentumSpace) -> tuple[int, ...] | None:
     return tuple(shape)
 
 
-def _k_grid_slots(
-    k_space: MomentumSpace, shape: tuple[int, ...]
-) -> np.ndarray | None:
+def _k_grid_slots(k_space: MomentumSpace, shape: tuple[int, ...]) -> np.ndarray | None:
     """Flat C-order index of each momentum, or ``None`` if ``k`` is off-grid."""
     fractional = np.asarray(k_space.fractional_coords(), dtype=np.float64)
     if fractional.ndim != 2 or fractional.shape != (int(k_space.dim), len(shape)):
@@ -389,7 +387,9 @@ def _k_grid_slots(
     if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
         return None
     slots = np.mod(nearest.astype(np.int64), np.asarray(shape, dtype=np.int64))
-    linear = np.ravel_multi_index(tuple(slots[:, axis] for axis in range(len(shape))), shape)
+    linear = np.ravel_multi_index(
+        tuple(slots[:, axis] for axis in range(len(shape))), shape
+    )
     if int(np.unique(linear).size) != int(k_space.dim):
         return None
     return linear
@@ -409,7 +409,9 @@ def real_space_operator(
     k_space, row_space, column_space = operator.dims
     if not isinstance(k_space, MomentumSpace):
         return None
-    if not isinstance(row_space, HilbertSpace) or not isinstance(column_space, HilbertSpace):
+    if not isinstance(row_space, HilbertSpace) or not isinstance(
+        column_space, HilbertSpace
+    ):
         return None
     shape = _diagonal_mesh_shape(k_space)
     if shape is None:
@@ -464,7 +466,9 @@ def fourier_sandwich(
     entries selected by ``b(r)`` and averages over ``k``.
     """
     if operator.rank() != 3 or not isinstance(operator.dims[0], MomentumSpace):
-        raise TypeError("operator must have dims (MomentumSpace, HilbertSpace, HilbertSpace).")
+        raise TypeError(
+            "operator must have dims (MomentumSpace, HilbertSpace, HilbertSpace)."
+        )
     bloch_space = operator.dims[1]
     if not isinstance(bloch_space, HilbertSpace):
         raise TypeError("operator.dims[1] must be a HilbertSpace.")
@@ -481,7 +485,9 @@ def fourier_sandwich(
             np.asarray(shape, dtype=np.int64),
         )
         indexers = [
-            torch.as_tensor(delta[..., axis], dtype=torch.long, device=transformed.device)
+            torch.as_tensor(
+                delta[..., axis], dtype=torch.long, device=transformed.device
+            )
             for axis in range(len(shape))
         ]
         left = torch.as_tensor(bloch_idx, dtype=torch.long, device=transformed.device)
@@ -491,9 +497,7 @@ def fourier_sandwich(
     else:
         kernel = _phase_matrix(k_space, region_space, device=operator.device)
         rows = torch.as_tensor(bloch_idx, dtype=torch.long, device=operator.data.device)
-        values = torch.zeros(
-            (count, count), dtype=kernel.dtype, device=kernel.device
-        )
+        values = torch.zeros((count, count), dtype=kernel.dtype, device=kernel.device)
         for column in range(count):
             orbital = int(bloch_idx[column])
             picked = operator.data[:, :, orbital].index_select(1, rows)
@@ -505,7 +509,9 @@ def fourier_sandwich(
 def fourier_restrict_columns(columns: Tensor, region_space: HilbertSpace) -> Tensor:
     """``Rᴴ columns`` by phasing the Bloch row ``b(r)``, with no ``(K, B, R)`` tensor."""
     if columns.rank() != 3 or not isinstance(columns.dims[0], MomentumSpace):
-        raise TypeError("columns must have dims (MomentumSpace, HilbertSpace, column space).")
+        raise TypeError(
+            "columns must have dims (MomentumSpace, HilbertSpace, column space)."
+        )
     bloch_space = columns.dims[1]
     if not isinstance(bloch_space, HilbertSpace):
         raise TypeError("columns.dims[1] must be a HilbertSpace.")

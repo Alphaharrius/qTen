@@ -371,9 +371,7 @@ def bond_svd_to_kernel(
             for raw_d in group:
                 d = _normalize_delta(raw_d)
                 if d not in delta_to_idx:
-                    raise ValueError(
-                        f"sym_groups references unknown bond delta {d}."
-                    )
+                    raise ValueError(f"sym_groups references unknown bond delta {d}.")
                 group_indices.append(delta_to_idx[d])
             if group_indices:
                 uniform_r = max(ranks[idx] for idx in group_indices)
@@ -437,9 +435,7 @@ def schur_complement(kernel: GaussianKernel, k_space: MomentumSpace) -> Tensor:
     ``MomentumSpace``.
     """
     if not isinstance(k_space, MomentumSpace):
-        raise TypeError(
-            f"k_space must be MomentumSpace, got {type(k_space).__name__}."
-        )
+        raise TypeError(f"k_space must be MomentumSpace, got {type(k_space).__name__}.")
     q_cc = _as_complex128_matrix(kernel.Q_cc, "kernel.Q_cc")
     q_cv = _as_complex128_matrix(kernel.Q_cv, "kernel.Q_cv")
     q_vc = _as_complex128_matrix(kernel.Q_vc, "kernel.Q_vc")
@@ -603,7 +599,10 @@ def _default_subcell_offsets(
     mins = mapped.min(axis=0) - 1
     maxs = mapped.max(axis=0) + 1
 
-    grids = [np.arange(int(mins[axis]), int(maxs[axis]) + 1, dtype=np.int64) for axis in range(d)]
+    grids = [
+        np.arange(int(mins[axis]), int(maxs[axis]) + 1, dtype=np.int64)
+        for axis in range(d)
+    ]
     mesh = np.stack(np.meshgrid(*grids, indexing="ij"), axis=-1).reshape(-1, d)
     scaled = (mesh @ m_adj.T) * sgn
     mask = np.all((scaled >= 0) & (scaled < abs_det), axis=1)
@@ -614,7 +613,9 @@ def _default_subcell_offsets(
             f"Expected {abs_det} subcell offsets, found {selected.shape[0]}."
         )
 
-    order = sorted(range(abs_det), key=lambda idx: tuple(int(v) for v in selected_scaled[idx]))
+    order = sorted(
+        range(abs_det), key=lambda idx: tuple(int(v) for v in selected_scaled[idx])
+    )
     return tuple(tuple(int(v) for v in selected[idx]) for idx in order)
 
 
@@ -649,9 +650,7 @@ def block_gaussian_kernel(
     else:
         offsets = tuple(_normalize_delta(off) for off in subcell_offsets)
         if len(offsets) != abs_det:
-            raise ValueError(
-                f"Expected {abs_det} subcell_offsets, got {len(offsets)}."
-            )
+            raise ValueError(f"Expected {abs_det} subcell_offsets, got {len(offsets)}.")
         for off in offsets:
             if len(off) != d:
                 raise ValueError(
@@ -760,9 +759,10 @@ def block_gaussian_kernel(
         cv_int = hat_cv.index_select(1, int_t)
         vc_int = hat_vc.index_select(0, int_t)
         vv_int_int = hat_vv.index_select(0, int_t).index_select(1, int_t)
-        m_int = torch.eye(
-            len(int_indices), dtype=torch.complex128, device=device
-        ) + vv_int_int
+        m_int = (
+            torch.eye(len(int_indices), dtype=torch.complex128, device=device)
+            + vv_int_int
+        )
 
         m_int_inv_vc_int = torch.linalg.solve(m_int, vc_int)
         q_cc_out = tilde_cc - cv_int @ m_int_inv_vc_int

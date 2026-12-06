@@ -1262,7 +1262,11 @@ def _covariant_residual(
 
 def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
     """Fractional rows of a gauge axis and the reciprocal lattice they live on."""
-    from .symbolics.state_space import MomentumBlockSpace, MomentumSpace, lazy_momentum_block
+    from .symbolics.state_space import (
+        MomentumBlockSpace,
+        MomentumSpace,
+        lazy_momentum_block,
+    )
 
     space = gauge.dims[0]
     if isinstance(space, MomentumSpace):

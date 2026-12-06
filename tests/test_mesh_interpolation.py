@@ -35,7 +35,9 @@ def _flat(period: int, coords: tuple[float, float, float]) -> int:
     return int(np.ravel_multi_index(slots, (period, period, period)))
 
 
-def test_float_high_symmetry_points_use_the_mesh_index(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_float_high_symmetry_points_use_the_mesh_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     period = 16
     lattice = _lattice(period)
     k_space = brillouin_zone(lattice.dual)
@@ -64,7 +66,9 @@ def test_float_high_symmetry_points_use_the_mesh_index(monkeypatch: pytest.Monke
         assert torch.equal(sampled.data[row], tensor.data[_flat(period, coords)])
 
 
-def test_off_mesh_fft_matches_the_centered_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_off_mesh_fft_matches_the_centered_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     period = 12
     lattice = _lattice(period)
     k_space = brillouin_zone(lattice.dual)
@@ -76,9 +80,7 @@ def test_off_mesh_fft_matches_the_centered_kernel(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
 
     sampled = _interpolate_mesh_to_kpoints(tensor, kpts)
-    reference = _kernel_interpolate_mesh(
-        tensor, k_space, sampled.dims[0], lattice.dual
-    )
+    reference = _kernel_interpolate_mesh(tensor, k_space, sampled.dims[0], lattice.dual)
 
     assert "_materialized_structure" not in k_space.__dict__
     with pytest.raises(RuntimeError, match="materialization forbidden"):
