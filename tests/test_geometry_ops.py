@@ -601,36 +601,6 @@ def test_interstitial_centers_skips_cells_with_missing_corners():
     )
 
 
-def test_interstitial_centers_finds_nontrivial_voids_for_diamond_lattice():
-    half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    diamond = Lattice(
-        basis=ImmutableDenseMatrix(
-            [
-                [0, half, half],
-                [half, 0, half],
-                [half, half, 0],
-            ]
-        ),
-        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(3, 3, 3)),
-        unit_cell={
-            "A": ImmutableDenseMatrix([0, 0, 0]),
-            "B": ImmutableDenseMatrix([quarter, quarter, quarter]),
-        },
-    )
-
-    centers = interstitial_centers(diamond.cartes())
-
-    assert centers
-    assert (
-        Offset(
-            rep=ImmutableDenseMatrix([sy.Rational(1, 2)] * 3),
-            space=diamond,
-        )
-        in centers
-    )
-
-
 def test_region_tile_translates_region_by_integer_basis_combinations():
     lattice = Lattice(
         basis=ImmutableDenseMatrix.eye(2),

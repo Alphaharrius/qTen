@@ -20,6 +20,11 @@ Fourier and band operations
 - [`fourier_kernel()`][qten.geometries.fourier.fourier_kernel]
 - [`fourier_transform()`][qten.geometries.fourier.fourier_transform]
 - [`fourier_apply()`][qten.geometries.fourier.fourier_apply]
+- [`fourier_sandwich()`][qten.geometries.fourier.fourier_sandwich]
+- [`fourier_restrict_columns()`][qten.geometries.fourier.fourier_restrict_columns]
+- [`real_space_operator()`][qten.geometries.fourier.real_space_operator]
+- [`region_bloch_map()`][qten.geometries.fourier.region_bloch_map]
+- [`region_transfer()`][qten.geometries.fourier.region_transfer]
 - [`region_restrict()`][qten.geometries.fourier.region_restrict]
 - [`interpolate_path()`][qten.bands.interpolate_path]
 - [`upsample()`][qten.bands.upsample]
@@ -54,6 +59,21 @@ Point-group operations
 - [`joint_point_group_column_symmetrize()`][qten.pointgroups.ops.joint_point_group_column_symmetrize]
 - [`get_direct_transform()`][qten.pointgroups.ops.get_direct_transform]
 
+Gaussian kernel & Cayley/Pade unitary operations
+------------------------------------------------
+- [`GaussianKernel`][qten.gaussian.GaussianKernel]
+- [`unitary_winding`][qten.gaussian.unitary_winding]
+- [`factor_onsite_unitary`][qten.gaussian.factor_onsite_unitary]
+- [`cayley_generator`][qten.gaussian.cayley_generator]
+- [`cayley_unitary`][qten.gaussian.cayley_unitary]
+- [`pade_unitary_roots`][qten.gaussian.pade_unitary_roots]
+- [`bond_svd_to_kernel`][qten.gaussian.bond_svd_to_kernel]
+- [`schur_complement`][qten.gaussian.schur_complement]
+- [`compose_gaussian_kernels`][qten.gaussian.compose_gaussian_kernels]
+- [`block_gaussian_kernel`][qten.gaussian.block_gaussian_kernel]
+- [`gaussian_kernel_to_fock`][qten.gaussian.gaussian_kernel_to_fock]
+- [`slater_fidelity`][qten.gaussian.slater_fidelity]
+
 Notes
 -----
 The full behavioral contracts are documented on the original functions linked
@@ -63,8 +83,13 @@ above. This module does not wrap or alter the imported functions.
 from .geometries.fourier import (
     fourier_apply as fourier_apply,
     fourier_kernel as fourier_kernel,
+    fourier_restrict_columns as fourier_restrict_columns,
+    fourier_sandwich as fourier_sandwich,
     fourier_transform as fourier_transform,
+    real_space_operator as real_space_operator,
+    region_bloch_map as region_bloch_map,
     region_restrict as region_restrict,
+    region_transfer as region_transfer,
 )
 from .geometries import (
     center_of_region as center_of_region,
@@ -103,4 +128,18 @@ from .pointgroups.ops import (
     inversion_indicators as inversion_indicators,
     point_group_column_symmetrize as point_group_column_symmetrize,
     point_group_operator_symmetrize as point_group_operator_symmetrize,
+)
+from .gaussian import (
+    GaussianKernel as GaussianKernel,
+    block_gaussian_kernel as block_gaussian_kernel,
+    bond_svd_to_kernel as bond_svd_to_kernel,
+    cayley_generator as cayley_generator,
+    cayley_unitary as cayley_unitary,
+    compose_gaussian_kernels as compose_gaussian_kernels,
+    factor_onsite_unitary as factor_onsite_unitary,
+    gaussian_kernel_to_fock as gaussian_kernel_to_fock,
+    pade_unitary_roots as pade_unitary_roots,
+    schur_complement as schur_complement,
+    slater_fidelity as slater_fidelity,
+    unitary_winding as unitary_winding,
 )

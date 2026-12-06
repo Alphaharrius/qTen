@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from ..geometries import Offset
+from ..geometries import Offset, ReciprocalLattice
 from ..linalg.tensors import Tensor, norm
 from ..phys.spin import Spin, as_spin, contains_spin
 from ..precision import get_precision_config
@@ -316,7 +316,7 @@ def _symmetry_error_fast(
     if isinstance(momenta, MomentumSpace):
         if momenta.dim == 0:
             return None
-        reciprocal = next(iter(momenta)).space
+        reciprocal = momenta.extract(ReciprocalLattice)
         count = momenta.dim
     else:
         if not momenta:
@@ -455,9 +455,9 @@ def point_group_average(
     momenta: MomentumSpace | list[Any]
     momenta = space if isinstance(space, MomentumSpace) else list(space.elements())
     if isinstance(momenta, MomentumSpace):
-        if momenta.dim == 0 or next(iter(momenta)).space is None:
+        if momenta.dim == 0:
             raise RuntimeError("Upscaled Hamiltonian has no reciprocal mesh.")
-        reciprocal = next(iter(momenta)).space
+        reciprocal = momenta.extract(ReciprocalLattice)
         count = momenta.dim
     else:
         if not momenta or getattr(momenta[0], "space", None) is None:

@@ -11,7 +11,7 @@ from scipy.interpolate import griddata
 from plotly.subplots import make_subplots  # type: ignore[import-untyped]
 
 from qten.geometries.boundary import PeriodicBoundary
-from qten.geometries.spatials import Lattice, Offset
+from qten.geometries.spatials import Lattice, Offset, ReciprocalLattice
 from qten.linalg.tensors import Tensor
 from qten.symbolics.hilbert_space import HilbertSpace, U1Basis
 from qten.symbolics.state_space import BzPath, MomentumSpace, StateSpace
@@ -150,14 +150,19 @@ def _phase_value_colors(values: np.ndarray, magnitudes: np.ndarray) -> list[str]
 
 
 def _extract_kspace_cartesian(k_space: MomentumSpace) -> np.ndarray:
-    k_points = list(k_space)
-    if len(k_points) == 0:
+    if k_space.dim == 0:
         return np.empty((0, 0), dtype=float)
-    basis_mat = np.array(k_points[0].space.basis.evalf(), dtype=float)
-    k_fracs = np.stack(
-        [np.array(k.rep.evalf(), dtype=float).reshape(-1) for k in k_points], axis=0
-    )
-    return k_fracs @ basis_mat.T
+    try:
+        recip = k_space.extract(ReciprocalLattice)
+    except ValueError:
+        k_points = list(k_space)
+        basis_mat = np.array(k_points[0].space.basis.evalf(), dtype=float)
+        k_fracs = np.stack(
+            [np.array(k.rep.evalf(), dtype=float).reshape(-1) for k in k_points], axis=0
+        )
+        return k_fracs @ basis_mat.T
+    basis_mat = np.array(recip.basis.evalf(), dtype=float)
+    return np.asarray(k_space.fractional_coords(), dtype=float) @ basis_mat.T
 
 
 @Tensor.register_plot_method("kcontour", backend="plotly")

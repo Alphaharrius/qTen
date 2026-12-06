@@ -64,6 +64,7 @@ from typing import cast
 
 from multimethod import multimethod
 
+import math
 import numpy as np
 import torch
 from ..precision import get_precision_config
@@ -304,6 +305,286 @@ def fourier_apply(
             1, columns
         ) @ seed_data.index_select(0, columns)
     return Tensor(data=output, dims=(k_space, bloch_space, seeds.dims[1]))
+
+
+def _integer_cell(offset: Offset) -> np.ndarray:
+    """Integer cell ``n`` in ``offset = n + offset.fractional()``."""
+    delta = offset.rep - offset.fractional().rep
+    return np.fromiter(
+        (int(component) for component in delta),
+        dtype=np.int64,
+        count=int(delta.rows),
+    )
+
+
+def _offset_dimension(space: HilbertSpace) -> int:
+    for state in space.elements():
+        return int(cast(U1Basis, state).irrep_of(Offset).rep.rows)
+    return 0
+
+
+def region_bloch_map(
+    bloch_space: HilbertSpace,
+    region_space: HilbertSpace,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Bloch row ``b(r)`` and integer cell ``n_r`` for each region orbital.
+
+    ``n_r`` is the integer translation in ``r - r.fractional()``. An empty
+    region returns arrays of shape ``(0,)`` and ``(0, D)``.
+    """
+    dimension = _offset_dimension(region_space)
+    if dimension == 0:
+        dimension = _offset_dimension(bloch_space)
+    count = int(region_space.dim)
+    bloch_idx = np.zeros((count,), dtype=np.int64)
+    cells = np.zeros((count, dimension), dtype=np.int64)
+    if count == 0:
+        return bloch_idx, cells
+    region_to_bloch: Dict[U1Basis, U1Basis] = matchby(
+        region_space,
+        bloch_space,
+        lambda psi: _bloch_key(cast(U1Basis, psi)),
+    )
+    for row, state in enumerate(region_space.elements()):
+        basis = cast(U1Basis, state)
+        partner = region_to_bloch[basis]
+        bloch_idx[row] = int(bloch_space.structure[partner])
+        cells[row] = _integer_cell(basis.irrep_of(Offset))
+    return bloch_idx, cells
+
+
+def _diagonal_mesh_shape(k_space: MomentumSpace) -> tuple[int, ...] | None:
+    """Positive diagonal PBC periods, or ``None`` when the mesh is not one."""
+    try:
+        reciprocal = k_space.extract(ReciprocalLattice)
+        boundary = reciprocal.lattice.boundaries.basis
+    except (AttributeError, NotImplementedError, TypeError, ValueError):
+        return None
+    if not boundary.is_diagonal():
+        return None
+    shape: list[int] = []
+    for axis in range(boundary.rows):
+        entry = boundary[axis, axis]
+        try:
+            period = int(entry)
+        except (TypeError, ValueError):
+            return None
+        if period <= 0 or period != entry:
+            return None
+        shape.append(period)
+    if not shape or math.prod(shape) != int(k_space.dim):
+        return None
+    return tuple(shape)
+
+
+def _k_grid_slots(k_space: MomentumSpace, shape: tuple[int, ...]) -> np.ndarray | None:
+    """Flat C-order index of each momentum, or ``None`` if ``k`` is off-grid."""
+    fractional = np.asarray(k_space.fractional_coords(), dtype=np.float64)
+    if fractional.ndim != 2 or fractional.shape != (int(k_space.dim), len(shape)):
+        return None
+    scaled = fractional * np.asarray(shape, dtype=np.float64)
+    nearest = np.rint(scaled)
+    if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        return None
+    slots = np.mod(nearest.astype(np.int64), np.asarray(shape, dtype=np.int64))
+    linear = np.ravel_multi_index(
+        tuple(slots[:, axis] for axis in range(len(shape))), shape
+    )
+    if int(np.unique(linear).size) != int(k_space.dim):
+        return None
+    return linear
+
+
+def real_space_operator(
+    operator: Tensor,
+) -> tuple[torch.Tensor, tuple[int, ...]] | None:
+    """One ``ifftn`` of a Bloch operator on a positive diagonal PBC mesh.
+
+    Returns ``(p_real, shape)`` with ``p_real`` shaped
+    ``(*shape, B, B)``. A mesh that is not a regular diagonal grid, or whose
+    momenta are not the full set of grid points, returns ``None``.
+    """
+    if operator.rank() != 3:
+        return None
+    k_space, row_space, column_space = operator.dims
+    if not isinstance(k_space, MomentumSpace):
+        return None
+    if not isinstance(row_space, HilbertSpace) or not isinstance(
+        column_space, HilbertSpace
+    ):
+        return None
+    shape = _diagonal_mesh_shape(k_space)
+    if shape is None:
+        return None
+    linear = _k_grid_slots(k_space, shape)
+    if linear is None:
+        return None
+    data = operator.data
+    if int(data.shape[0]) != int(k_space.dim):
+        return None
+    if np.array_equal(linear, np.arange(int(k_space.dim))):
+        grid = data.reshape(*shape, *data.shape[1:])
+    else:
+        flat = data.reshape(int(k_space.dim), *data.shape[1:])
+        ordered = flat.new_empty(flat.shape)
+        ordered.index_copy_(
+            0, torch.as_tensor(linear, dtype=torch.long, device=flat.device), flat
+        )
+        grid = ordered.reshape(*shape, *flat.shape[1:])
+    transformed = torch.fft.ifftn(grid, dim=tuple(range(len(shape))))
+    return transformed, shape
+
+
+def _phase_matrix(
+    k_space: MomentumSpace,
+    region_space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+) -> torch.Tensor:
+    offsets: Tuple[Offset, ...] = tuple(
+        cast(U1Basis, element).irrep_of(Offset) for element in region_space.elements()
+    )
+    if not offsets:
+        precision = get_precision_config()
+        torch_device = device.torch_device() if device is not None else None
+        return torch.zeros(
+            (int(k_space.dim), 0), dtype=precision.torch_complex, device=torch_device
+        )
+    return fourier_kernel(k_space, offsets, device=device)
+
+
+def fourier_sandwich(
+    operator: Tensor,
+    region_space: HilbertSpace,
+    *,
+    real_cache: tuple[torch.Tensor, tuple[int, ...]] | None = None,
+) -> Tensor:
+    """``(Rᴴ operator R).mean(dim=0)`` without a dense ``(K, B, R)`` tensor.
+
+    A regular mesh reads the cached or freshly computed ``ifftn``. Any other
+    momentum set multiplies the length-``R`` phase kernel into the two Bloch
+    entries selected by ``b(r)`` and averages over ``k``.
+    """
+    if operator.rank() != 3 or not isinstance(operator.dims[0], MomentumSpace):
+        raise TypeError(
+            "operator must have dims (MomentumSpace, HilbertSpace, HilbertSpace)."
+        )
+    bloch_space = operator.dims[1]
+    if not isinstance(bloch_space, HilbertSpace):
+        raise TypeError("operator.dims[1] must be a HilbertSpace.")
+    k_space = operator.dims[0]
+    bloch_idx, cells = region_bloch_map(bloch_space, region_space)
+    count = int(region_space.dim)
+    cache = real_cache if real_cache is not None else real_space_operator(operator)
+    if count == 0:
+        values = operator.data.new_zeros((0, 0))
+    elif cache is not None:
+        transformed, shape = cache
+        delta = np.mod(
+            cells[:, None, :] - cells[None, :, :],
+            np.asarray(shape, dtype=np.int64),
+        )
+        indexers = [
+            torch.as_tensor(
+                delta[..., axis], dtype=torch.long, device=transformed.device
+            )
+            for axis in range(len(shape))
+        ]
+        left = torch.as_tensor(bloch_idx, dtype=torch.long, device=transformed.device)
+        indexers.append(left[:, None])
+        indexers.append(left[None, :])
+        values = transformed[tuple(indexers)]
+    else:
+        kernel = _phase_matrix(k_space, region_space, device=operator.device)
+        rows = torch.as_tensor(bloch_idx, dtype=torch.long, device=operator.data.device)
+        values = torch.zeros((count, count), dtype=kernel.dtype, device=kernel.device)
+        for column in range(count):
+            orbital = int(bloch_idx[column])
+            picked = operator.data[:, :, orbital].index_select(1, rows)
+            weight = kernel.conj() * kernel[:, column : column + 1]
+            values[:, column] = (weight * picked.to(kernel.device)).mean(dim=0)
+    return Tensor(data=values, dims=(region_space, region_space))
+
+
+def fourier_restrict_columns(columns: Tensor, region_space: HilbertSpace) -> Tensor:
+    """``Rᴴ columns`` by phasing the Bloch row ``b(r)``, with no ``(K, B, R)`` tensor."""
+    if columns.rank() != 3 or not isinstance(columns.dims[0], MomentumSpace):
+        raise TypeError(
+            "columns must have dims (MomentumSpace, HilbertSpace, column space)."
+        )
+    bloch_space = columns.dims[1]
+    if not isinstance(bloch_space, HilbertSpace):
+        raise TypeError("columns.dims[1] must be a HilbertSpace.")
+    k_space = columns.dims[0]
+    bloch_idx, _cells = region_bloch_map(bloch_space, region_space)
+    kernel = _phase_matrix(k_space, region_space, device=columns.device)
+    rows = torch.as_tensor(bloch_idx, dtype=torch.long, device=columns.data.device)
+    picked = columns.data.index_select(1, rows.to(columns.data.device))
+    phase = kernel.conj().to(device=picked.device, dtype=picked.dtype)
+    data = phase.unsqueeze(-1) * picked
+    return Tensor(data=data, dims=(k_space, region_space, columns.dims[2]))
+
+
+def region_transfer(
+    src_region: HilbertSpace,
+    dst_region: HilbertSpace,
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+) -> Tensor:
+    """``(R_dstᴴ R_src).mean(dim=0)``, including periodic images of a large ball.
+
+    On a diagonal mesh the entry is one when ``b`` matches and
+    ``(n_dst - n_src)`` is a period of the mesh. Otherwise the same average is
+    the phase-kernel product masked by ``b_dst == b_src``.
+    """
+    b_src, n_src = region_bloch_map(bloch_space, src_region)
+    b_dst, n_dst = region_bloch_map(bloch_space, dst_region)
+    shape = _diagonal_mesh_shape(k_space)
+    slots = None if shape is None else _k_grid_slots(k_space, shape)
+    precision = get_precision_config()
+    torch_device = device.torch_device() if device is not None else None
+    if shape is not None and slots is not None:
+        delta = np.mod(
+            n_dst[:, None, :] - n_src[None, :, :],
+            np.asarray(shape, dtype=np.int64),
+        )
+        same_cell = np.all(delta == 0, axis=-1)
+        same_orbital = b_dst[:, None] == b_src[None, :]
+        mask = torch.as_tensor(same_cell & same_orbital, device=torch_device)
+        values = torch.zeros(
+            (int(dst_region.dim), int(src_region.dim)),
+            dtype=precision.torch_complex,
+            device=torch_device,
+        )
+        values[mask] = 1
+    else:
+        src_offsets = tuple(
+            cast(U1Basis, element).irrep_of(Offset) for element in src_region.elements()
+        )
+        dst_offsets = tuple(
+            cast(U1Basis, element).irrep_of(Offset) for element in dst_region.elements()
+        )
+        kernel_src = (
+            fourier_kernel(k_space, src_offsets, device=device)
+            if src_offsets
+            else _phase_matrix(k_space, src_region, device=device)
+        )
+        kernel_dst = (
+            fourier_kernel(k_space, dst_offsets, device=device)
+            if dst_offsets
+            else _phase_matrix(k_space, dst_region, device=device)
+        )
+        count = max(int(kernel_src.shape[0]), 1)
+        values = kernel_dst.conj().transpose(0, 1) @ kernel_src
+        values = values / count
+        if b_dst.size and b_src.size:
+            same_orbital = torch.as_tensor(
+                b_dst[:, None] == b_src[None, :], device=values.device
+            )
+            values = values * same_orbital
+    return Tensor(data=values, dims=(dst_region, src_region))
 
 
 def _region_restrict_spaces(

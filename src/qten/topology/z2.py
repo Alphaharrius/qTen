@@ -121,6 +121,7 @@ from typing import Literal, overload, TypedDict
 import math
 import warnings
 
+import numpy as np
 import sympy as sy
 import torch
 from sympy import ImmutableDenseMatrix
@@ -351,6 +352,84 @@ def _unravel_index(index: int, shape: tuple[int, ...]) -> tuple[int, ...]:
         coords[i] = remainder % shape[i]
         remainder //= shape[i]
     return tuple(coords)
+
+
+def _mesh_coordinates(
+    bloch_hamiltonian: Tensor,
+) -> tuple[np.ndarray, ReciprocalLattice]:
+    """Fractional rows and their reciprocal lattice, without building every momentum."""
+    space = bloch_hamiltonian.dims[0]
+    if isinstance(space, MomentumSpace):
+        return (
+            np.asarray(space.fractional_coords(), dtype=np.float64),
+            space.extract(ReciprocalLattice),
+        )
+    if isinstance(space, MomentumBlockSpace):
+        from ..symbolics.state_space import lazy_momentum_block
+
+        block = lazy_momentum_block(space)
+        if block is not None and (
+            block.left_space is block.right_space
+            or block.left_space == block.right_space
+        ):
+            if np.array_equal(block.left_idx, block.right_idx):
+                base = np.asarray(
+                    block.left_space.fractional_coords(), dtype=np.float64
+                )
+                return (
+                    base[np.asarray(block.left_idx, dtype=np.int64)],
+                    block.left_space.extract(ReciprocalLattice),
+                )
+    momenta = _bloch_momenta(bloch_hamiltonian)
+    if not momenta:
+        raise ValueError("The momentum grid must not be empty.")
+    dimension = int(momenta[0].rep.rows)
+    coords = np.empty((len(momenta), dimension), dtype=np.float64)
+    for row, momentum in enumerate(momenta):
+        for axis in range(dimension):
+            coords[row, axis] = float(momentum.rep[axis, 0])
+    reciprocal = momenta[0].space
+    if not isinstance(reciprocal, ReciprocalLattice):
+        raise TypeError("Momentum points must belong to a ReciprocalLattice.")
+    return coords, reciprocal
+
+
+def _diagonal_integer_rows(
+    coords: np.ndarray, direct_boundary: PeriodicBoundary
+) -> np.ndarray | None:
+    """Integer cell of each fractional momentum when the boundary is diagonal."""
+    basis = direct_boundary.basis
+    if not basis.is_diagonal() or coords.ndim != 2 or coords.shape[1] != basis.rows:
+        return None
+    periods = np.array(
+        [int(basis[axis, axis]) for axis in range(basis.rows)], dtype=np.float64
+    )
+    if np.any(periods <= 0):
+        return None
+    scaled = coords * periods
+    nearest = np.rint(scaled)
+    if not np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        return None
+    return np.mod(nearest, periods).astype(np.int64)
+
+
+def _scatter_integer_rows(
+    data: torch.Tensor, rows: np.ndarray, grid_shape: tuple[int, ...]
+) -> torch.Tensor:
+    """Place Bloch matrices on the C-order reciprocal grid."""
+    n_k = math.prod(grid_shape)
+    if rows.shape != (n_k, len(grid_shape)):
+        raise ValueError(
+            f"Found {rows.shape[0]} momenta, but the lattice shape is {grid_shape}."
+        )
+    flat = np.ravel_multi_index(np.ascontiguousarray(rows.T), grid_shape)
+    if int(np.unique(flat).size) != n_k:
+        raise ValueError("Momentum points do not form a complete reciprocal grid.")
+    grid = data.new_zeros((*grid_shape, data.shape[-2], data.shape[-1]))
+    grid.reshape(n_k, data.shape[-2], data.shape[-1])[
+        torch.as_tensor(flat, dtype=torch.long, device=data.device)
+    ] = data
+    return grid
 
 
 def _scatter_to_grid(
@@ -994,10 +1073,10 @@ def _build_engine(
         raise ValueError("The Hamiltonian must be square at every momentum.")
     n_bands = int(data.shape[-1])
 
-    momenta = _bloch_momenta(bloch_hamiltonian)
-    if not momenta:
+    coords, reciprocal_lattice = _mesh_coordinates(bloch_hamiltonian)
+    if coords.shape[0] == 0:
         raise ValueError("The momentum grid must not be empty.")
-    momentum_dim = len(momenta[0].rep)
+    momentum_dim = int(coords.shape[1])
     if momentum_dim not in (2, 3):
         raise ValueError("A two- or three-dimensional momentum grid is required.")
 
@@ -1009,9 +1088,6 @@ def _build_engine(
     if n_occupied % 2:
         raise ValueError("Z2 requires an even occupied count (Kramers pairs).")
 
-    reciprocal_lattice = momenta[0].space
-    if not isinstance(reciprocal_lattice, ReciprocalLattice):
-        raise TypeError("Momentum points must belong to a ReciprocalLattice.")
     lattice = reciprocal_lattice.lattice
     direct_boundary = lattice.boundaries
     if not isinstance(direct_boundary, PeriodicBoundary):
@@ -1026,9 +1102,9 @@ def _build_engine(
     if len(grid_shape) != momentum_dim:
         raise ValueError("A two- or three-dimensional momentum grid is required.")
     n_k = math.prod(grid_shape)
-    if n_k != len(momenta):
+    if n_k != coords.shape[0]:
         raise ValueError(
-            f"Found {len(momenta)} momenta, but the lattice shape is {grid_shape}."
+            f"Found {coords.shape[0]} momenta, but the lattice shape is {grid_shape}."
         )
 
     canonical_reps = dual_boundary.representatives()
@@ -1037,14 +1113,23 @@ def _build_engine(
     canonical_position = {
         _rep_key(rep): position for position, rep in enumerate(canonical_reps)
     }
-    h_grid = _scatter_to_grid(
-        data,
-        momenta,
-        direct_boundary=direct_boundary,
-        dual_boundary=dual_boundary,
-        grid_shape=grid_shape,
-        canonical_position=canonical_position,
+    integer_rows = _diagonal_integer_rows(coords, direct_boundary)
+    periods = (
+        tuple(int(direct_boundary.basis[axis, axis]) for axis in range(momentum_dim))
+        if direct_boundary.basis.is_diagonal()
+        else None
     )
+    if integer_rows is not None and periods == grid_shape:
+        h_grid = _scatter_integer_rows(data, integer_rows, grid_shape)
+    else:
+        h_grid = _scatter_to_grid(
+            data,
+            _bloch_momenta(bloch_hamiltonian),
+            direct_boundary=direct_boundary,
+            dual_boundary=dual_boundary,
+            grid_shape=grid_shape,
+            canonical_position=canonical_position,
+        )
 
     h_grid = 0.5 * (h_grid + h_grid.transpose(-1, -2).conj())
     hoppings, r_axes = _split_nyquist(
@@ -1072,14 +1157,19 @@ def _build_engine(
         inversion = inversion.align(-2, row_space).align(-1, row_space)
         if inversion.data.shape[-2:] != (n_bands, n_bands):
             raise ValueError("inversion must match bloch_hamiltonian's rank and shape.")
-        inv_grid = _scatter_to_grid(
-            inversion.data,
-            _bloch_momenta(inversion),
-            direct_boundary=direct_boundary,
-            dual_boundary=dual_boundary,
-            grid_shape=grid_shape,
-            canonical_position=canonical_position,
-        )
+        inv_coords, _inv_reciprocal = _mesh_coordinates(inversion)
+        inv_rows = _diagonal_integer_rows(inv_coords, direct_boundary)
+        if inv_rows is not None and periods == grid_shape:
+            inv_grid = _scatter_integer_rows(inversion.data, inv_rows, grid_shape)
+        else:
+            inv_grid = _scatter_to_grid(
+                inversion.data,
+                _bloch_momenta(inversion),
+                direct_boundary=direct_boundary,
+                dual_boundary=dual_boundary,
+                grid_shape=grid_shape,
+                canonical_position=canonical_position,
+            )
         inversion_hoppings, _ = _split_nyquist(
             torch.fft.ifftn(inv_grid, dim=tuple(range(momentum_dim))), grid_shape
         )

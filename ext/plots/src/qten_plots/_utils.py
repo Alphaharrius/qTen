@@ -10,6 +10,7 @@ from qten.symbolics.state_space import (
     BzPath,
     MomentumSpace,
     brillouin_zone,
+    embedding_order,
     same_rays,
 )
 
@@ -198,28 +199,29 @@ def analyze_bandstructure_sampling(
     than the ambient reciprocal-lattice dimension. This prevents degenerate 2D
     meshes such as shape `(N, 1)` from being rendered as surfaces.
     """
-    k_points = list(k_space)
-    if len(k_points) == 0:
+    if k_space.dim == 0:
         return np.array([]), None, False, 0, None
 
-    recip = k_points[0].space
-    basis_mat = np.array(recip.basis.evalf()).astype(float)
-    k_fracs = [np.array(k.rep).astype(float).flatten() for k in k_points]
-    k_cart = np.stack(k_fracs) @ basis_mat.T
+    try:
+        recip = k_space.extract(ReciprocalLattice)
+    except ValueError:
+        k_points = list(k_space)
+        recip = k_points[0].space
+        basis_mat = np.array(recip.basis.evalf()).astype(float)
+        k_fracs = [np.array(k.rep).astype(float).flatten() for k in k_points]
+        k_cart = np.stack(k_fracs) @ basis_mat.T
+    else:
+        basis_mat = np.array(recip.basis.evalf()).astype(float)
+        k_cart = np.asarray(k_space.fractional_coords(), dtype=float) @ basis_mat.T
 
     is_surface_compatible_2d_bz = False
     surface_order = None
-    if (
-        isinstance(recip, ReciprocalLattice)
-        and recip.dim == 2
-        and all(k.space == recip for k in k_points)
-    ):
+    if isinstance(recip, ReciprocalLattice) and recip.dim == 2:
         canonical_k_space = brillouin_zone(recip)
         if same_rays(k_space, canonical_k_space):
             is_surface_compatible_2d_bz = True
-            current_positions = {k: i for i, k in enumerate(k_space.elements())}
-            surface_order = np.array(
-                [current_positions[k] for k in canonical_k_space.elements()], dtype=int
+            surface_order = np.asarray(
+                embedding_order(canonical_k_space, k_space), dtype=int
             )
 
     reciprocal_lattice = recip if isinstance(recip, ReciprocalLattice) else None
@@ -444,18 +446,18 @@ def fourier_path_hamiltonian(
         raise ValueError(
             "Fourier band interpolation expects Hamiltonian samples (k, n, n)."
         )
-    grid_momenta = list(grid_k_space)
-    if not grid_momenta:
+    if grid_k_space.dim == 0:
         raise NonUniformMomentumMesh("Momentum mesh is empty.")
-    fractions = np.array(
-        [
-            np.array(momentum.rep, dtype=float).flatten() % 1.0
-            for momentum in grid_momenta
-        ]
-    )
+    try:
+        grid_recip = grid_k_space.extract(ReciprocalLattice)
+    except ValueError as exc:
+        raise NonUniformMomentumMesh(
+            "Momentum mesh does not share one reciprocal lattice."
+        ) from exc
+    fractions = np.mod(np.asarray(grid_k_space.fractional_coords(), dtype=float), 1.0)
     indices = _uniform_mesh_indices(fractions)
     shape = tuple(int(indices[:, axis].max()) + 1 for axis in range(indices.shape[1]))
-    if int(np.prod(shape)) != len(grid_momenta):
+    if int(np.prod(shape)) != grid_k_space.dim:
         raise NonUniformMomentumMesh(
             "Momentum samples do not fill a complete rectangular mesh."
         )
@@ -479,7 +481,7 @@ def fourier_path_hamiltonian(
     ]
     lattice_vectors = torch.stack(torch.meshgrid(*frequencies, indexing="ij"), dim=-1)
     path_fracs = torch.as_tensor(
-        _path_fractions_on_grid(bz_path, grid_momenta[0].space),
+        _path_fractions_on_grid(bz_path, grid_recip),
         dtype=real_dtype,
         device=values.device,
     )

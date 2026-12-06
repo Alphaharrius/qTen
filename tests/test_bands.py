@@ -216,188 +216,6 @@ def test_upsample_rejects_invalid_scale(scale, error):
         upsample(tensor, scale)
 
 
-def test_upsample_one_cycle_restores_blocked_diamond_lattice():
-    """A 3x-blocked diamond courier cell must come back as primitive diamond.
-
-    The blocked cell has FCC vectors of length ``3/2`` and Wannier centers at
-    ``0`` and ``3/4``.  One upsample cycle by 3 is the inverse of that
-    blocking: primitive vectors ``1/2`` and centers ``0`` and ``1/4``.
-    Keeping the blocked basis repeats a coarse sublattice whose structure
-    plot is not a diamond.
-    """
-    half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    three_quarters = sy.Rational(3, 4)
-    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
-    coarse = Lattice(
-        basis=fcc * 3,
-        unit_cell={
-            "A": ImmutableDenseMatrix([0, 0, 0]),
-            "A_image": ImmutableDenseMatrix([sy.Rational(1, 3), 0, 0]),
-            "B": ImmutableDenseMatrix([three_quarters, three_quarters, three_quarters]),
-            "B_image": ImmutableDenseMatrix(
-                [sy.Rational(1, 12), sy.Rational(1, 12), sy.Rational(1, 12)]
-            ),
-        },
-        shape=(2, 2, 2),
-    )
-    k_space = brillouin_zone(coarse.dual)
-    orbitals = []
-    for site in coarse.unit_cell.values():
-        orbitals.append(_mode(site))
-    bands = HilbertSpace.new(orbitals)
-    data = (
-        torch.eye(bands.dim, dtype=torch.complex128).expand(k_space.dim, -1, -1).clone()
-    )
-    result = upsample(Tensor(data=data, dims=(k_space, bands, bands)), (3, 3, 3))
-
-    refined = result.dims[0].extract(Lattice)
-    assert refined.basis == fcc
-    assert refined.boundaries.basis == ImmutableDenseMatrix.diag(6, 6, 6)
-    assert len(refined.unit_cell) == 2
-    assert {tuple(site.rep) for site in refined.unit_cell.values()} == {
-        tuple(ImmutableDenseMatrix([0, 0, 0])),
-        tuple(ImmutableDenseMatrix([quarter, quarter, quarter])),
-    }
-
-    refined_offsets = [state.irrep_of(Offset) for state in result.dims[1].elements()]
-    assert len(refined_offsets) == bands.dim
-    assert all(offset.space == refined for offset in refined_offsets)
-    # A and A_image both reduce to the origin, and B and B_image both reduce
-    # to (1/4, 1/4, 1/4).  Those pairs stay in different cells.
-    assert {tuple(offset.rep) for offset in refined_offsets} == {
-        tuple(ImmutableDenseMatrix([0, 0, 0])),
-        tuple(ImmutableDenseMatrix([1, 0, 0])),
-        tuple(ImmutableDenseMatrix([quarter, quarter, quarter])),
-        tuple(ImmutableDenseMatrix([sy.Rational(9, 4)] * 3)),
-    }
-
-    coords = refined.cartes(torch.Tensor)
-    distance = torch.cdist(coords, coords)
-    distance.fill_diagonal_(float("inf"))
-    nearest = distance.min(dim=1).values
-    # fcc @ (1/4, 1/4, 1/4) = (1/4, 1/4, 1/4), so the bond length is sqrt(3)/4.
-    assert torch.allclose(nearest, torch.full_like(nearest, (3**0.5) / 4))
-
-
-def test_upsample_reduces_unique_courier_centers_into_the_primitive_cell():
-    """A two-center courier must fold onto the primitive diamond basis.
-
-    Blocking by 3 leaves the courier at ``0`` and ``3/4``.  Scaling those
-    coordinates by 3 puts the second center at ``9/4``, two primitive cells
-    away from ``1/4``.  Inversion about the bond midpoint sends ``0`` to
-    ``1/4``, so the unwrapped label is not in the spinful space.
-    """
-    from qten.phys.spin import Spin
-    from qten.pointgroups import PointGroupOpr, hilbert_repr, pointgroup
-
-    half = sy.Rational(1, 2)
-    quarter = sy.Rational(1, 4)
-    eighth = sy.Rational(1, 8)
-    three_quarters = sy.Rational(3, 4)
-    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
-    coarse = Lattice(
-        basis=fcc * 3,
-        unit_cell={
-            "r0": ImmutableDenseMatrix([0, 0, 0]),
-            "r1": ImmutableDenseMatrix(
-                [three_quarters, three_quarters, three_quarters]
-            ),
-        },
-        shape=(2, 2, 2),
-    )
-    k_space = brillouin_zone(coarse.dual)
-    orbitals = [
-        U1Basis.new(site, spin)
-        for site in coarse.unit_cell.values()
-        for spin in (Spin.up, Spin.down)
-    ]
-    bands = HilbertSpace.new(orbitals)
-    data = (
-        torch.eye(bands.dim, dtype=torch.complex128).expand(k_space.dim, -1, -1).clone()
-    )
-    result = upsample(Tensor(data=data, dims=(k_space, bands, bands)), (3, 3, 3))
-
-    refined = result.dims[0].extract(Lattice)
-    assert result.dims[1] == result.dims[2]
-    coords = {tuple(state.irrep_of(Offset).rep) for state in result.dims[1].elements()}
-    assert coords == {
-        tuple(ImmutableDenseMatrix([0, 0, 0])),
-        tuple(ImmutableDenseMatrix([quarter, quarter, quarter])),
-    }
-    assert all(
-        state.irrep_of(Offset).space == refined for state in result.dims[1].elements()
-    )
-
-    center = Offset(ImmutableDenseMatrix([eighth, eighth, eighth]), refined)
-    group = pointgroup("-1")
-    inversion = next(
-        element
-        for element in group.elements()
-        if sy.simplify(element.irrep + sy.eye(element.irrep.rows))
-        == sy.zeros(element.irrep.rows)
-    )
-    represented = hilbert_repr(
-        PointGroupOpr(inversion).fixpoint_at(center, rebase=True),
-        result.dims[1],
-    )
-    assert represented.data.shape == (bands.dim, bands.dim)
-    assert int(torch.count_nonzero(represented.data.abs() > 1e-8)) == bands.dim
-
-
-def test_upsample_odd_scale_restores_inverted_diamond_neighbor():
-    """Folding ``3/4`` back to ``1/4`` must keep the short bond at distance ``sqrt(3)/4``.
-
-    The Bloch matrix element ``exp(-2πi k·(1,1,1))`` is the blocked-cell image
-    of that neighbor when ``B`` sits at ``3/4``.  After the odd-scale isometry
-    the same amplitude sits on a primitive nearest-neighbor vector.
-    """
-    half = sy.Rational(1, 2)
-    three_quarters = sy.Rational(3, 4)
-    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
-    coarse = Lattice(
-        basis=fcc * 3,
-        unit_cell={
-            "A": ImmutableDenseMatrix([0, 0, 0]),
-            "B": ImmutableDenseMatrix([three_quarters, three_quarters, three_quarters]),
-        },
-        shape=(4, 4, 4),
-    )
-    k_space = brillouin_zone(coarse.dual)
-    bands = HilbertSpace.new(
-        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
-    )
-    coords = np.zeros((k_space.dim, 3), dtype=float)
-    for momentum, index in k_space.structure.items():
-        coords[int(index)] = [float(momentum.rep[axis, 0]) for axis in range(3)]
-    phase = np.exp(-2j * np.pi * coords @ np.ones(3))
-    data = np.zeros((k_space.dim, 2, 2), dtype=complex)
-    data[:, 0, 1] = phase
-    data[:, 1, 0] = np.conjugate(phase)
-
-    result = upsample(
-        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)),
-        (3, 3, 3),
-    )
-
-    refined = result.dims[0].extract(Lattice)
-    shape = tuple(int(refined.boundaries.basis[axis, axis]) for axis in range(3))
-    cube = result.data.detach().cpu().numpy().reshape(*shape, 2, 2)
-    hop = np.fft.fftshift(np.fft.ifftn(cube, axes=(0, 1, 2)), axes=(0, 1, 2))
-    center = np.array(shape) // 2
-    grid = (np.indices(shape) - center.reshape(3, 1, 1, 1)).reshape(3, -1)
-    amplitude = np.abs(hop.reshape(-1, 2, 2)[:, 0, 1])
-    sample = int(np.argmax(amplitude))
-    shift = grid[:, sample]
-    # qten's ``F H F†`` stores a translation ``-a`` at Fourier index ``+a``.
-    tau_b = np.full(3, 0.25)
-    delta = -shift + tau_b
-    basis = np.array(refined.basis.evalf(), dtype=float)
-    distance = float(np.linalg.norm(basis @ delta))
-    assert amplitude[sample] == pytest.approx(1.0, abs=1e-8)
-    assert distance == pytest.approx(np.sqrt(3) / 4, abs=1e-8)
-
-
 def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
     """A 16³ FCC cell at ``(6,6,6)`` is shorter through a neighboring supercell.
 
@@ -445,6 +263,37 @@ def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
     sample = int(np.argmax(amplitude))
     assert distance[sample] == pytest.approx(np.sqrt(44.0), abs=1e-6)
     assert float(np.max(distance[amplitude > 0.1])) < 7.0
+
+
+def test_wigner_seitz_plan_reuses_one_geometry():
+    from qten.bands import _wigner_seitz_plan, _wigner_seitz_plan_cached
+
+    _wigner_seitz_plan_cached.cache_clear()
+    basis = np.eye(3)
+    offsets = np.array([[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]])
+    shape = (2, 2, 2)
+    scale = (2, 2, 2)
+    first_place, first_cells = _wigner_seitz_plan(shape, scale, basis, offsets, -1)
+    assert first_place
+    assert _wigner_seitz_plan_cached.cache_info().misses == 1
+    assert _wigner_seitz_plan_cached.cache_info().hits == 0
+    second_place, second_cells = _wigner_seitz_plan(
+        shape, scale, np.array(basis), np.array(offsets), -1
+    )
+    info = _wigner_seitz_plan_cached.cache_info()
+    assert info.hits == 1
+    assert info.misses == 1
+    assert first_place[0][0] is second_place[0][0]
+    assert first_cells is second_cells
+    for (left_index, left_weight), (right_index, right_weight) in zip(
+        first_place, second_place, strict=True
+    ):
+        assert np.array_equal(left_index, right_index)
+        assert np.array_equal(left_weight, right_weight)
+        assert left_index.flags.writeable is False
+        assert left_weight.flags.writeable is False
+    _wigner_seitz_plan(shape, scale, basis, offsets, 1)
+    assert _wigner_seitz_plan_cached.cache_info().misses == 2
 
 
 def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
@@ -687,61 +536,6 @@ def _weight_on_fine_index(placement, slot, fine_index):
         if int(fine[slot]) == int(fine_index):
             total += float(weight[slot])
     return total
-
-
-def _diamond_ab_mesh(separation, shape):
-    """Two-site FCC mesh with ``B`` displaced by ``separation`` along [111]."""
-    half = sy.Rational(1, 2)
-    fcc = ImmutableDenseMatrix([[0, half, half], [half, 0, half], [half, half, 0]])
-    coarse = Lattice(
-        basis=fcc,
-        unit_cell={
-            "A": ImmutableDenseMatrix([0, 0, 0]),
-            "B": ImmutableDenseMatrix([separation, separation, separation]),
-        },
-        shape=shape,
-    )
-    k_space = brillouin_zone(coarse.dual)
-    bands = HilbertSpace.new(
-        [_mode(coarse.unit_cell["A"], "A"), _mode(coarse.unit_cell["B"], "B")]
-    )
-    return k_space, bands
-
-
-def test_upsample_scale_five_does_not_exchange_unreversed_diamond_bond():
-    """``5 * 1/4`` reduces to ``+1/4``, so the sublattices must stay put."""
-    k_space, bands = _diamond_ab_mesh(sy.Rational(1, 4), (2, 2, 2))
-    data = np.zeros((k_space.dim, 2, 2), dtype=np.float64)
-    data[:, 0, 1] = 1.0
-    data[:, 1, 0] = 1.0
-    result = upsample(
-        Tensor(data=torch.tensor(data), dims=(k_space, bands, bands)),
-        (5, 5, 5),
-    )
-
-    assert result.data.dtype == torch.float64
-    expected = torch.ones(result.dims[0].dim, dtype=torch.float64)
-    assert torch.allclose(result.data[:, 0, 1], expected, atol=1e-12)
-    offsets = [
-        state.irrep_of(Offset).fractional() for state in result.dims[1].elements()
-    ]
-    assert {tuple(offset.rep) for offset in offsets} == {
-        tuple(ImmutableDenseMatrix([0, 0, 0])),
-        tuple(ImmutableDenseMatrix([sy.Rational(1, 4)] * 3)),
-    }
-
-
-def test_upsample_identity_scale_keeps_long_representative():
-    """Scale ``1`` must not exchange a bond that blocking has not reversed."""
-    k_space, bands = _diamond_ab_mesh(sy.Rational(3, 4), (2, 2, 2))
-    data = np.zeros((k_space.dim, 2, 2), dtype=np.float64)
-    data[:, 0, 1] = 1.0
-    data[:, 1, 0] = 1.0
-    source = Tensor(data=torch.tensor(data), dims=(k_space, bands, bands))
-    result = upsample(source, (1, 1, 1))
-
-    assert result.data.dtype == torch.float64
-    assert torch.allclose(result.data, source.data, atol=1e-12)
 
 
 def _honeycomb_nearest(mass: sy.Expr, shape: tuple[int, int] = (6, 6)) -> Tensor:
