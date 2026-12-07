@@ -476,9 +476,18 @@ def schur_complement(kernel: GaussianKernel, k_space: MomentumSpace) -> Tensor:
     repeats = torch.tensor(kernel.bond_ranks, dtype=torch.long, device=device)
     diag_phases = torch.repeat_interleave(phases, repeats, dim=1)
 
+    u_data = torch.empty((n_k, n_out, n_in), dtype=torch.complex128, device=device)
+    if r_tot > 256:
+        # Solve 2D (r_tot, r_tot) systems per k-point to avoid Windows MKL
+        # batched torch.linalg.solve deadlocks when 256 < r_tot <= 2048.
+        for k_idx in range(n_k):
+            m_k = q_vv.data + torch.diag(diag_phases[k_idx])
+            x_k = torch.linalg.solve(m_k, q_vc.data)
+            u_data[k_idx] = q_cc.data - q_cv.data @ x_k
+        return Tensor(data=u_data, dims=(k_space, out_space, in_space))
+
     # Chunk along k so peak temporary allocation stays bounded (~128-256 MiB) even at large r_tot.
     chunk = max(1, int(128 * 1024 * 1024 // (r_tot * r_tot * 16 * 2)))
-    u_data = torch.empty((n_k, n_out, n_in), dtype=torch.complex128, device=device)
     q_cc_unsq = q_cc.data.unsqueeze(0)
     q_cv_unsq = q_cv.data.unsqueeze(0)
     q_vc_unsq = q_vc.data.unsqueeze(0)
