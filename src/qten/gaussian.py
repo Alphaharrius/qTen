@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from itertools import combinations, product
 import math
+import sys
 from typing import NamedTuple, cast
 
 import numpy as np
@@ -477,12 +478,26 @@ def schur_complement(kernel: GaussianKernel, k_space: MomentumSpace) -> Tensor:
     diag_phases = torch.repeat_interleave(phases, repeats, dim=1)
 
     u_data = torch.empty((n_k, n_out, n_in), dtype=torch.complex128, device=device)
+
+    def _solve_schur(m_mat: torch.Tensor, rhs_mat: torch.Tensor) -> torch.Tensor:
+        if (
+            sys.platform == "win32"
+            and r_tot > 64
+            and m_mat.device.type == "cpu"
+            and rhs_mat.device.type == "cpu"
+            and not m_mat.requires_grad
+            and not rhs_mat.requires_grad
+        ):
+            # Use NumPy/OpenBLAS on Windows CPU when r_tot > 64 to avoid Intel
+            # oneMKL batched ZLASWP pivot corruption and >256 solve deadlocks.
+            sol = np.linalg.solve(m_mat.detach().numpy(), rhs_mat.detach().numpy())
+            return torch.from_numpy(sol)
+        return torch.linalg.solve(m_mat, rhs_mat)
+
     if r_tot > 256:
-        # Solve 2D (r_tot, r_tot) systems per k-point to avoid Windows MKL
-        # batched torch.linalg.solve deadlocks when 256 < r_tot <= 2048.
         for k_idx in range(n_k):
             m_k = q_vv.data + torch.diag(diag_phases[k_idx])
-            x_k = torch.linalg.solve(m_k, q_vc.data)
+            x_k = _solve_schur(m_k, q_vc.data)
             u_data[k_idx] = q_cc.data - q_cv.data @ x_k
         return Tensor(data=u_data, dims=(k_space, out_space, in_space))
 
@@ -496,7 +511,7 @@ def schur_complement(kernel: GaussianKernel, k_space: MomentumSpace) -> Tensor:
         k_end = min(n_k, k_start + chunk)
         m_k = q_vv_unsq + torch.diag_embed(diag_phases[k_start:k_end])
         rhs = q_vc_unsq.expand(k_end - k_start, r_tot, n_in)
-        x_k = torch.linalg.solve(m_k, rhs)
+        x_k = _solve_schur(m_k, rhs)
         u_data[k_start:k_end] = q_cc_unsq - torch.matmul(q_cv_unsq, x_k)
     return Tensor(data=u_data, dims=(k_space, out_space, in_space))
 
