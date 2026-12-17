@@ -35,11 +35,15 @@ Submodules
 
 from .chern import (
     FHSResult as FHSResult,
+    FrameFHSResult as FrameFHSResult,
     QGTResult as QGTResult,
+    SliceChernResult as SliceChernResult,
     berry_curvature as berry_curvature,
     chern_number as chern_number,
+    frame_chern_number as frame_chern_number,
     fubini_study_metric as fubini_study_metric,
     quantum_geometric_tensor as quantum_geometric_tensor,
+    slice_chern_numbers as slice_chern_numbers,
 )
 from .z2 import (
     Z2CombinedResult as Z2CombinedResult,
@@ -55,7 +59,9 @@ from . import z2 as z2
 
 __all__ = [
     "FHSResult",
+    "FrameFHSResult",
     "QGTResult",
+    "SliceChernResult",
     "Z2CombinedResult",
     "Z2ParityResult",
     "Z2ParityTrimDiagnostics",
@@ -64,8 +70,10 @@ __all__ = [
     "berry_curvature",
     "chern",
     "chern_number",
+    "frame_chern_number",
     "fubini_study_metric",
     "quantum_geometric_tensor",
+    "slice_chern_numbers",
     "z2",
     "z2_indices",
 ]

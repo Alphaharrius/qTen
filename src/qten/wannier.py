@@ -16,13 +16,15 @@ from __future__ import annotations
 import itertools
 import math
 import time
+import warnings
 from collections.abc import Callable
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 
 import numpy as np
+import torch
 
-from .geometries import Offset, ReciprocalLattice
+from .geometries import Offset, PeriodicBoundary, ReciprocalLattice
 from .linalg import (
     atan2,
     einsum,
@@ -37,8 +39,16 @@ from .linalg import (
     offset,
     stack,
 )
+from .linalg.ops import _align_square_operator
 from .linalg.tensors import Tensor, eye, reshape, zeros_like
-from .symbolics import IndexSpace
+from .symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumBlockSpace,
+    MomentumSpace,
+    same_rays,
+)
+from .symbolics.state_space import _diagonal_periods
 
 _UNITARY_TOL = 1e-8
 _COVARIANT_TOL = 1e-6
@@ -268,23 +278,270 @@ def finite_difference_neighbors(
     completeness = float(np.linalg.norm(gram - np.eye(dimension)))
     if completeness > _COMPLETENESS_TOL:
         raise RuntimeError(f"Finite-difference weights miss I by {completeness:.3e}.")
-    if point_group is not None or time_reversal:
-        scale = float(np.max(np.linalg.norm(b_vectors, axis=1)))
-        tolerance = 1e-6 * max(scale, 1.0)
-        if point_group is not None:
-            for matrix in _point_group_rotations(point_group, dimension):
-                for vector in b_vectors:
-                    image = matrix @ vector
-                    if np.min(np.linalg.norm(b_vectors - image, axis=1)) > tolerance:
-                        raise RuntimeError(
-                            "Finite-difference neighbors are not closed under the point group."
-                        )
-        if time_reversal:
+    _validate_stencil_symmetry(
+        b_vectors, point_group, dimension, time_reversal=time_reversal
+    )
+    return b_vectors, shell_weights, shift_array
+
+
+def _validate_stencil_symmetry(
+    b_vectors: np.ndarray,
+    point_group: Any | None,
+    dimension: int,
+    *,
+    time_reversal: bool,
+) -> None:
+    if point_group is None and not time_reversal:
+        return
+    scale = float(np.max(np.linalg.norm(b_vectors, axis=1)))
+    tolerance = 1e-6 * max(scale, 1.0)
+    if point_group is not None:
+        for matrix in _point_group_rotations(point_group, dimension):
             for vector in b_vectors:
-                if np.min(np.linalg.norm(b_vectors + vector, axis=1)) > tolerance:
+                image = matrix @ vector
+                if np.min(np.linalg.norm(b_vectors - image, axis=1)) > tolerance:
                     raise RuntimeError(
-                        "Finite-difference neighbors are not closed under time reversal."
+                        "Finite-difference neighbors are not closed under the point group."
                     )
+    if time_reversal:
+        for vector in b_vectors:
+            if np.min(np.linalg.norm(b_vectors + vector, axis=1)) > tolerance:
+                raise RuntimeError(
+                    "Finite-difference neighbors are not closed under time reversal."
+                )
+
+
+def _second_moment_rank(
+    b_vectors: np.ndarray, weights: np.ndarray, dimension: int
+) -> tuple[np.ndarray, int]:
+    second_moment = np.einsum("b,bi,bj->ij", weights, b_vectors, b_vectors)
+    svals = np.linalg.svdvals(second_moment)
+    top = float(svals[0]) if svals.size > 0 else 0.0
+    if top <= 0.0:
+        return second_moment, 0
+    span_rank = int(np.sum(svals > 1e-10 * top))
+    return second_moment, min(span_rank, dimension)
+
+
+def _gram_schmidt(
+    b_mat: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute unnormalized Gram--Schmidt orthogonalization of columns."""
+    dimension = int(b_mat.shape[1])
+    b_star = np.empty_like(b_mat, dtype=np.float64)
+    mu = np.zeros((dimension, dimension), dtype=np.float64)
+    norm_sq = np.empty(dimension, dtype=np.float64)
+    for col in range(dimension):
+        vec = b_mat[:, col].copy()
+        for prev in range(col):
+            denom = float(norm_sq[prev])
+            coeff = (
+                float(np.dot(b_mat[:, col], b_star[:, prev])) / denom
+                if denom > 0.0
+                else 0.0
+            )
+            mu[col, prev] = coeff
+            vec = vec - coeff * b_star[:, prev]
+        b_star[:, col] = vec
+        norm_sq[col] = float(np.dot(vec, vec))
+    return b_star, mu, norm_sq
+
+
+def _lll_reduce(
+    basis: np.ndarray,
+    *,
+    delta: float = 0.99,
+    max_iter: int = 1000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(B_red, U)`` with unimodular ``U`` in ``GL(D, Z)``."""
+    dimension = int(basis.shape[1])
+    u_int = np.eye(dimension, dtype=np.int64)
+    if dimension == 1:
+        return np.array(basis, dtype=np.float64, copy=True), u_int
+
+    b_work = np.array(basis, dtype=np.float64, copy=True)
+    _b_star, mu, norm_sq = _gram_schmidt(b_work)
+    k = 1
+    iteration = 0
+    while k < dimension and iteration < max_iter:
+        iteration += 1
+        for prev in range(k - 1, -1, -1):
+            if abs(mu[k, prev]) > 0.5:
+                coeff = int(round(float(mu[k, prev])))
+                if coeff != 0:
+                    u_int[:, k] -= coeff * u_int[:, prev]
+                    b_work = basis @ u_int.astype(np.float64)
+                    _b_star, mu, norm_sq = _gram_schmidt(b_work)
+        if norm_sq[k] >= (delta - mu[k, k - 1] ** 2) * norm_sq[k - 1]:
+            k += 1
+        else:
+            u_int[:, [k, k - 1]] = u_int[:, [k - 1, k]]
+            b_work = basis @ u_int.astype(np.float64)
+            _b_star, mu, norm_sq = _gram_schmidt(b_work)
+            k = max(k - 1, 1)
+    return basis @ u_int.astype(np.float64), u_int
+
+
+def _enumerate_short_integer_vectors(
+    b_red: np.ndarray,
+    radius: float,
+) -> list[np.ndarray]:
+    """Enumerate all nonzero ``m in Z^D`` with ``||b_red @ m|| <= radius``."""
+    _q, r = np.linalg.qr(b_red)
+    r = np.array(r, dtype=np.float64, copy=True)
+    dimension = int(r.shape[0])
+    for row in range(dimension):
+        if r[row, row] < 0.0:
+            r[row, :] *= -1.0
+    min_diag = float(np.min(np.diag(r)))
+    if not math.isfinite(min_diag) or min_diag <= 0.0:
+        raise ValueError("reciprocal_basis is numerically singular after reduction.")
+
+    coords = [0] * dimension
+    found: list[np.ndarray] = []
+    tol_sq = 1e-12 * max(radius * radius, 1.0)
+
+    def _recurse(level: int, rem_sq: float) -> None:
+        center = sum(
+            float(r[level, col]) * coords[col] for col in range(level + 1, dimension)
+        )
+        span = math.sqrt(max(rem_sq, 0.0))
+        diag = float(r[level, level])
+        lo = math.ceil((-center - span) / diag - 1e-12)
+        hi = math.floor((-center + span) / diag + 1e-12)
+        for m_val in range(lo, hi + 1):
+            coords[level] = m_val
+            diff = diag * m_val + center
+            next_rem = rem_sq - diff * diff
+            if next_rem < -tol_sq:
+                continue
+            if level == 0:
+                if any(val != 0 for val in coords):
+                    vec = np.array(coords, dtype=np.int64)
+                    if float(np.linalg.norm(b_red @ vec.astype(np.float64))) <= radius:
+                        found.append(vec)
+            else:
+                _recurse(level - 1, max(next_rem, 0.0))
+        coords[level] = 0
+
+    _recurse(dimension - 1, radius * radius)
+    return found
+
+
+def shortest_shell_neighbors(
+    reciprocal_basis: np.ndarray,
+    shape: tuple[int, ...],
+    point_group: Any | None = None,
+    *,
+    time_reversal: bool = True,
+    tol: float = 1e-6,
+    require_full_rank: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Equal-length shortest nonzero reciprocal mesh neighbors with uniform weights.
+
+    Unlike :func:`finite_difference_neighbors` (which enforces the
+    Marzari--Vanderbilt completeness condition ``sum_b w_b b b^T = I_D`` with
+    weights carrying ``length^2`` units), ``shortest_shell_neighbors`` assigns
+    dimensionless uniform weights ``w_b = 1 / N_NN`` over the shortest shell of
+    mesh steps ``b = B diag(1 / N_i) dn``.
+
+    On anisotropic cells or aspect ratios where the shortest shell spans a
+    subspace of rank ``< D``, a ``RuntimeWarning`` is emitted unless
+    ``require_full_rank=True``, in which case ``ValueError`` is raised.
+    """
+    if not isinstance(time_reversal, bool):
+        raise TypeError(f"time_reversal must be a bool, got {time_reversal!r}")
+    if not isinstance(require_full_rank, bool):
+        raise TypeError(f"require_full_rank must be a bool, got {require_full_rank!r}")
+    if (
+        isinstance(tol, bool)
+        or not isinstance(tol, (int, float))
+        or float(tol) < 0.0
+        or not math.isfinite(float(tol))
+    ):
+        raise ValueError(f"tol must be finite and >= 0, got {tol!r}")
+
+    basis = np.asarray(reciprocal_basis, dtype=float)
+    mesh = np.asarray(shape, dtype=int)
+    dimension = int(basis.shape[0]) if basis.ndim >= 1 else 0
+    if dimension not in {1, 2, 3}:
+        raise ValueError(
+            f"shortest_shell_neighbors supports dimensions 1, 2, and 3, got {dimension}."
+        )
+    if basis.shape != (dimension, dimension) or mesh.shape != (dimension,):
+        raise ValueError(
+            f"Reciprocal basis {basis.shape} does not match mesh {tuple(int(v) for v in mesh)}."
+        )
+    if not bool(np.all(np.isfinite(basis))):
+        raise ValueError("reciprocal_basis must contain finite values.")
+    if np.any(mesh <= 0):
+        raise ValueError(f"Mesh dimensions must be positive, got {shape!r}.")
+
+    basis_scale = float(np.max(np.abs(basis)))
+    if not math.isfinite(basis_scale) or basis_scale <= 0.0:
+        raise ValueError("reciprocal_basis is singular (all entries are zero).")
+    svals_b = np.linalg.svdvals(basis / basis_scale)
+    if (
+        not bool(np.all(np.isfinite(svals_b)))
+        or float(svals_b[-1]) <= 1e-13 * float(svals_b[0])
+    ):
+        raise ValueError("reciprocal_basis is singular or numerically rank-deficient.")
+
+    mesh_f = mesh.astype(float)
+    step_basis = basis / mesh_f[None, :]
+    step_scale = float(np.max(np.abs(step_basis)))
+    if not math.isfinite(step_scale) or step_scale <= 0.0:
+        raise ValueError("Scaled reciprocal step basis is zero or non-finite.")
+    step_scaled = step_basis / step_scale
+    svals_a = np.linalg.svdvals(step_scaled)
+    if (
+        not bool(np.all(np.isfinite(svals_a)))
+        or float(svals_a[-1]) <= 1e-13 * float(svals_a[0])
+    ):
+        raise ValueError(
+            "Scaled reciprocal step basis is singular or numerically rank-deficient."
+        )
+
+    b_red, u_int = _lll_reduce(step_scaled)
+    min_col_norm = min(float(np.linalg.norm(b_red[:, col])) for col in range(dimension))
+    r_bound = min_col_norm * (1.0 + float(tol)) * (1.0 + 1e-9)
+    m_list = _enumerate_short_integer_vectors(b_red, r_bound)
+    if not m_list:
+        raise RuntimeError("Failed to find any nonzero shortest-shell lattice vector.")
+
+    cands: list[tuple[float, np.ndarray]] = []
+    seen: set[tuple[int, ...]] = set()
+    for m_vec in m_list:
+        shift = (u_int @ m_vec).astype(np.int64)
+        key = tuple(int(val) for val in shift)
+        if key in seen or all(val == 0 for val in key):
+            continue
+        seen.add(key)
+        scaled_len = float(np.linalg.norm(step_scaled @ shift.astype(np.float64)))
+        cands.append((scaled_len, shift))
+
+    min_len_scaled = min(item[0] for item in cands)
+    cutoff = min_len_scaled * (1.0 + float(tol))
+    kept = [item[1] for item in cands if item[0] <= cutoff]
+    kept.sort(key=lambda shift: tuple(int(val) for val in shift))
+    shift_array = np.stack(kept)
+    b_vectors = (step_basis @ shift_array.astype(np.float64).T).T
+    shell_weights = np.full(len(kept), 1.0 / len(kept), dtype=np.float64)
+
+    _validate_stencil_symmetry(
+        b_vectors, point_group, dimension, time_reversal=time_reversal
+    )
+    _second_moment, span_rank = _second_moment_rank(
+        b_vectors, shell_weights, dimension
+    )
+    if span_rank < dimension:
+        msg = (
+            f"Shortest reciprocal shell has second-moment rank {span_rank} < {dimension}; "
+            "directions orthogonal to the shell receive zero weight."
+        )
+        if require_full_rank:
+            raise ValueError(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
     return b_vectors, shell_weights, shift_array
 
 
@@ -300,7 +557,7 @@ def _neighbor_table(
     """Mesh index of ``k + b`` for every neighbor. Shape ``(n_b, n_k)``."""
     lookup = {tuple(int(v) for v in point): index for index, point in enumerate(grid)}
     if len(lookup) != grid.shape[0]:
-        raise RuntimeError("The courier mesh does not have one k-point per cell.")
+        raise RuntimeError("The momentum mesh does not have one k-point per cell.")
     period = np.asarray(shape, dtype=int)
     table = np.empty((shifts.shape[0], grid.shape[0]), dtype=np.int64)
     for neighbor, shift in enumerate(shifts):
@@ -504,8 +761,8 @@ def characteristic_area(basis: np.ndarray) -> float:
     """``|det A|^{2/D}``, an area built from the coarse-cell volume.
 
     ``SL(D, Z)`` basis changes preserve the absolute determinant, so the area
-    does not depend on the integer frame of the same cell. A 3x3x3 diamond
-    cell has volume ``27/4`` and area about ``3.572``.
+    does not depend on the integer frame of the same cell. For example, a
+    3x3x3 simple-cubic cell has volume ``27`` and characteristic area ``9``.
     """
     matrix = np.asarray(basis, dtype=float)
     dimension = int(matrix.shape[0]) if matrix.ndim == 2 else 0
@@ -641,7 +898,8 @@ def _retract(unitary: Tensor, step: Tensor, alpha: float) -> Tensor:
 
     ``step`` is antihermitian, so the exponential is unitary. A per-k SVD polar
     factor is not unique in its singular-vector phases and walks a covariant
-    family off the ``D3d x Theta`` orbit, so the retraction does not polarize.
+    family off the point-group and time-reversal symmetry orbit, so the retraction
+    does not polarize.
     """
     return unitary @ matrix_exp(alpha * step)
 
@@ -1260,21 +1518,16 @@ def _covariant_residual(
     return residual
 
 
-def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
-    """Fractional rows of a gauge axis and the reciprocal lattice they live on."""
-    from .symbolics.state_space import (
-        MomentumBlockSpace,
-        MomentumSpace,
-        lazy_momentum_block,
-    )
-
-    space = gauge.dims[0]
+def _space_mesh(space: Any) -> tuple[np.ndarray, Any]:
+    """Fractional rows of a momentum-like axis and the reciprocal lattice they live on."""
     if isinstance(space, MomentumSpace):
         return (
             np.asarray(space.fractional_coords(), dtype=float),
             space.extract(ReciprocalLattice),
         )
     if isinstance(space, MomentumBlockSpace):
+        from .symbolics.state_space import lazy_momentum_block
+
         block = lazy_momentum_block(space)
         if block is not None:
             base = np.asarray(block.left_space.fractional_coords(), dtype=float)
@@ -1282,8 +1535,15 @@ def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
             return rows, block.left_space.extract(ReciprocalLattice)
     from .pointgroups.residuals import mesh_fractional_rows
 
-    momenta = _coefficient_momenta(gauge)
+    momenta = [
+        label[0] if isinstance(label, tuple) else label for label in space.elements()
+    ]
     return np.asarray(mesh_fractional_rows(momenta), dtype=float), momenta[0].space
+
+
+def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
+    """Fractional rows of a gauge axis and the reciprocal lattice they live on."""
+    return _space_mesh(gauge.dims[0])
 
 
 def _coefficient_momenta(gauge: Any) -> list[Any]:
@@ -1646,3 +1906,438 @@ def optimize_gauge(
     updated = einsum("kai,kij->kaj", coefficients, optimized)
     data = updated.data.to(dtype=gauge.data.dtype, device=gauge.data.device)
     return replace(gauge, data=data), stats
+
+
+def _freeze_array(arr: np.ndarray, *, dtype: Any | None = None) -> np.ndarray:
+    copy = np.array(arr, dtype=dtype if dtype is not None else arr.dtype, copy=True)
+    copy.setflags(write=False)
+    return copy
+
+
+@dataclass(frozen=True)
+class NeighborStencil:
+    r"""Immutable finite-difference reciprocal-mesh stencil and Bloch phases.
+
+    Attributes
+    ----------
+    scheme : Literal["marzari_vanderbilt", "shortest_shell"]
+        Neighbor weighting scheme: ``"marzari_vanderbilt"`` enforces
+        ``sum_b w_b b b^T = I_D`` (weights carry ``length^2`` units), whereas
+        ``"shortest_shell"`` assigns uniform dimensionless weights ``1 / N_NN``
+        over the shortest reciprocal mesh shell.
+    units : Literal["length^2", "dimensionless"]
+        Physical units carried by ``weights`` and resulting spread values.
+    b_vectors : np.ndarray
+        Cartesian displacement vectors of shape ``(n_b, D)``.
+    weights : np.ndarray
+        Stencil weights of shape ``(n_b,)``.
+    shifts : np.ndarray
+        Integer mesh shifts of shape ``(n_b, D)``.
+    neighbors : np.ndarray
+        Periodic neighbor index table of shape ``(n_b, n_k)``.
+    second_moment : np.ndarray
+        Weighted outer-product tensor ``sum_b w_b b b^T`` of shape ``(D, D)``.
+    span_rank : int
+        Numerical rank of ``second_moment`` (``D`` for full-dimensional stencils).
+    include_orbital_phase : bool
+        Whether Type-II Bloch orbital-embedding phases ``exp(-i b · tau)`` are
+        included. Setting ``False`` omits intra-cell orbital positions; while
+        still invariant under band-space gauge rotations ``U(k) -> U(k) V(k)``,
+        the spread value generally differs from the physically embedded spread.
+    orbital_phases : np.ndarray | None
+        Optional phase array ``exp(-i b · tau_alpha)`` of shape ``(n_b, n_orb)``.
+    shape : tuple[int, ...]
+        Periodic reciprocal grid shape.
+    orbital_space : HilbertSpace | None, optional
+        Orbital basis used to evaluate ``orbital_phases``.
+    momentum_space : MomentumSpace | MomentumBlockSpace | None, optional
+        Source momentum axis on which the neighbor table is indexed.
+    """
+
+    scheme: Literal["marzari_vanderbilt", "shortest_shell"]
+    units: Literal["length^2", "dimensionless"]
+    b_vectors: np.ndarray
+    weights: np.ndarray
+    shifts: np.ndarray
+    neighbors: np.ndarray
+    second_moment: np.ndarray
+    span_rank: int
+    include_orbital_phase: bool
+    orbital_phases: np.ndarray | None
+    shape: tuple[int, ...]
+    orbital_space: HilbertSpace | None = None
+    momentum_space: MomentumSpace | MomentumBlockSpace | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "b_vectors", _freeze_array(self.b_vectors, dtype=np.float64))
+        object.__setattr__(self, "weights", _freeze_array(self.weights, dtype=np.float64))
+        object.__setattr__(self, "shifts", _freeze_array(self.shifts, dtype=np.int64))
+        object.__setattr__(self, "neighbors", _freeze_array(self.neighbors, dtype=np.int64))
+        object.__setattr__(
+            self, "second_moment", _freeze_array(self.second_moment, dtype=np.float64)
+        )
+        if self.orbital_phases is not None:
+            object.__setattr__(
+                self, "orbital_phases", _freeze_array(self.orbital_phases, dtype=np.complex128)
+            )
+
+
+def build_neighbor_stencil(
+    k_space_or_tensor: Tensor | MomentumSpace | MomentumBlockSpace,
+    orbital_space: HilbertSpace | None = None,
+    *,
+    scheme: Literal["marzari_vanderbilt", "shortest_shell"] = "marzari_vanderbilt",
+    include_orbital_phase: bool = True,
+    point_group: Any | None = None,
+    time_reversal: bool = True,
+    require_full_rank: bool = False,
+) -> NeighborStencil:
+    """Build a reusable :class:`NeighborStencil` without materializing ``MomentumSpace``.
+
+    Parameters
+    ----------
+    k_space_or_tensor : Tensor | MomentumSpace | MomentumBlockSpace
+        Either a rank-3 Bloch tensor ``(k_space, orbital_space, ...)`` or a
+        momentum space directly.
+    orbital_space : HilbertSpace | None, optional
+        Orbital basis used to evaluate ``E_b = exp(-i b · tau)`` when
+        ``include_orbital_phase=True``. Inferred from ``dims[1]`` when a tensor
+        is passed and ``orbital_space`` is omitted.
+    scheme : {"marzari_vanderbilt", "shortest_shell"}, default="marzari_vanderbilt"
+        Weighting scheme. Note that ``"marzari_vanderbilt"`` returns ``weights``
+        in units of ``length^2``, whereas ``"shortest_shell"`` returns
+        dimensionless ``1 / N_NN`` weights.
+    include_orbital_phase : bool, default=True
+        Include Type-II intra-cell orbital embedding ``exp(-i b · tau_alpha)``.
+        Omitting it (``False``) drops sublattice positions and generally yields
+        a different numerical spread when orbitals sit at distinct offsets.
+    point_group : Any | None, optional
+        Symmetry group that the finite-difference stencil must remain closed under.
+    time_reversal : bool, default=True
+        Whether the stencil must be inversion-symmetric (``-b`` paired with ``b``).
+    require_full_rank : bool, default=False
+        When ``scheme="shortest_shell"``, raise ``ValueError`` if ``span_rank < D``
+        instead of emitting a ``RuntimeWarning``.
+    """
+    if scheme not in ("marzari_vanderbilt", "shortest_shell"):
+        raise ValueError(
+            f"scheme must be 'marzari_vanderbilt' or 'shortest_shell', got {scheme!r}."
+        )
+    if not isinstance(include_orbital_phase, bool):
+        raise TypeError(
+            f"include_orbital_phase must be a bool, got {include_orbital_phase!r}"
+        )
+
+    if isinstance(k_space_or_tensor, Tensor):
+        if k_space_or_tensor.rank() < 2:
+            raise ValueError(
+                f"Expected tensor of rank >= 2, got rank {k_space_or_tensor.rank()}."
+            )
+        k_axis: Any = k_space_or_tensor.dims[0]
+        eff_orb: Any = (
+            k_space_or_tensor.dims[1] if orbital_space is None else orbital_space
+        )
+    else:
+        k_axis = k_space_or_tensor
+        eff_orb = orbital_space
+
+    fractions, reciprocal = _space_mesh(k_axis)
+    fractions = np.mod(np.asarray(fractions, dtype=float), 1.0)
+    lattice = reciprocal.lattice
+    boundaries = lattice.boundaries
+    if not isinstance(boundaries, PeriodicBoundary) or not boundaries.basis.is_diagonal():
+        raise ValueError(
+            "build_neighbor_stencil requires diagonal periodic lattice boundaries "
+            "aligned with reciprocal.lattice.shape (sheared cells are unsupported)."
+        )
+    shape = _diagonal_periods(reciprocal)
+    if shape is None:
+        shape = tuple(int(size) for size in lattice.shape)
+    basis = np.array(reciprocal.basis.evalf(), dtype=float)
+    dimension = len(shape)
+
+    scaled = fractions * np.asarray(shape, dtype=float)
+    if not np.allclose(scaled, np.rint(scaled), rtol=0.0, atol=1e-6):
+        raise ValueError(
+            "build_neighbor_stencil requires a rectangular periodic momentum grid "
+            "aligned with reciprocal.lattice.shape."
+        )
+    if int(fractions.shape[0]) != int(math.prod(shape)):
+        raise ValueError("Momentum points do not form a complete reciprocal grid.")
+
+    if scheme == "marzari_vanderbilt":
+        b_vectors, weights, shifts = finite_difference_neighbors(
+            basis, shape, point_group, time_reversal=time_reversal
+        )
+        units: Literal["length^2", "dimensionless"] = "length^2"
+    else:
+        b_vectors, weights, shifts = shortest_shell_neighbors(
+            basis,
+            shape,
+            point_group,
+            time_reversal=time_reversal,
+            require_full_rank=require_full_rank,
+        )
+        units = "dimensionless"
+
+    grid = _mesh_index(fractions, shape)
+    neighbors = _neighbor_table(grid, shifts, shape)
+    second_moment, span_rank = _second_moment_rank(b_vectors, weights, dimension)
+
+    orbital_phases: np.ndarray | None = None
+    stored_orb_space: HilbertSpace | None = None
+    if include_orbital_phase:
+        if not isinstance(eff_orb, HilbertSpace):
+            raise TypeError(
+                "include_orbital_phase=True requires a HilbertSpace orbital_space "
+                f"(got {type(eff_orb).__name__})."
+            )
+        positions = _orbital_positions(eff_orb, lattice)
+        orbital_phases = np.exp(-1j * (b_vectors @ positions.T))
+        stored_orb_space = eff_orb
+
+    return NeighborStencil(
+        scheme=scheme,
+        units=units,
+        b_vectors=b_vectors,
+        weights=weights,
+        shifts=shifts,
+        neighbors=neighbors,
+        second_moment=second_moment,
+        span_rank=span_rank,
+        include_orbital_phase=include_orbital_phase,
+        orbital_phases=orbital_phases,
+        shape=shape,
+        orbital_space=stored_orb_space,
+        momentum_space=k_axis,
+    )
+
+
+def gauge_invariant_spread(
+    target: Tensor,
+    *,
+    stencil: NeighborStencil | None = None,
+    input_kind: Literal["frame", "projector"] = "frame",
+    scheme: Literal["marzari_vanderbilt", "shortest_shell"] = "marzari_vanderbilt",
+    include_orbital_phase: bool = True,
+    point_group: Any | None = None,
+    time_reversal: bool = True,
+    require_full_rank: bool = False,
+    n_bands: int | None = None,
+    check_orthonormal: bool = False,
+    chunk_k: int | None = None,
+) -> Tensor:
+    r"""Evaluate the gauge-invariant Marzari--Vanderbilt or shortest-shell spread ``Omega_I``.
+
+    When ``input_kind="frame"``, computes
+
+    .. math::
+        \Omega_I = \sum_{\mathbf{b}} w_{\mathbf{b}} \left(
+            N - \frac{1}{N_k} \sum_{\mathbf{k}}
+            \|U(\mathbf{k})^\dagger E_{\mathbf{b}} U(\mathbf{k}+\mathbf{b})\|_F^2
+        \right)
+
+    streaming over neighbors without materializing dense
+    ``(N_k, N_orb, N_orb)`` projectors, while preserving PyTorch autograd.
+    When ``input_kind="projector"``, evaluates
+    ``sum_b w_b (N - (1/N_k) sum_k Re Tr[P(k)^H E_b P(k+b) E_b^H])``.
+
+    See :class:`NeighborStencil` for unit conventions (``length^2`` for MV vs
+    dimensionless for ``shortest_shell``) and orbital-embedding semantics.
+    """
+    if not isinstance(target, Tensor):
+        raise TypeError(f"target must be a qten Tensor, got {type(target).__name__}.")
+    if target.rank() != 3:
+        raise ValueError(
+            f"gauge_invariant_spread expects a rank-3 Tensor (k, orb, band/orb), got rank {target.rank()}."
+        )
+    if input_kind not in ("frame", "projector"):
+        raise ValueError(
+            f"input_kind must be 'frame' or 'projector', got {input_kind!r}."
+        )
+    if not isinstance(check_orthonormal, bool):
+        raise TypeError(
+            f"check_orthonormal must be a bool, got {check_orthonormal!r}"
+        )
+    if chunk_k is not None:
+        if isinstance(chunk_k, bool) or not isinstance(chunk_k, int) or chunk_k < 1:
+            raise ValueError(f"chunk_k must be a positive int or None, got {chunk_k!r}.")
+    if n_bands is not None:
+        if isinstance(n_bands, bool) or not isinstance(n_bands, int) or n_bands < 1:
+            raise ValueError(f"n_bands must be a positive int or None, got {n_bands!r}.")
+
+    work_tensor = (
+        _align_square_operator(target, "gauge_invariant_spread")
+        if input_kind == "projector"
+        else target
+    )
+    if not isinstance(work_tensor.dims[1], HilbertSpace):
+        raise TypeError(
+            "gauge_invariant_spread requires a HilbertSpace on axis 1, "
+            f"got {type(work_tensor.dims[1]).__name__}."
+        )
+
+    eff_stencil = (
+        build_neighbor_stencil(
+            work_tensor,
+            work_tensor.dims[1],
+            scheme=scheme,
+            include_orbital_phase=include_orbital_phase,
+            point_group=point_group,
+            time_reversal=time_reversal,
+            require_full_rank=require_full_rank,
+        )
+        if stencil is None
+        else stencil
+    )
+    if not isinstance(eff_stencil, NeighborStencil):
+        raise TypeError(
+            f"stencil must be a NeighborStencil or None, got {type(eff_stencil).__name__}."
+        )
+    if eff_stencil.momentum_space is not None:
+        k_target = work_tensor.dims[0]
+        k_stencil = eff_stencil.momentum_space
+        if not (type(k_target) is type(k_stencil) and k_target == k_stencil):
+            if not isinstance(k_target, (MomentumSpace, MomentumBlockSpace)):
+                raise ValueError(
+                    "gauge_invariant_spread: target axis 0 does not match stencil momentum_space."
+                )
+            f_target, lat_target = _space_mesh(k_target)
+            f_stencil, lat_stencil = _space_mesh(k_stencil)
+            if (
+                lat_target != lat_stencil
+                or f_target.shape != f_stencil.shape
+                or not np.allclose(
+                    np.mod(f_target, 1.0),
+                    np.mod(f_stencil, 1.0),
+                    atol=1e-9,
+                    rtol=0.0,
+                )
+            ):
+                raise ValueError(
+                    "gauge_invariant_spread: target momentum space does not match "
+                    "stencil momentum_space."
+                )
+    if (
+        eff_stencil.orbital_phases is not None
+        and eff_stencil.orbital_space is not None
+        and work_tensor.dims[1] != eff_stencil.orbital_space
+    ):
+        if not same_rays(work_tensor.dims[1], eff_stencil.orbital_space):
+            raise ValueError(
+                "gauge_invariant_spread: orbital axis does not match stencil orbital_space."
+            )
+        work_tensor = work_tensor.align(1, eff_stencil.orbital_space)
+        if input_kind == "projector":
+            work_tensor = _align_square_operator(work_tensor, "gauge_invariant_spread")
+
+    data = work_tensor.data
+    n_k, n_orb, n_last = int(data.shape[0]), int(data.shape[1]), int(data.shape[2])
+    if n_k == 0:
+        raise ValueError("gauge_invariant_spread requires a non-empty momentum mesh.")
+    if input_kind == "frame":
+        if n_bands is not None and n_bands != n_last:
+            raise ValueError(
+                f"n_bands ({n_bands}) must match the frame column count ({n_last})."
+            )
+    else:
+        if n_bands is not None and n_bands > n_orb:
+            raise ValueError(
+                f"n_bands ({n_bands}) cannot exceed the orbital dimension ({n_orb})."
+            )
+    if eff_stencil.neighbors.shape != (eff_stencil.weights.shape[0], n_k):
+        raise ValueError(
+            f"Stencil neighbor table shape {eff_stencil.neighbors.shape} does not match "
+            f"(n_b, n_k)=({eff_stencil.weights.shape[0]}, {n_k})."
+        )
+    if eff_stencil.orbital_phases is not None and eff_stencil.orbital_phases.shape != (
+        eff_stencil.weights.shape[0],
+        n_orb,
+    ):
+        raise ValueError(
+            f"Stencil orbital_phases shape {eff_stencil.orbital_phases.shape} does not match "
+            f"(n_b, n_orb)=({eff_stencil.weights.shape[0]}, {n_orb})."
+        )
+
+    need_complex = data.is_complex() or (eff_stencil.orbital_phases is not None)
+    calc_dtype = torch.complex128 if need_complex else torch.float64
+    work = data if data.dtype == calc_dtype else data.to(dtype=calc_dtype)
+
+    if check_orthonormal:
+        if input_kind == "frame":
+            gram = torch.matmul(work.mH, work)
+            ident = torch.eye(n_last, dtype=calc_dtype, device=work.device)
+            ortho_err = float((gram - ident).abs().amax().item())
+            if not math.isfinite(ortho_err) or ortho_err > _UNITARY_TOL:
+                raise ValueError(
+                    f"Input frame is not orthonormal (max |U^H U - I| = {ortho_err:.3e})."
+                )
+        else:
+            herm_err = float((work - work.mH).abs().amax().item())
+            idem_err = float((torch.matmul(work, work) - work).abs().amax().item())
+            if (
+                not math.isfinite(herm_err)
+                or not math.isfinite(idem_err)
+                or herm_err > _UNITARY_TOL
+                or idem_err > _UNITARY_TOL
+            ):
+                raise ValueError(
+                    "Input projector is not Hermitian idempotent "
+                    f"(herm_err={herm_err:.3e}, idem_err={idem_err:.3e})."
+                )
+            if n_bands is not None:
+                tr_k = torch.diagonal(work, dim1=-2, dim2=-1).real.sum(dim=-1)
+                tr_err = float((tr_k - float(n_bands)).abs().amax().item())
+                if not math.isfinite(tr_err) or tr_err > _UNITARY_TOL * max(n_orb, 1):
+                    raise ValueError(
+                        f"Input projector trace deviates from n_bands={n_bands} by {tr_err:.3e}."
+                    )
+
+    nb_tensor = torch.from_numpy(
+        np.array(eff_stencil.neighbors, dtype=np.int64, copy=True)
+    ).to(device=work.device)
+    eb_tensor = (
+        torch.from_numpy(
+            np.array(eff_stencil.orbital_phases, dtype=np.complex128, copy=True)
+        ).to(dtype=calc_dtype, device=work.device)
+        if eff_stencil.orbital_phases is not None
+        else None
+    )
+
+    step = n_k if chunk_k is None else chunk_k
+    ov_total = torch.zeros((), dtype=torch.float64, device=work.device)
+    n_b = int(eff_stencil.weights.shape[0])
+
+    for b_idx in range(n_b):
+        w_b = float(eff_stencil.weights[b_idx])
+        eb = eb_tensor[b_idx] if eb_tensor is not None else None
+        for k0 in range(0, n_k, step):
+            k1 = min(k0 + step, n_k)
+            nb_chunk = nb_tensor[b_idx, k0:k1]
+            loc = work[k0:k1]
+            nbr = work[nb_chunk]
+            if input_kind == "frame":
+                if eb is not None:
+                    nbr = nbr * eb.unsqueeze(0).unsqueeze(-1)
+                ov = torch.matmul(loc.mH, nbr)
+                frob = (
+                    ov.real.square().sum() + ov.imag.square().sum()
+                    if ov.is_complex()
+                    else ov.square().sum()
+                )
+            else:
+                if eb is not None:
+                    nbr = nbr * eb.unsqueeze(0).unsqueeze(-1) * eb.conj().unsqueeze(0).unsqueeze(-2)
+                frob = (loc.conj() * nbr).real.sum()
+            ov_total = ov_total + w_b * frob
+
+    if n_bands is not None:
+        rank_eff: torch.Tensor | float = float(n_bands)
+    elif input_kind == "frame":
+        rank_eff = float(n_last)
+    else:
+        rank_eff = torch.diagonal(work, dim1=-2, dim2=-1).real.sum() / float(n_k)
+
+    weight_sum = float(np.sum(eff_stencil.weights))
+    omega_i = weight_sum * rank_eff - ov_total / float(n_k)
+    return Tensor(data=omega_i, dims=())

@@ -609,7 +609,7 @@ def interstitial_centers(region: tuple[OffsetType, ...]) -> tuple[OffsetType, ..
     from nearby sites. A candidate is retained when its defining sites are
     equidistant from the center and no input point lies strictly closer. This
     recovers square-lattice plaquette centers and also produces non-trivial
-    void centers for lattices such as diamond.
+    interstitial centers for multi-sublattice 3D crystals.
 
     Parameters
     ----------

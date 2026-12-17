@@ -15,6 +15,7 @@ from qten.geometries.fourier import (
     fourier_restrict_columns,
     fourier_sandwich,
     fourier_transform,
+    prepare_fourier_apply,
     real_space_operator,
     region_restrict,
     region_transfer,
@@ -406,3 +407,90 @@ def test_sparse_fourier_falls_back_on_an_irregular_mesh():
         )
         < 1e-13
     )
+
+
+def test_prepare_fourier_apply_and_fourier_apply_extensions(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    basis = ImmutableDenseMatrix([[1, 0], [0, 1]])
+    lat = Lattice(
+        basis=basis,
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(4, 3)),
+        unit_cell={
+            "a": ImmutableDenseMatrix([0, 0]),
+            "b": ImmutableDenseMatrix([sy.Rational(1, 2), 0]),
+        },
+    )
+    k_space = brillouin_zone(lat.dual)
+    sites = list(lat.cartes())
+    region = HilbertSpace.new([_mode(site, "s") for site in sites])
+    bloch = HilbertSpace.new([_mode(lat.at("a"), "s"), _mode(lat.at("b"), "s")])
+    dense_ft = fourier_transform(k_space, bloch, region)
+
+    plan = prepare_fourier_apply(k_space, bloch, region)
+    rng = np.random.default_rng(11)
+
+    # 1. Single-column seeds, multi-column seeds, explicit dtype, and small chunk_k
+    for n_col in (1, 3):
+        values = rng.normal(size=(region.dim, n_col)) + 1j * rng.normal(
+            size=(region.dim, n_col)
+        )
+        col_space = IndexSpace.linear(n_col)
+        seeds = Tensor(
+            data=torch.tensor(values, dtype=torch.complex128),
+            dims=(region, col_space),
+        )
+        ref = dense_ft @ seeds
+
+        out_plan = plan.apply(seeds, chunk_k=2, dtype=torch.complex128)
+        assert out_plan.dims == ref.dims
+        assert _max_abs(out_plan.data, ref.data) < 1e-13
+
+        out_mat = plan.apply_matrix(seeds.data, chunk_k=2, dtype=torch.complex128)
+        assert _max_abs(out_mat, ref.data) < 1e-13
+
+        out_wrap = fourier_apply(
+            k_space, bloch, seeds, chunk_k=2, dtype=torch.complex128
+        )
+        assert out_wrap.dims == ref.dims
+        assert _max_abs(out_wrap.data, ref.data) < 1e-13
+
+    # 2. Slice and LongTensor k-point selection do not materialize MomentumSpace
+    values3 = rng.normal(size=(region.dim, 2)) + 1j * rng.normal(size=(region.dim, 2))
+    seeds3 = Tensor(
+        data=torch.tensor(values3, dtype=torch.complex128),
+        dims=(region, IndexSpace.linear(2)),
+    )
+    ref3 = (dense_ft @ seeds3).data
+
+    sl = slice(1, 9, 2)
+    out_sl = plan.apply(seeds3, indices=sl, chunk_k=2)
+    assert isinstance(out_sl.dims[0], IndexSpace)
+    assert out_sl.dims[0].dim == 4
+    assert _max_abs(out_sl.data, ref3[sl]) < 1e-13
+
+    idx_t = torch.tensor([0, 5, 11], dtype=torch.long)
+    out_idx = fourier_apply(k_space, bloch, seeds3, indices=idx_t, chunk_k=2)
+    assert isinstance(out_idx.dims[0], IndexSpace)
+    assert out_idx.dims[0].dim == 3
+    assert _max_abs(out_idx.data, ref3[idx_t]) < 1e-13
+
+    # 3. Permuted/reordered region_space aligns cleanly
+    perm_order = list(reversed(list(region.elements())))
+    perm_region = HilbertSpace.new(perm_order)
+    perm_seeds = seeds3.align(0, perm_region)
+    out_perm = plan.apply(perm_seeds, chunk_k=3)
+    assert _max_abs(out_perm.data, ref3) < 1e-13
+
+    # 4. Empty region edge case
+    empty_region = HilbertSpace.new([])
+    empty_plan = prepare_fourier_apply(k_space, bloch, empty_region)
+    empty_seeds = Tensor(
+        data=torch.zeros((0, 2), dtype=torch.complex128),
+        dims=(empty_region, IndexSpace.linear(2)),
+    )
+    out_empty = empty_plan.apply(empty_seeds)
+    assert out_empty.data.shape == (k_space.dim, bloch.dim, 2)
+    assert float(out_empty.data.abs().max()) == 0.0
+

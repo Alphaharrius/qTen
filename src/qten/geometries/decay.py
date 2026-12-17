@@ -239,7 +239,7 @@ def window_overshoot(
     coarse_window: Sequence[float],
     fine_window: Sequence[float],
 ) -> float:
-    """How far the upscaled window extends outside the coarse courier window.
+    """How far the upscaled window extends outside the coarse reference window.
 
     Both edges are added. This is the Gibbs overshoot that tracks the ``d > 4``
     hopping tail.

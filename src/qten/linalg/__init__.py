@@ -19,6 +19,24 @@ Decompositions
   QR factorization.
 - [`lowdin_orthonormalize`][qten.linalg.orthogonalize.lowdin_orthonormalize]
   Symmetric orthonormalization of matrix columns.
+- [`lowdin_join`][qten.linalg.orthogonalize.lowdin_join]
+  Fast joint Lowdin orthonormalization for near-orthogonal block pairs.
+- [`schur_complement`][qten.linalg.schur.schur_complement]
+  General block Schur complement via linear solves.
+- [`solve`][qten.linalg.ops.solve]
+  Batched linear system solver ``A X = B`` with dtype promotion.
+- [`project`][qten.linalg.ops.project]
+  Sandwiched operator projection ``L† H R``.
+- [`hermitize`][qten.linalg.ops.hermitize]
+  Hermitian symmetrization along the final two axes.
+- [`diagonal_shift`][qten.linalg.ops.diagonal_shift]
+  Scalar identity shift along the final two square axes.
+- [`trace`][qten.linalg.ops.trace]
+  Matrix trace over the final two square axes.
+- [`traceless`][qten.linalg.ops.traceless]
+  Trace-removed operator along the final two square axes.
+- [`isfinite`][qten.linalg.ops.isfinite]
+  Element-wise finiteness predicate preserving symbolic dims.
 - [`svd`][qten.linalg.decompose.svd]
   Singular value decomposition.
 - [`svdvals`][qten.linalg.decompose.svdvals]
@@ -47,7 +65,20 @@ from .decompose import (
     svd as svd,
     svdvals as svdvals,
 )
-from .orthogonalize import lowdin_orthonormalize as lowdin_orthonormalize
+from .ops import (
+    diagonal_shift as diagonal_shift,
+    hermitize as hermitize,
+    isfinite as isfinite,
+    project as project,
+    solve as solve,
+    trace as trace,
+    traceless as traceless,
+)
+from .orthogonalize import (
+    lowdin_join as lowdin_join,
+    lowdin_orthonormalize as lowdin_orthonormalize,
+)
+from .schur import schur_complement as schur_complement
 from .tensors import (
     atan2 as atan2,
     clamp as clamp,

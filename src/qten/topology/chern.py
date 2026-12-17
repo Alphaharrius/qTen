@@ -60,6 +60,7 @@ integer only as the momentum mesh is refined.
 """
 
 from dataclasses import dataclass
+import math
 from typing import Literal, overload, TypedDict
 import warnings
 
@@ -72,6 +73,7 @@ from ..geometries import PeriodicBoundary, ReciprocalLattice
 from ..linalg.decompose import eigh
 from ..linalg.tensors import Tensor
 from ..symbolics import HilbertSpace, IndexSpace, MomentumSpace
+from ..symbolics.state_space import _diagonal_periods
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,159 @@ def _diagonal_chern_index(
     return order, tuple(neighbors)
 
 
+def _momentum_mesh_indexing(
+    k_space: MomentumSpace,
+    *,
+    device: torch.device,
+    require_diagonal: bool = False,
+) -> tuple[torch.Tensor, tuple[torch.Tensor, ...], tuple[int, ...], int]:
+    """Canonical ordering and primitive forward-neighbor tables for ``k_space``."""
+    if k_space.dim == 0:
+        raise ValueError("The momentum grid must not be empty.")
+    coords = np.asarray(k_space.fractional_coords(), dtype=np.float64)
+    momentum_dim = int(coords.shape[1])
+    if momentum_dim not in (1, 2, 3):
+        raise ValueError(
+            "A one-, two-, or three-dimensional momentum grid is required."
+        )
+
+    reciprocal_lattice = k_space.extract(ReciprocalLattice)
+    direct_boundary = reciprocal_lattice.lattice.boundaries
+    if not isinstance(direct_boundary, PeriodicBoundary):
+        raise ValueError("The momentum grid requires periodic lattice boundaries.")
+    dual_boundary = PeriodicBoundary(ImmutableDenseMatrix(direct_boundary.basis.T))
+    diag_periods = _diagonal_periods(reciprocal_lattice)
+    grid_shape = (
+        diag_periods
+        if diag_periods is not None
+        else tuple(int(size) for size in reciprocal_lattice.lattice.shape)
+    )
+    diagonal = _diagonal_chern_index(coords, direct_boundary, grid_shape)
+
+    def rep_key(rep: ImmutableDenseMatrix) -> tuple[sy.Expr, ...]:
+        return tuple(sy.sympify(rep[i, 0]) for i in range(rep.rows))
+
+    if diagonal is None:
+        if require_diagonal:
+            raise ValueError(
+                "A rectangular periodic reciprocal mesh matching lattice.shape is required."
+            )
+        momenta = k_space.elements()
+        representative_to_index: dict[tuple[sy.Expr, ...], int] = {}
+        for row, momentum in enumerate(momenta):
+            integer_rep = ImmutableDenseMatrix(direct_boundary.basis.T @ momentum.rep)
+            if any(not sy.sympify(value).is_integer for value in integer_rep):
+                raise ValueError(
+                    "Momentum grid contains a point outside the reciprocal quotient."
+                )
+            key = rep_key(dual_boundary.wrap(integer_rep))
+            if key in representative_to_index:
+                raise ValueError(f"Duplicate momentum quotient representative {key}.")
+            representative_to_index[key] = row
+
+        canonical_reps = dual_boundary.representatives()
+        if len(representative_to_index) != len(canonical_reps) or any(
+            rep_key(rep) not in representative_to_index for rep in canonical_reps
+        ):
+            raise ValueError("Momentum points do not form a complete reciprocal grid.")
+        canonical_position = {
+            rep_key(rep): position for position, rep in enumerate(canonical_reps)
+        }
+        canonical_indices = torch.tensor(
+            [representative_to_index[rep_key(rep)] for rep in canonical_reps],
+            dtype=torch.long,
+            device=device,
+        )
+        neighbor_lists = tuple(
+            [rep_key(dual_boundary.wrap(rep + unit)) for rep in canonical_reps]
+            for unit in (
+                ImmutableDenseMatrix(
+                    [int(component == direction) for component in range(momentum_dim)]
+                )
+                for direction in range(momentum_dim)
+            )
+        )
+        neighbors = tuple(
+            torch.tensor(
+                [canonical_position[key] for key in keys],
+                dtype=torch.long,
+                device=device,
+            )
+            for keys in neighbor_lists
+        )
+        return canonical_indices, neighbors, grid_shape, momentum_dim
+
+    order, neighbor_rows = diagonal
+    canonical_indices = torch.as_tensor(order, dtype=torch.long, device=device)
+    neighbors = tuple(
+        torch.as_tensor(row, dtype=torch.long, device=device)
+        for row in neighbor_rows
+    )
+    return canonical_indices, neighbors, grid_shape, momentum_dim
+
+
+def _singularity_and_min_sv_from_overlaps(
+    mat_flat: torch.Tensor,
+    log_flat: torch.Tensor,
+    *,
+    singular_tol: float,
+    ortho_slack: float,
+) -> tuple[torch.Tensor, float]:
+    """Identify singular overlaps ``sigma_min < singular_tol`` and exact min singular value."""
+    n_links = int(log_flat.numel())
+    if n_links == 0:
+        return torch.zeros(0, dtype=torch.bool, device=log_flat.device), float("nan")
+
+    finite = torch.isfinite(log_flat)
+    if bool(finite.any()):
+        safe_log = torch.where(
+            finite, log_flat, torch.full_like(log_flat, float("inf"))
+        )
+        worst_idx = int(torch.argmin(safe_log).item())
+        s0 = float(torch.linalg.svdvals(mat_flat[worst_idx])[-1].item())
+        if not math.isfinite(s0):
+            s0 = 0.0
+        cutoff = math.log(max(max(s0, singular_tol), 1e-300)) + ortho_slack
+        cand_mask = (~finite) | (log_flat <= cutoff)
+        cand_mask[worst_idx] = True
+    else:
+        cand_mask = torch.ones(n_links, dtype=torch.bool, device=mat_flat.device)
+
+    cand_sv = torch.linalg.svdvals(mat_flat[cand_mask])[:, -1].real
+    cand_bad = (~torch.isfinite(cand_sv)) | (cand_sv < singular_tol)
+    sing_flat = torch.zeros(n_links, dtype=torch.bool, device=mat_flat.device)
+    sing_flat[cand_mask] = cand_bad
+    if bool(torch.isnan(cand_sv).any()):
+        min_sv = float("nan")
+    elif bool((~torch.isfinite(cand_sv)).any()):
+        min_sv = 0.0
+    else:
+        min_sv = float(cand_sv.min().item())
+    return sing_flat, min_sv
+
+
+def _fhs_links_and_singularity(
+    left: torch.Tensor,
+    right: torch.Tensor,
+    *,
+    singular_tol: float,
+    ortho_slack: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    """Compute FHS link phases via ``slogdet`` and link singularity via ``sigma_min``."""
+    left_c = left if left.dtype == torch.complex128 else left.to(dtype=torch.complex128)
+    right_c = right if right.dtype == torch.complex128 else right.to(dtype=torch.complex128)
+    overlap = left_c.mH @ right_c
+    sign, logabsdet = torch.linalg.slogdet(overlap)
+    orig_shape = logabsdet.shape
+    n_band = int(overlap.shape[-1])
+    mat_flat = overlap.reshape(-1, n_band, n_band)
+    log_flat = logabsdet.reshape(-1).to(dtype=torch.float64)
+    sing_flat, min_sv = _singularity_and_min_sv_from_overlaps(
+        mat_flat, log_flat, singular_tol=singular_tol, ortho_slack=ortho_slack
+    )
+    return sign, logabsdet, sing_flat.reshape(orig_shape), min_sv
+
+
 def _topology_grid(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None,
@@ -158,77 +313,9 @@ def _topology_grid(
         raise ValueError("n_occupied must lie strictly between 0 and n_bands.")
 
     k_space = bloch_hamiltonian.dims[0]
-    if k_space.dim == 0:
-        raise ValueError("The momentum grid must not be empty.")
-    coords = np.asarray(k_space.fractional_coords(), dtype=np.float64)
-    momentum_dim = int(coords.shape[1])
-    if momentum_dim not in (1, 2, 3):
-        raise ValueError(
-            "A one-, two-, or three-dimensional momentum grid is required."
-        )
-
-    reciprocal_lattice = k_space.extract(ReciprocalLattice)
-    direct_boundary = reciprocal_lattice.lattice.boundaries
-    if not isinstance(direct_boundary, PeriodicBoundary):
-        raise ValueError("The momentum grid requires periodic lattice boundaries.")
-    dual_boundary = PeriodicBoundary(ImmutableDenseMatrix(direct_boundary.basis.T))
-    grid_shape = tuple(int(size) for size in reciprocal_lattice.lattice.shape)
-    diagonal = _diagonal_chern_index(coords, direct_boundary, grid_shape)
-
-    def rep_key(rep: ImmutableDenseMatrix) -> tuple[sy.Expr, ...]:
-        return tuple(sy.sympify(rep[i, 0]) for i in range(rep.rows))
-
-    if diagonal is None:
-        momenta = k_space.elements()
-        representative_to_index: dict[tuple[sy.Expr, ...], int] = {}
-        for row, momentum in enumerate(momenta):
-            integer_rep = ImmutableDenseMatrix(direct_boundary.basis.T @ momentum.rep)
-            if any(not sy.sympify(value).is_integer for value in integer_rep):
-                raise ValueError(
-                    "Momentum grid contains a point outside the reciprocal quotient."
-                )
-            key = rep_key(dual_boundary.wrap(integer_rep))
-            if key in representative_to_index:
-                raise ValueError(f"Duplicate momentum quotient representative {key}.")
-            representative_to_index[key] = row
-
-        canonical_reps = dual_boundary.representatives()
-        if len(representative_to_index) != len(canonical_reps) or any(
-            rep_key(rep) not in representative_to_index for rep in canonical_reps
-        ):
-            raise ValueError("Momentum points do not form a complete reciprocal grid.")
-        canonical_position = {
-            rep_key(rep): position for position, rep in enumerate(canonical_reps)
-        }
-        canonical_indices = torch.tensor(
-            [representative_to_index[rep_key(rep)] for rep in canonical_reps],
-            dtype=torch.long,
-            device=data.device,
-        )
-        neighbor_lists = tuple(
-            [rep_key(dual_boundary.wrap(rep + unit)) for rep in canonical_reps]
-            for unit in (
-                ImmutableDenseMatrix(
-                    [int(component == direction) for component in range(momentum_dim)]
-                )
-                for direction in range(momentum_dim)
-            )
-        )
-        neighbors = tuple(
-            torch.tensor(
-                [canonical_position[key] for key in keys],
-                dtype=torch.long,
-                device=data.device,
-            )
-            for keys in neighbor_lists
-        )
-    else:
-        order, neighbor_rows = diagonal
-        canonical_indices = torch.as_tensor(order, dtype=torch.long, device=data.device)
-        neighbors = tuple(
-            torch.as_tensor(row, dtype=torch.long, device=data.device)
-            for row in neighbor_rows
-        )
+    canonical_indices, neighbors, _grid_shape, _momentum_dim = _momentum_mesh_indexing(
+        k_space, device=data.device, require_diagonal=False
+    )
 
     decomposition = eigh(bloch_hamiltonian)
     energies = decomposition.eigenvalues.data
@@ -555,19 +642,26 @@ def _discrete_chern_number(
     if grid.momentum_dim != 2:
         raise ValueError("The first Chern number requires a two-dimensional grid.")
 
-    def link(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
-        determinant = torch.linalg.det(left.conj().transpose(-2, -1) @ right)
-        magnitude = determinant.abs()
-        if bool((magnitude < 1e-14).any()):
-            raise RuntimeError(
-                "A neighboring occupied-subspace overlap is singular; "
-                "increase the momentum-grid resolution."
-            )
-        return determinant / magnitude
-
     neighbor_x, neighbor_y = grid.neighbors
-    link_x = link(grid.occupied, grid.occupied[neighbor_x])
-    link_y = link(grid.occupied, grid.occupied[neighbor_y])
+    n_band = int(grid.occupied.shape[-1])
+    ortho_tol_eff = (
+        1e-10
+        if grid.occupied.dtype in (torch.float64, torch.complex128)
+        else 1e-4
+    )
+    slack = max(0, n_band - 1) * math.log1p(ortho_tol_eff) + 1e-5
+    link_x, _lx_log, sing_x, _lx_sv = _fhs_links_and_singularity(
+        grid.occupied, grid.occupied[neighbor_x], singular_tol=1e-14, ortho_slack=slack
+    )
+    link_y, _ly_log, sing_y, _ly_sv = _fhs_links_and_singularity(
+        grid.occupied, grid.occupied[neighbor_y], singular_tol=1e-14, ortho_slack=slack
+    )
+    if bool((sing_x | sing_y).any()):
+        raise RuntimeError(
+            "A neighboring occupied-subspace overlap is singular; "
+            "increase the momentum-grid resolution."
+        )
+
     plaquette = link_x * link_y[neighbor_x] * link_x[neighbor_y].conj() * link_y.conj()
     canonical_flux = torch.angle(plaquette)
     ordered_flux = torch.empty_like(canonical_flux)
@@ -579,6 +673,321 @@ def _discrete_chern_number(
         "nearest_integer": int(np.rint(chern)),
         "direct_gap": grid.direct_gap,
         "berry_flux": flux,
+    }
+
+
+class FrameFHSResult(TypedDict):
+    """Result of :func:`frame_chern_number` using the discrete FHS construction."""
+
+    chern: float
+    nearest_integer: int | None
+    berry_flux: Tensor
+    min_link_singular_value: float
+    min_link_logabsdet: float
+    has_singular_links: bool
+
+
+class SliceChernResult(TypedDict):
+    """Result of :func:`slice_chern_numbers` on a 3D orthonormal frame."""
+
+    axis: int
+    plane_axes: tuple[int, int]
+    grid_shape: tuple[int, int, int]
+    cherns: np.ndarray
+    nearest_integers: tuple[int | None, ...]
+    berry_flux: Tensor
+    min_link_singular_value: np.ndarray
+    min_link_logabsdet: np.ndarray
+    singular_slices: np.ndarray
+    canonical_order: np.ndarray
+
+
+def _validate_frame_inputs(
+    frame: Tensor,
+    *,
+    singular_tol: float,
+    on_singular: Literal["raise", "nan"],
+    orthonormality_tol: float,
+    fn_name: str,
+) -> tuple[torch.Tensor, MomentumSpace, float]:
+    if not isinstance(frame, Tensor):
+        raise TypeError(f"{fn_name}: frame must be a qten Tensor, got {type(frame).__name__}.")
+    if frame.rank() != 3:
+        raise ValueError(
+            f"{fn_name} expects a rank-3 Tensor (MomentumSpace, HilbertSpace, band), got rank {frame.rank()}."
+        )
+    if not isinstance(frame.dims[0], MomentumSpace):
+        raise TypeError(f"{fn_name}: dims[0] must be a MomentumSpace.")
+    if not isinstance(frame.dims[1], HilbertSpace):
+        raise TypeError(f"{fn_name}: dims[1] must be a HilbertSpace.")
+    if isinstance(singular_tol, bool) or not isinstance(singular_tol, (int, float)):
+        raise TypeError(f"singular_tol must be a real number, got {singular_tol!r}")
+    if not math.isfinite(float(singular_tol)) or float(singular_tol) <= 0.0:
+        raise ValueError(f"singular_tol must be positive and finite, got {singular_tol!r}")
+    if on_singular not in ("raise", "nan"):
+        raise ValueError(f"on_singular must be 'raise' or 'nan', got {on_singular!r}")
+    if isinstance(orthonormality_tol, bool) or not isinstance(
+        orthonormality_tol, (int, float)
+    ):
+        raise TypeError(
+            f"orthonormality_tol must be a real number, got {orthonormality_tol!r}"
+        )
+    if not math.isfinite(float(orthonormality_tol)) or float(orthonormality_tol) <= 0.0:
+        raise ValueError(
+            f"orthonormality_tol must be positive and finite, got {orthonormality_tol!r}"
+        )
+
+    data = frame.data
+    if data.dtype == torch.bool:
+        raise TypeError(f"{fn_name}: boolean frames are not supported.")
+    work = data.to(dtype=torch.complex128 if data.is_complex() else torch.float64)
+    n_k, n_orb, n_band = int(work.shape[0]), int(work.shape[1]), int(work.shape[2])
+    if n_k == 0:
+        raise ValueError(f"{fn_name}: the momentum grid must not be empty.")
+    if not (0 < n_band <= n_orb):
+        raise ValueError(
+            f"{fn_name}: frame band count ({n_band}) must satisfy 0 < n_band <= n_orb ({n_orb})."
+        )
+    gram = torch.matmul(work.mH, work)
+    ident = torch.eye(n_band, dtype=gram.dtype, device=gram.device)
+    ortho_err = float(torch.linalg.matrix_norm(gram - ident).amax().item())
+    if not math.isfinite(ortho_err) or ortho_err > float(orthonormality_tol):
+        raise ValueError(
+            f"{fn_name}: frame columns are not orthonormal within tolerance "
+            f"{float(orthonormality_tol):.3e} (max ||U^H U - I||_F = {ortho_err:.3e})."
+        )
+    slack = max(0, n_band - 1) * math.log1p(float(orthonormality_tol)) + 1e-6
+    return work, frame.dims[0], slack
+
+
+def frame_chern_number(
+    frame: Tensor,
+    *,
+    singular_tol: float = 1e-14,
+    on_singular: Literal["raise", "nan"] = "raise",
+    orthonormality_tol: float = 1e-6,
+) -> FrameFHSResult:
+    """Compute the discrete 2D FHS Chern number directly from an orthonormal frame.
+
+    Unlike :func:`chern_number`, this does not require a parent Hamiltonian or
+    eigendecomposition. Link singularity is determined by the minimum overlap
+    singular value ``sigma_min(U_k^H U_{k+b}) < singular_tol``, while ``slogdet``
+    provides link phases without determinant underflow at high band rank.
+    """
+    data, k_space, slack = _validate_frame_inputs(
+        frame,
+        singular_tol=singular_tol,
+        on_singular=on_singular,
+        orthonormality_tol=orthonormality_tol,
+        fn_name="frame_chern_number",
+    )
+    canonical_indices, neighbors, _grid_shape, momentum_dim = _momentum_mesh_indexing(
+        k_space, device=data.device, require_diagonal=False
+    )
+    if momentum_dim != 2:
+        raise ValueError("frame_chern_number requires a two-dimensional momentum grid.")
+
+    u_canon = data[canonical_indices]
+    nb_x, nb_y = neighbors
+    link_x, log_x, sing_x, min_sv_x = _fhs_links_and_singularity(
+        u_canon, u_canon[nb_x], singular_tol=float(singular_tol), ortho_slack=slack
+    )
+    link_y, log_y, sing_y, min_sv_y = _fhs_links_and_singularity(
+        u_canon, u_canon[nb_y], singular_tol=float(singular_tol), ortho_slack=slack
+    )
+    plaq_sing = sing_x | sing_y[nb_x] | sing_x[nb_y] | sing_y
+    has_singular = bool((sing_x | sing_y).any())
+    min_sv = min(min_sv_x, min_sv_y)
+    min_logdet = float(min(float(log_x.min().item()), float(log_y.min().item())))
+
+    if has_singular and on_singular == "raise":
+        raise RuntimeError(
+            "A neighboring subspace overlap is singular "
+            f"(min sigma_min = {min_sv:.3e} < {float(singular_tol):.3e})."
+        )
+
+    plaq = link_x * link_y[nb_x] * link_x[nb_y].conj() * link_y.conj()
+    canonical_flux = torch.angle(plaq)
+    if has_singular:
+        canonical_flux = torch.where(
+            plaq_sing,
+            torch.full_like(canonical_flux, float("nan")),
+            canonical_flux,
+        )
+    ordered_flux = torch.empty_like(canonical_flux)
+    ordered_flux[canonical_indices] = canonical_flux
+    flux = Tensor(data=ordered_flux, dims=(k_space,))
+    if has_singular:
+        return {
+            "chern": float("nan"),
+            "nearest_integer": None,
+            "berry_flux": flux,
+            "min_link_singular_value": min_sv,
+            "min_link_logabsdet": min_logdet,
+            "has_singular_links": True,
+        }
+    chern = float((flux.data.sum() / (2.0 * torch.pi)).item())
+    return {
+        "chern": chern,
+        "nearest_integer": int(np.rint(chern)),
+        "berry_flux": flux,
+        "min_link_singular_value": min_sv,
+        "min_link_logabsdet": min_logdet,
+        "has_singular_links": False,
+    }
+
+
+def slice_chern_numbers(
+    frame: Tensor,
+    *,
+    axis: int = 2,
+    singular_tol: float = 1e-14,
+    on_singular: Literal["raise", "nan"] = "raise",
+    orthonormality_tol: float = 1e-6,
+    chunk_slices: int | None = None,
+) -> SliceChernResult:
+    """Compute FHS 2D slice Chern numbers across every fixed coordinate along ``axis``.
+
+    For a 3D diagonal periodic mesh ``(N_0, N_1, N_2)`` and ``axis in {0, 1, 2}``,
+    slices are indexed along ``axis`` with right-handed in-plane orientation
+    ``plane_axes = ((axis + 1) % 3, (axis + 2) % 3)``. Note that numerical link
+    singularity (``min_link_singular_value < singular_tol``) is distinct from
+    physical band-gap closure; callers analyzing gapless 3D band structures
+    should combine ``~singular_slices`` with a direct-gap screen before
+    rounding slice invariants. Pass ``chunk_slices`` to control slice batching
+    and bound temporary overlap memory (defaults to streaming one slice at a time).
+    """
+    if isinstance(axis, bool) or not isinstance(axis, int) or axis not in (0, 1, 2):
+        raise ValueError(f"axis must be 0, 1, or 2, got {axis!r}.")
+    if chunk_slices is not None:
+        if (
+            isinstance(chunk_slices, bool)
+            or not isinstance(chunk_slices, int)
+            or chunk_slices < 1
+        ):
+            raise ValueError(
+                f"chunk_slices must be a positive integer or None, got {chunk_slices!r}."
+            )
+    data, k_space, slack = _validate_frame_inputs(
+        frame,
+        singular_tol=singular_tol,
+        on_singular=on_singular,
+        orthonormality_tol=orthonormality_tol,
+        fn_name="slice_chern_numbers",
+    )
+    canonical_indices, _neighbors, grid_shape, momentum_dim = _momentum_mesh_indexing(
+        k_space, device=data.device, require_diagonal=True
+    )
+    if momentum_dim != 3 or len(grid_shape) != 3:
+        raise ValueError("slice_chern_numbers requires a three-dimensional periodic grid.")
+
+    n0, n1, n2 = grid_shape
+    a1, a2 = (axis + 1) % 3, (axis + 2) % 3
+    n_orb, n_band = int(data.shape[1]), int(data.shape[2])
+    u_canon = data[canonical_indices].reshape(n0, n1, n2, n_orb, n_band)
+    u_slices = u_canon.permute(axis, a1, a2, 3, 4)
+
+    n_slices = int(u_slices.shape[0])
+    n_a1, n_a2 = int(u_slices.shape[1]), int(u_slices.shape[2])
+    n_plane = n_a1 * n_a2
+    step = 1 if chunk_slices is None else min(n_slices, chunk_slices)
+
+    ang_slices = torch.empty((n_slices, n_a1, n_a2), dtype=torch.float64, device=data.device)
+    min_sv_per_slice = np.empty((n_slices,), dtype=np.float64)
+    min_log_per_slice = np.empty((n_slices,), dtype=np.float64)
+    slice_sing = np.zeros((n_slices,), dtype=bool)
+    cherns = np.empty((n_slices,), dtype=np.float64)
+    nearest: list[int | None] = []
+
+    for s0 in range(0, n_slices, step):
+        s1 = min(s0 + step, n_slices)
+        u_chunk = u_slices[s0:s1]
+        m_1 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=1)
+        m_2 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=2)
+        if m_1.dtype != torch.complex128:
+            m_1 = m_1.to(dtype=torch.complex128)
+            m_2 = m_2.to(dtype=torch.complex128)
+        link_1, log_1 = torch.linalg.slogdet(m_1)
+        link_2, log_2 = torch.linalg.slogdet(m_2)
+
+        for offset in range(s1 - s0):
+            s = s0 + offset
+            mat_s = torch.cat(
+                (
+                    m_1[offset].reshape(-1, n_band, n_band),
+                    m_2[offset].reshape(-1, n_band, n_band),
+                ),
+                dim=0,
+            )
+            log_s = torch.cat(
+                (
+                    log_1[offset].reshape(-1).to(dtype=torch.float64),
+                    log_2[offset].reshape(-1).to(dtype=torch.float64),
+                ),
+                dim=0,
+            )
+            sing_s, sv_s = _singularity_and_min_sv_from_overlaps(
+                mat_s, log_s, singular_tol=float(singular_tol), ortho_slack=slack
+            )
+            sing_1_s = sing_s[:n_plane].reshape(n_a1, n_a2)
+            sing_2_s = sing_s[n_plane:].reshape(n_a1, n_a2)
+            is_sing = bool((sing_1_s | sing_2_s).any().item())
+            min_sv_per_slice[s] = sv_s
+            min_log_per_slice[s] = float(
+                torch.minimum(log_1[offset].amin(), log_2[offset].amin()).item()
+            )
+            slice_sing[s] = is_sing
+            if is_sing and on_singular == "raise":
+                raise RuntimeError(
+                    f"Slice {s} along axis {axis} has a singular overlap "
+                    f"(min sigma_min = {sv_s:.3e} < {float(singular_tol):.3e})."
+                )
+
+            plaq_s = (
+                link_1[offset]
+                * torch.roll(link_2[offset], -1, dims=0)
+                * torch.roll(link_1[offset], -1, dims=1).conj()
+                * link_2[offset].conj()
+            )
+            ang_s = torch.angle(plaq_s).to(dtype=torch.float64)
+            if is_sing:
+                plaq_sing_s = (
+                    sing_1_s
+                    | torch.roll(sing_2_s, -1, dims=0)
+                    | torch.roll(sing_1_s, -1, dims=1)
+                    | sing_2_s
+                )
+                ang_s = torch.where(
+                    plaq_sing_s, torch.full_like(ang_s, float("nan")), ang_s
+                )
+                cherns[s] = float("nan")
+                nearest.append(None)
+            else:
+                val = float((ang_s.sum() / (2.0 * torch.pi)).item())
+                cherns[s] = val
+                nearest.append(int(np.rint(val)))
+            ang_slices[s] = ang_s
+
+    inv_perm = [0, 0, 0]
+    inv_perm[axis] = 0
+    inv_perm[a1] = 1
+    inv_perm[a2] = 2
+    ang_canon = ang_slices.permute(*inv_perm).reshape(-1)
+    ordered_flux = torch.empty_like(ang_canon)
+    ordered_flux[canonical_indices] = ang_canon
+    berry_flux = Tensor(data=ordered_flux, dims=(k_space,))
+
+    return {
+        "axis": int(axis),
+        "plane_axes": (a1, a2),
+        "grid_shape": (n0, n1, n2),
+        "cherns": cherns,
+        "nearest_integers": tuple(nearest),
+        "berry_flux": berry_flux,
+        "min_link_singular_value": min_sv_per_slice,
+        "min_link_logabsdet": min_log_per_slice,
+        "singular_slices": slice_sing,
+        "canonical_order": canonical_indices.detach().cpu().numpy().astype(np.int64),
     }
 
 
@@ -765,9 +1174,13 @@ def chern_number(
 
 __all__ = [
     "FHSResult",
+    "FrameFHSResult",
     "QGTResult",
+    "SliceChernResult",
     "berry_curvature",
     "chern_number",
+    "frame_chern_number",
     "fubini_study_metric",
     "quantum_geometric_tensor",
+    "slice_chern_numbers",
 ]

@@ -51,8 +51,8 @@ from qten.pointgroups import (
 )
 from qten.symbolics import U1Basis
 
-# diamond, C_R, seed, center, and space come from the surrounding model
-A_up = U1Basis.new(diamond.at("A"), Spin.up)
+# lattice, C_R, seed, center, and space come from the surrounding model
+A_up = U1Basis.new(lattice.at("A"), Spin.up)
 td = pointgroup("-43m")
 C_sym = point_group_operator_symmetrize(td, C_R, fixpoint=center)
 w = point_group_column_symmetrize(td, seed, fixpoint=center)

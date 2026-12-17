@@ -1,3 +1,6 @@
+import inspect
+import subprocess
+import sys
 import traceback
 import warnings
 
@@ -14,13 +17,13 @@ from qten.bands import (
     nearest_bands,
     bandselect,
     interpolate_path,
-    _infer_wannier_bridge,
     proj_wannierization,
     svd_projection,
     von_neumann,
     upsample,
     bandfold,
 )
+from qten.bands.projection import _infer_wannier_bridge
 from qten.geometries.basis_transform import BasisTransform
 from qten.geometries.boundary import PeriodicBoundary
 from qten.geometries.fourier import fourier_transform
@@ -164,11 +167,14 @@ def test_rectangular_upsample_does_not_build_dense_fourier_kernels(monkeypatch):
 
     original_floor = sy.floor
 
+    upsample_src = (inspect.getsourcefile(upsample) or "").replace("\\", "/")
+    assert upsample_src.endswith("qten/bands/sampling.py")
+
     def reject_centered_translation(*args, **kwargs):
         # Brillouin-zone construction reduces momenta with ``sy.floor``.
-        # Centering of real-space translations is a direct ``bands.py`` call.
+        # Centering of real-space translations is a direct ``qten.bands.sampling`` call.
         caller = traceback.extract_stack()[-2].filename.replace("\\", "/")
-        if caller.endswith("qten/bands.py"):
+        if "/qten/bands/" in caller:
             raise AssertionError("rectangular upsample centered lattice translations")
         return original_floor(*args, **kwargs)
 
@@ -266,7 +272,7 @@ def test_upsample_relocates_an_fcc_corner_outside_the_wigner_seitz_cell():
 
 
 def test_wigner_seitz_plan_reuses_one_geometry():
-    from qten.bands import _wigner_seitz_plan, _wigner_seitz_plan_cached
+    from qten.bands.sampling import _wigner_seitz_plan, _wigner_seitz_plan_cached
 
     _wigner_seitz_plan_cached.cache_clear()
     basis = np.eye(3)
@@ -297,7 +303,7 @@ def test_wigner_seitz_plan_reuses_one_geometry():
 
 
 def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
-    from qten.bands import _wigner_seitz_placement
+    from qten.bands.sampling import _wigner_seitz_placement
 
     half = 0.5
     fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
@@ -325,7 +331,7 @@ def test_wigner_seitz_splits_a_centered_tie_and_moves_a_longer_corner():
 
 def test_orbital_offset_moves_a_lattice_tie_onto_the_shorter_bond():
     """``-R + τ`` can be shorter than every image of the bare cell ``R``."""
-    from qten.bands import _wigner_seitz_placement
+    from qten.bands.sampling import _wigner_seitz_placement
 
     half = 0.5
     fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
@@ -374,7 +380,7 @@ def test_upsample_folds_the_restored_bond_with_the_orbital_offset():
     data[:, 1, 0] = np.conjugate(data[:, 0, 1])
     tensor = Tensor(data=torch.tensor(data), dims=(k_space, bands, bands))
 
-    from qten.bands import _restore_inverted_sublattice
+    from qten.bands.sampling import _restore_inverted_sublattice
 
     fine = Lattice(
         basis=fcc,
@@ -1655,3 +1661,53 @@ def test_bands_near_value_rejects_wrong_rank():
 
     with pytest.raises(ValueError, match="rank 3"):
         nearest_bands(rank2)
+
+
+def test_bands_submodules_import_cleanly_in_fresh_processes():
+    import qten.bands as qten_bands
+
+    modules = (
+        "qten.bands",
+        "qten.bands.filters",
+        "qten.bands.sampling",
+        "qten.bands.transform",
+        "qten.bands.occupations",
+        "qten.bands.projection",
+        "qten.ops",
+        "qten.wannier",
+    )
+    for mod in modules:
+        subprocess.run([sys.executable, "-c", f"import {mod}"], check=True)
+
+    expected_public = {
+        "ErfcShiftFilter",
+        "FilterSpec",
+        "Gevrey2Filter",
+        "OneSidedPowerFilter",
+        "assert_pure",
+        "bandcounts",
+        "bandfillings",
+        "bandfold",
+        "bandselect",
+        "bandtransform",
+        "bandunfold",
+        "cartesian_scale",
+        "erfc_shift",
+        "filter_spec",
+        "get_band_fold",
+        "get_band_transform",
+        "gevrey2",
+        "interpolate_path",
+        "nearest_bands",
+        "one_sided_gaussian",
+        "one_sided_p4",
+        "proj_wannierization",
+        "spectral_filter",
+        "spectral_weights",
+        "svd_projection",
+        "upsample",
+        "von_neumann",
+    }
+    assert set(qten_bands.__all__) == expected_public
+    assert hasattr(qten_bands, "_probe_affine")
+    assert hasattr(qten_bands, "_restore_inverted_sublattice")

@@ -58,6 +58,7 @@ therefore implement the discrete Fourier transform conventions used by the
 repository's bounded-lattice workflows rather than a continuum transform API.
 """
 
+from dataclasses import dataclass
 from ..utils.devices import Device
 from typing import Dict, Sequence, Tuple, Union, overload, Optional, Literal
 from typing import cast
@@ -72,6 +73,7 @@ from ..precision import get_precision_config
 from . import Momentum, Offset, ReciprocalLattice
 from ..symbolics import (
     HilbertSpace,
+    IndexSpace,
     MomentumBlockSpace,
     MomentumSpace,
     U1Basis,
@@ -230,20 +232,191 @@ def fourier_transform(
     return Tensor(data=f, dims=(k_space, bloch_space, region_space))  # (K, B, R)
 
 
+@dataclass(frozen=True)
+class FourierApplyPlan:
+    """Reusable sparse factorized forward Fourier transform plan.
+
+    Encapsulates only the non-zero ``(K, nnz)`` weighted Fourier kernel and
+    grouped Bloch orbital mappings so repeated applications on seed matrices
+    avoid allocating the dense ``(K, B, R)`` transform tensor.
+    """
+
+    k_space: MomentumSpace
+    bloch_space: HilbertSpace
+    region_space: HilbertSpace
+    w_phase: torch.Tensor
+    b_idx: torch.Tensor
+    r_idx: torch.Tensor
+    groups: tuple[tuple[int, int, int], ...]
+
+    def apply_matrix(
+        self,
+        mat: torch.Tensor,
+        *,
+        indices: torch.Tensor | slice | None = None,
+        dtype: torch.dtype | None = None,
+        chunk_k: int = 1024,
+    ) -> torch.Tensor:
+        """Apply the planned transform to a raw ``(R, M)`` matrix."""
+        if mat.ndim != 2 or int(mat.shape[0]) != int(self.region_space.dim):
+            raise ValueError(
+                f"Expected matrix of shape ({self.region_space.dim}, M), got {tuple(mat.shape)}."
+            )
+        if isinstance(chunk_k, bool) or not isinstance(chunk_k, int) or chunk_k < 1:
+            raise ValueError(f"chunk_k must be a positive integer, got {chunk_k!r}.")
+
+        ph = self.w_phase if indices is None else self.w_phase[indices]
+        out_dtype = dtype if dtype is not None else torch.result_type(ph, mat)
+        n_k_sel = int(ph.shape[0])
+        n_bloch = int(self.bloch_space.dim)
+        n_col = int(mat.shape[1])
+
+        if n_k_sel == 0 or n_bloch == 0 or n_col == 0 or self.r_idx.numel() == 0:
+            return torch.zeros((n_k_sel, n_bloch, n_col), dtype=out_dtype, device=ph.device)
+
+        r_idx = (
+            self.r_idx
+            if mat.device == self.r_idx.device
+            else self.r_idx.to(device=mat.device)
+        )
+        m_sel = mat[r_idx].to(device=ph.device, dtype=out_dtype)
+        step = int(chunk_k)
+        if n_col == 1:
+            out_1 = torch.zeros((n_k_sel, n_bloch), dtype=out_dtype, device=ph.device)
+            col_vec = m_sel[:, 0].unsqueeze(0)
+            for st in range(0, n_k_sel, step):
+                en = min(n_k_sel, st + step)
+                ph_chunk = ph[st:en] if ph.dtype == out_dtype else ph[st:en].to(dtype=out_dtype)
+                out_1[st:en].index_add_(1, self.b_idx, ph_chunk * col_vec)
+            return out_1.unsqueeze(-1)
+
+        out = torch.zeros((n_k_sel, n_bloch, n_col), dtype=out_dtype, device=ph.device)
+        for st in range(0, n_k_sel, step):
+            en = min(n_k_sel, st + step)
+            ph_chunk = ph[st:en] if ph.dtype == out_dtype else ph[st:en].to(dtype=out_dtype)
+            for b_row, start, stop in self.groups:
+                out[st:en, b_row, :] = torch.matmul(ph_chunk[:, start:stop], m_sel[start:stop, :])
+        return out
+
+    def apply(
+        self,
+        seeds: Tensor,
+        *,
+        indices: torch.Tensor | slice | None = None,
+        dtype: torch.dtype | None = None,
+        chunk_k: int = 1024,
+    ) -> Tensor:
+        """Apply this plan to rank-2 symbolic ``seeds`` on ``(region_space, col)``.
+
+        When ``indices`` is provided, the returned leading axis is a linear
+        ``IndexSpace`` and no longer retains the original ``MomentumSpace`` labels.
+        """
+        if seeds.rank() != 2:
+            raise ValueError("seeds must be a rank-2 Tensor.")
+        seed_region = seeds.dims[0]
+        if not isinstance(seed_region, HilbertSpace):
+            raise TypeError(
+                "The first dimension of seeds must be a HilbertSpace, "
+                f"got {type(seed_region).__name__}."
+            )
+        if seed_region is not self.region_space and seed_region != self.region_space:
+            seeds = seeds.align(0, self.region_space)
+        out = self.apply_matrix(seeds.data, indices=indices, dtype=dtype, chunk_k=chunk_k)
+        k_dim: MomentumSpace | IndexSpace = (
+            self.k_space if indices is None else IndexSpace.linear(int(out.shape[0]))
+        )
+        return Tensor(data=out, dims=(k_dim, self.bloch_space, seeds.dims[1]))
+
+
+def prepare_fourier_apply(
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    region_space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+) -> FourierApplyPlan:
+    """Precompute a sparse factorized :class:`FourierApplyPlan` for repeated calls."""
+    if not isinstance(k_space, MomentumSpace):
+        raise TypeError(f"k_space must be a MomentumSpace, got {type(k_space).__name__}.")
+    if not isinstance(bloch_space, HilbertSpace):
+        raise TypeError(f"bloch_space must be a HilbertSpace, got {type(bloch_space).__name__}.")
+    if not isinstance(region_space, HilbertSpace):
+        raise TypeError(f"region_space must be a HilbertSpace, got {type(region_space).__name__}.")
+
+    precision = get_precision_config()
+    torch_device = device.torch_device() if device is not None else None
+    if int(region_space.dim) == 0:
+        return FourierApplyPlan(
+            k_space=k_space,
+            bloch_space=bloch_space,
+            region_space=region_space,
+            w_phase=torch.zeros((int(k_space.dim), 0), dtype=precision.torch_complex, device=torch_device),
+            b_idx=torch.zeros((0,), dtype=torch.long, device=torch_device),
+            r_idx=torch.zeros((0,), dtype=torch.long, device=torch_device),
+            groups=(),
+        )
+
+    offsets: Tuple[Offset, ...] = tuple(
+        cast(U1Basis, element).irrep_of(Offset) for element in region_space.elements()
+    )
+    phase = fourier_kernel(k_space, offsets, device=device)
+    region_to_bloch: Dict[U1Basis, U1Basis] = matchby(
+        region_space,
+        bloch_space,
+        lambda psi: _bloch_key(cast(U1Basis, psi)),
+    )
+    map_br = (
+        mapping_matrix(region_space, bloch_space, region_to_bloch, device=device)
+        .transpose(0, 1)
+        .data.to(device=phase.device)
+    )
+    nz = torch.nonzero(map_br.abs() > 0, as_tuple=False)
+    b_idx = nz[:, 0].contiguous()
+    r_idx = nz[:, 1].contiguous()
+    weights = map_br[b_idx, r_idx]
+    w_phase = (phase[:, r_idx] * weights.unsqueeze(0)).contiguous()
+
+    groups: list[tuple[int, int, int]] = []
+    nnz = int(b_idx.numel())
+    if nnz > 0:
+        b_list = b_idx.tolist()
+        start = 0
+        cur_b = int(b_list[0])
+        for pos, b_val in enumerate(b_list[1:], start=1):
+            if int(b_val) != cur_b:
+                groups.append((cur_b, start, pos))
+                cur_b = int(b_val)
+                start = pos
+        groups.append((cur_b, start, nnz))
+
+    return FourierApplyPlan(
+        k_space=k_space,
+        bloch_space=bloch_space,
+        region_space=region_space,
+        w_phase=w_phase,
+        b_idx=b_idx,
+        r_idx=r_idx,
+        groups=tuple(groups),
+    )
+
+
 def fourier_apply(
     k_space: MomentumSpace,
     bloch_space: HilbertSpace,
     seeds: Tensor,
     *,
     device: Optional[Device] = None,
+    indices: torch.Tensor | slice | None = None,
+    dtype: torch.dtype | None = None,
+    chunk_k: int = 1024,
 ) -> Tensor:
     """Apply a Fourier transform to seed columns without a dense ``(K, B, R)`` tensor.
 
     ``fourier_transform(...) @ seeds`` multiplies a phase kernel by a mapping
     that sends each real-space orbital ``r`` to one Bloch orbital ``b(r)``.
-    Almost every entry of that rank-3 tensor is zero. This routine groups the
-    seed rows by ``b(r)`` and accumulates
-    ``kernel[:, r_of_b] @ seeds[r_of_b, :]`` into column ``b``.
+    Almost every entry of that rank-3 tensor is zero. This routine builds a
+    sparse factorized :class:`FourierApplyPlan` and accumulates each Bloch row
+    in memory-bounded momentum chunks.
 
     Parameters
     ----------
@@ -253,12 +426,22 @@ def fourier_apply(
         Bloch orbitals that label the output rows.
     seeds : Tensor
         Rank-2 tensor with dims ``(region_space, column_space)``.
+    device : Device or None, optional
+        Target device for computing the transform.
+    indices : torch.Tensor or slice or None, optional
+        Optional subset of momentum indices along axis 0. When provided, the
+        returned leading axis is a linear :class:`IndexSpace`.
+    dtype : torch.dtype or None, optional
+        Explicit output/accumulation dtype.
+    chunk_k : int, default=1024
+        Momentum chunk size controlling intermediate buffer size.
 
     Returns
     -------
     Tensor
-        Rank-3 tensor with dims ``(k_space, bloch_space, seeds.dims[1])``,
-        equal to ``fourier_transform(k_space, bloch_space, region_space) @ seeds``.
+        Rank-3 tensor with dims ``(k_dim, bloch_space, seeds.dims[1])``,
+        equal to ``fourier_transform(k_space, bloch_space, region_space) @ seeds``
+        (sliced by ``indices`` when provided).
     """
     if seeds.rank() != 2:
         raise ValueError("seeds must be a rank-2 Tensor.")
@@ -268,43 +451,8 @@ def fourier_apply(
             "The first dimension of seeds must be a HilbertSpace, "
             f"got {type(region_space).__name__}."
         )
-    if not isinstance(bloch_space, HilbertSpace):
-        raise TypeError(
-            f"bloch_space must be a HilbertSpace, got {type(bloch_space).__name__}."
-        )
-
-    offsets: Tuple[Offset, ...] = tuple(
-        cast(U1Basis, element).irrep_of(Offset) for element in region_space.elements()
-    )
-    kernel = fourier_kernel(k_space, offsets, device=device)
-    region_to_bloch: Dict[U1Basis, U1Basis] = matchby(
-        region_space,
-        bloch_space,
-        lambda psi: _bloch_key(cast(U1Basis, psi)),
-    )
-    grouped: Dict[int, list[int]] = {}
-    for region_state, bloch_state in region_to_bloch.items():
-        bloch_index = int(bloch_space.structure[bloch_state])
-        region_index = int(region_space.structure[region_state])
-        grouped.setdefault(bloch_index, []).append(region_index)
-    for region_indices in grouped.values():
-        region_indices.sort()
-
-    n_k = int(kernel.shape[0])
-    n_band = int(bloch_space.dim)
-    n_seed = int(seeds.data.shape[-1])
-    seed_data = seeds.data.to(device=kernel.device, dtype=kernel.dtype)
-    output = torch.zeros(
-        (n_k, n_band, n_seed), dtype=kernel.dtype, device=kernel.device
-    )
-    for bloch_index, region_indices in grouped.items():
-        columns = torch.as_tensor(
-            region_indices, dtype=torch.long, device=kernel.device
-        )
-        output[:, bloch_index, :] = kernel.index_select(
-            1, columns
-        ) @ seed_data.index_select(0, columns)
-    return Tensor(data=output, dims=(k_space, bloch_space, seeds.dims[1]))
+    plan = prepare_fourier_apply(k_space, bloch_space, region_space, device=device)
+    return plan.apply(seeds, indices=indices, dtype=dtype, chunk_k=chunk_k)
 
 
 def _integer_cell(offset: Offset) -> np.ndarray:
