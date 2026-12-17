@@ -740,24 +740,34 @@ def _validate_frame_inputs(
     data = frame.data
     if data.dtype == torch.bool:
         raise TypeError(f"{fn_name}: boolean frames are not supported.")
-    work = data.to(dtype=torch.complex128 if data.is_complex() else torch.float64)
-    n_k, n_orb, n_band = int(work.shape[0]), int(work.shape[1]), int(work.shape[2])
+    n_k, n_orb, n_band = int(data.shape[0]), int(data.shape[1]), int(data.shape[2])
     if n_k == 0:
         raise ValueError(f"{fn_name}: the momentum grid must not be empty.")
     if not (0 < n_band <= n_orb):
         raise ValueError(
             f"{fn_name}: frame band count ({n_band}) must satisfy 0 < n_band <= n_orb ({n_orb})."
         )
-    gram = torch.matmul(work.mH, work)
-    ident = torch.eye(n_band, dtype=gram.dtype, device=gram.device)
-    ortho_err = float(torch.linalg.matrix_norm(gram - ident).amax().item())
+    target_dtype = torch.complex128 if data.is_complex() else torch.float64
+    ident = torch.eye(n_band, dtype=target_dtype, device=data.device)
+    ortho_err = 0.0
+    for k0 in range(0, n_k, 1024):
+        blk = data[k0 : min(k0 + 1024, n_k)]
+        if blk.dtype != target_dtype:
+            blk = blk.to(dtype=target_dtype)
+        gram = torch.matmul(blk.mH, blk)
+        err_c = float(torch.linalg.matrix_norm(gram - ident).amax().item())
+        if not math.isfinite(err_c):
+            ortho_err = err_c
+            break
+        if err_c > ortho_err:
+            ortho_err = err_c
     if not math.isfinite(ortho_err) or ortho_err > float(orthonormality_tol):
         raise ValueError(
             f"{fn_name}: frame columns are not orthonormal within tolerance "
             f"{float(orthonormality_tol):.3e} (max ||U^H U - I||_F = {ortho_err:.3e})."
         )
     slack = max(0, n_band - 1) * math.log1p(float(orthonormality_tol)) + 1e-6
-    return work, frame.dims[0], slack
+    return data, frame.dims[0], slack
 
 
 def frame_chern_number(
@@ -883,12 +893,11 @@ def slice_chern_numbers(
 
     n0, n1, n2 = grid_shape
     a1, a2 = (axis + 1) % 3, (axis + 2) % 3
-    n_orb, n_band = int(data.shape[1]), int(data.shape[2])
-    u_canon = data[canonical_indices].reshape(n0, n1, n2, n_orb, n_band)
-    u_slices = u_canon.permute(axis, a1, a2, 3, 4)
+    n_band = int(data.shape[2])
+    idx_slices = canonical_indices.reshape(n0, n1, n2).permute(axis, a1, a2)
 
-    n_slices = int(u_slices.shape[0])
-    n_a1, n_a2 = int(u_slices.shape[1]), int(u_slices.shape[2])
+    n_slices = int(idx_slices.shape[0])
+    n_a1, n_a2 = int(idx_slices.shape[1]), int(idx_slices.shape[2])
     n_plane = n_a1 * n_a2
     step = 1 if chunk_slices is None else min(n_slices, chunk_slices)
 
@@ -901,12 +910,11 @@ def slice_chern_numbers(
 
     for s0 in range(0, n_slices, step):
         s1 = min(s0 + step, n_slices)
-        u_chunk = u_slices[s0:s1]
+        u_chunk = data[idx_slices[s0:s1]]
+        if u_chunk.dtype != torch.complex128:
+            u_chunk = u_chunk.to(dtype=torch.complex128)
         m_1 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=1)
         m_2 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=2)
-        if m_1.dtype != torch.complex128:
-            m_1 = m_1.to(dtype=torch.complex128)
-            m_2 = m_2.to(dtype=torch.complex128)
         link_1, log_1 = torch.linalg.slogdet(m_1)
         link_2, log_2 = torch.linalg.slogdet(m_2)
 

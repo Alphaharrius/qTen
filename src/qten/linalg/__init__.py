@@ -21,6 +21,8 @@ Decompositions
   Symmetric orthonormalization of matrix columns.
 - [`lowdin_join`][qten.linalg.orthogonalize.lowdin_join]
   Fast joint Lowdin orthonormalization for near-orthogonal block pairs.
+- [`orthogonal_complement`][qten.linalg.complement.orthogonal_complement]
+  Forward-only orthonormal basis for the complement of a column frame.
 - [`schur_complement`][qten.linalg.schur.schur_complement]
   General block Schur complement via linear solves.
 - [`solve`][qten.linalg.ops.solve]
@@ -55,6 +57,7 @@ Related modules
 - [`qten.linalg.decompose`][qten.linalg.decompose]
 """
 
+from .complement import orthogonal_complement as orthogonal_complement
 from .decompose import (
     eig as eig,
     eigh as eigh,
