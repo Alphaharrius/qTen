@@ -505,24 +505,12 @@ def _diagonal_mesh_shape(k_space: MomentumSpace) -> tuple[int, ...] | None:
     """Positive diagonal PBC periods, or ``None`` when the mesh is not one."""
     try:
         reciprocal = k_space.extract(ReciprocalLattice)
-        boundary = reciprocal.lattice.boundaries.basis
+        periods = reciprocal.diagonal_periods
     except (AttributeError, NotImplementedError, TypeError, ValueError):
         return None
-    if not boundary.is_diagonal():
+    if periods is None or math.prod(periods) != int(k_space.dim):
         return None
-    shape: list[int] = []
-    for axis in range(boundary.rows):
-        entry = boundary[axis, axis]
-        try:
-            period = int(entry)
-        except (TypeError, ValueError):
-            return None
-        if period <= 0 or period != entry:
-            return None
-        shape.append(period)
-    if not shape or math.prod(shape) != int(k_space.dim):
-        return None
-    return tuple(shape)
+    return periods
 
 
 def _k_grid_slots(k_space: MomentumSpace, shape: tuple[int, ...]) -> np.ndarray | None:

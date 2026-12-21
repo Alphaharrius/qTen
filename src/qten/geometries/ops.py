@@ -153,7 +153,7 @@ def nearest_sites(
         return ()
 
     unit_cell_sites = tuple(lattice.unit_cell.values())
-    total_sites = math.prod(lattice.shape) * len(unit_cell_sites)
+    total_sites = lattice.size * len(unit_cell_sites)
     center_rep = center.rebase(lattice).rep
     origin_cell = tuple(
         int(math.floor(float(center_rep[i, 0]))) for i in range(lattice.dim)
@@ -162,7 +162,8 @@ def nearest_sites(
     discovered: dict[Offset[Lattice], float] = {}
     included_count = -1
     stable_after_cutoff = False
-    max_local_radius = max(shape // 2 for shape in lattice.shape)
+    periods = lattice.diagonal_periods or lattice.invariant_factors
+    max_local_radius = max(period // 2 for period in periods)
 
     for radius in range(max_local_radius + 1):
         ranges = [range(cell - radius, cell + radius + 1) for cell in origin_cell]

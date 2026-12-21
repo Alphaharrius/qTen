@@ -2097,9 +2097,7 @@ def _interpolate_mesh_to_kpoints(tensor: Tensor, kpts: KPointSet) -> Tensor:
             "mesh. Fourier localized seeds, or pass a complete Brillouin zone."
         )
 
-    from ..symbolics.state_space import _diagonal_periods
-
-    periods = _diagonal_periods(recip)
+    periods = recip.diagonal_periods
     if periods is not None:
         return _ifft_interpolate_mesh(tensor, target_space, periods)
     return _kernel_interpolate_mesh(tensor, k_space, target_space, recip)

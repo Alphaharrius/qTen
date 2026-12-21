@@ -794,13 +794,7 @@ def upsample(tensor: Tensor, scale: Tuple[int, ...]) -> Tensor:
     # memory is O(N_new * bands^2), rather than O(N_new * N_old), and runtime is
     # O(N_new log N_new), rather than quadratic.  Keep the dense implementation
     # below as the general fallback for skew periodic cells.
-    rectangular_shape: tuple[int, ...] | None = None
-    if boundary == ImmutableDenseMatrix.diag(
-        *(boundary[i, i] for i in range(dim))
-    ) and all(
-        bool(boundary[i, i].is_integer) and boundary[i, i] > 0 for i in range(dim)
-    ):
-        rectangular_shape = tuple(int(boundary[i, i]) for i in range(dim))
+    rectangular_shape = lattice.diagonal_periods
 
     if rectangular_shape is not None:
         matrix_shape = tuple(tensor.data.shape[1:])

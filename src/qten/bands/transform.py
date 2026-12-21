@@ -40,7 +40,6 @@ from ..symbolics import (
     restructure,
 )
 from ..symbolics.state_space import (
-    _diagonal_periods,
     _first_indices,
     _void_keys,
 )
@@ -239,7 +238,7 @@ def _lazy_mapped_momentum_space(
     dim: int,
 ) -> MomentumSpace | None:
     """Permute a diagonal rational mesh without building one momentum per point."""
-    periods = _diagonal_periods(result_space)
+    periods = result_space.diagonal_periods
     if periods is None or len(periods) != dim:
         return None
     fractional = np.asarray(kspace.fractional_coords(), dtype=np.float64)

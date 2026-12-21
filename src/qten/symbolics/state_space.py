@@ -1575,22 +1575,7 @@ def brillouin_zone(lattice: ReciprocalLattice) -> MomentumSpace:
 
 def _diagonal_periods(lattice: ReciprocalLattice) -> tuple[int, ...] | None:
     """Positive diagonal PBC periods, in ``cartes`` / meshgrid order."""
-    boundary = lattice.lattice.boundaries.basis
-    if not boundary.is_diagonal():
-        return None
-    periods: list[int] = []
-    for axis in range(boundary.rows):
-        entry = boundary[axis, axis]
-        try:
-            period = int(entry)
-        except (TypeError, ValueError):
-            return None
-        if period <= 0 or period != entry:
-            return None
-        periods.append(period)
-    if not periods:
-        return None
-    return tuple(periods)
+    return lattice.diagonal_periods
 
 
 def _lazy_grid_of(space: "MomentumSpace") -> _LazyMomentumGrid | None:

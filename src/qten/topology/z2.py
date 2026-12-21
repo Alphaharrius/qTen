@@ -1092,13 +1092,14 @@ def _build_engine(
     direct_boundary = lattice.boundaries
     if not isinstance(direct_boundary, PeriodicBoundary):
         raise ValueError("The momentum grid requires periodic lattice boundaries.")
-    if not direct_boundary.basis.is_diagonal():
+    diag_periods = lattice.diagonal_periods
+    if diag_periods is None:
         raise ValueError(
-            "Z2 Fourier interpolation requires a diagonal periodic cell; "
+            "Z2 Fourier interpolation requires a positive diagonal periodic cell; "
             "sheared boundaries are not supported."
         )
     dual_boundary = PeriodicBoundary(ImmutableDenseMatrix(direct_boundary.basis.T))
-    grid_shape = tuple(int(n) for n in lattice.shape)
+    grid_shape = diag_periods
     if len(grid_shape) != momentum_dim:
         raise ValueError("A two- or three-dimensional momentum grid is required.")
     n_k = math.prod(grid_shape)
@@ -1114,11 +1115,7 @@ def _build_engine(
         _rep_key(rep): position for position, rep in enumerate(canonical_reps)
     }
     integer_rows = _diagonal_integer_rows(coords, direct_boundary)
-    periods = (
-        tuple(int(direct_boundary.basis[axis, axis]) for axis in range(momentum_dim))
-        if direct_boundary.basis.is_diagonal()
-        else None
-    )
+    periods = diag_periods
     if integer_rows is not None and periods == grid_shape:
         h_grid = _scatter_integer_rows(data, integer_rows, grid_shape)
     else:

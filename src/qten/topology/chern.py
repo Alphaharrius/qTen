@@ -70,24 +70,81 @@ import torch
 from sympy import ImmutableDenseMatrix
 
 from ..geometries import PeriodicBoundary, ReciprocalLattice
+from ..geometries.transport import (
+    BoundGeometryTransport,
+    GeometryTransport,
+    TransportSpec,
+    resolve_transport,
+)
 from ..linalg.decompose import eigh
 from ..linalg.tensors import Tensor
 from ..symbolics import HilbertSpace, IndexSpace, MomentumSpace
-from ..symbolics.state_space import _diagonal_periods
 
 
 @dataclass(frozen=True)
 class _Grid:
     occupied: torch.Tensor
-    projectors: torch.Tensor
     neighbors: tuple[torch.Tensor, ...]
     canonical_indices: torch.Tensor
     momentum_space: MomentumSpace
+    orbital_space: HilbertSpace
+    step_basis: np.ndarray
     direct_gap: float
 
     @property
     def momentum_dim(self) -> int:
         return len(self.neighbors)
+
+
+def _primitive_step_basis(reciprocal_lattice: ReciprocalLattice) -> np.ndarray:
+    """Return ``B_step`` whose column ``a`` is the unwrapped Cartesian step for ``rep + e_a``."""
+    direct_boundary = reciprocal_lattice.lattice.boundaries
+    if not isinstance(direct_boundary, PeriodicBoundary):
+        raise ValueError("The momentum grid requires periodic lattice boundaries.")
+    recip_basis = np.array(reciprocal_lattice.basis.evalf(), dtype=np.float64)
+    b_dir = np.array(direct_boundary.basis.evalf(), dtype=np.float64)
+    return np.linalg.solve(b_dir, recip_basis.T).T
+
+
+def _resolve_and_bind_topology_transport(
+    transport: TransportSpec,
+    k_space: MomentumSpace,
+    orbital_space: HilbertSpace | IndexSpace,
+    *,
+    device: torch.device,
+) -> tuple[GeometryTransport, BoundGeometryTransport]:
+    """Resolve ``transport`` (default periodic) and bind in ``complex128``."""
+    eff = resolve_transport(
+        transport,
+        orbital_space if isinstance(orbital_space, HilbertSpace) else None,
+        default="periodic",
+    )
+    bound = eff.bind(k_space, orbital_space, device=device, dtype=torch.complex128)
+    return eff, bound
+
+
+def _combined_fhs_slack(
+    n_band: int,
+    frame_ortho_tol: float | None,
+    bound_transport: BoundGeometryTransport,
+    *,
+    margin: float = 1e-6,
+) -> float | None:
+    """Return exact log-determinant slack bound, or ``None`` if full SVD is required."""
+    if frame_ortho_tol is None:
+        return None
+    t_log_bound = bound_transport.log_norm_bound
+    if t_log_bound is None:
+        return None
+    return (
+        max(0, n_band - 1) * (math.log1p(float(frame_ortho_tol)) + t_log_bound) + margin
+    )
+
+
+def _validate_units(units: str) -> Literal["grid_step", "cartesian"]:
+    if units not in ("grid_step", "cartesian"):
+        raise ValueError(f"units must be 'grid_step' or 'cartesian', got {units!r}.")
+    return units  # type: ignore[return-value]
 
 
 def _diagonal_chern_index(
@@ -155,13 +212,17 @@ def _momentum_mesh_indexing(
     if not isinstance(direct_boundary, PeriodicBoundary):
         raise ValueError("The momentum grid requires periodic lattice boundaries.")
     dual_boundary = PeriodicBoundary(ImmutableDenseMatrix(direct_boundary.basis.T))
-    diag_periods = _diagonal_periods(reciprocal_lattice)
+    diag_periods = reciprocal_lattice.diagonal_periods
     grid_shape = (
         diag_periods
         if diag_periods is not None
-        else tuple(int(size) for size in reciprocal_lattice.lattice.shape)
+        else reciprocal_lattice.invariant_factors
     )
-    diagonal = _diagonal_chern_index(coords, direct_boundary, grid_shape)
+    diagonal = (
+        None
+        if diag_periods is None
+        else _diagonal_chern_index(coords, direct_boundary, diag_periods)
+    )
 
     def rep_key(rep: ImmutableDenseMatrix) -> tuple[sy.Expr, ...]:
         return tuple(sy.sympify(rep[i, 0]) for i in range(rep.rows))
@@ -169,7 +230,7 @@ def _momentum_mesh_indexing(
     if diagonal is None:
         if require_diagonal:
             raise ValueError(
-                "A rectangular periodic reciprocal mesh matching lattice.shape is required."
+                "A diagonal periodic reciprocal mesh matching diagonal_periods is required."
             )
         momenta = k_space.elements()
         representative_to_index: dict[tuple[sy.Expr, ...], int] = {}
@@ -230,12 +291,40 @@ def _singularity_and_min_sv_from_overlaps(
     log_flat: torch.Tensor,
     *,
     singular_tol: float,
-    ortho_slack: float,
+    ortho_slack: float | None,
 ) -> tuple[torch.Tensor, float]:
-    """Identify singular overlaps ``sigma_min < singular_tol`` and exact min singular value."""
+    """Identify singular overlaps ``sigma_min < singular_tol`` and exact min singular value.
+
+    When ``ortho_slack is None``, no rigorous norm upper bound is available so
+    every link is checked directly via chunked ``svdvals``.
+    """
     n_links = int(log_flat.numel())
     if n_links == 0:
         return torch.zeros(0, dtype=torch.bool, device=log_flat.device), float("nan")
+
+    if ortho_slack is None:
+        sing_flat = torch.zeros(n_links, dtype=torch.bool, device=mat_flat.device)
+        has_nan = False
+        has_inf = False
+        min_sv = float("inf")
+        for st in range(0, n_links, 4096):
+            en = min(n_links, st + 4096)
+            sv_blk = torch.linalg.svdvals(mat_flat[st:en])[:, -1].real
+            bad_blk = (~torch.isfinite(sv_blk)) | (sv_blk < singular_tol)
+            sing_flat[st:en] = bad_blk
+            if bool(torch.isnan(sv_blk).any()):
+                has_nan = True
+            elif bool((~torch.isfinite(sv_blk)).any()):
+                has_inf = True
+            else:
+                blk_min = float(sv_blk.min().item())
+                if blk_min < min_sv:
+                    min_sv = blk_min
+        if has_nan:
+            return sing_flat, float("nan")
+        if has_inf:
+            return sing_flat, 0.0
+        return sing_flat, min_sv
 
     finite = torch.isfinite(log_flat)
     if bool(finite.any()):
@@ -265,26 +354,43 @@ def _singularity_and_min_sv_from_overlaps(
     return sing_flat, min_sv
 
 
-def _fhs_links_and_singularity(
-    left: torch.Tensor,
-    right: torch.Tensor,
+def _fhs_links_from_overlaps(
+    overlap: torch.Tensor,
     *,
     singular_tol: float,
-    ortho_slack: float,
+    ortho_slack: float | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
-    """Compute FHS link phases via ``slogdet`` and link singularity via ``sigma_min``."""
-    left_c = left if left.dtype == torch.complex128 else left.to(dtype=torch.complex128)
-    right_c = right if right.dtype == torch.complex128 else right.to(dtype=torch.complex128)
-    overlap = left_c.mH @ right_c
-    sign, logabsdet = torch.linalg.slogdet(overlap)
+    """Compute FHS link phases via ``slogdet`` and singularity via ``sigma_min``."""
+    overlap_c = (
+        overlap
+        if overlap.dtype == torch.complex128
+        else overlap.to(dtype=torch.complex128)
+    )
+    sign, logabsdet = torch.linalg.slogdet(overlap_c)
     orig_shape = logabsdet.shape
-    n_band = int(overlap.shape[-1])
-    mat_flat = overlap.reshape(-1, n_band, n_band)
+    n_band = int(overlap_c.shape[-1])
+    mat_flat = overlap_c.reshape(-1, n_band, n_band)
     log_flat = logabsdet.reshape(-1).to(dtype=torch.float64)
     sing_flat, min_sv = _singularity_and_min_sv_from_overlaps(
         mat_flat, log_flat, singular_tol=singular_tol, ortho_slack=ortho_slack
     )
     return sign, logabsdet, sing_flat.reshape(orig_shape), min_sv
+
+
+def _fhs_links_and_singularity(
+    left: torch.Tensor,
+    right: torch.Tensor,
+    *,
+    singular_tol: float,
+    ortho_slack: float | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    """Compute FHS link phases via ``slogdet`` and link singularity via ``sigma_min``."""
+    left_c = left if left.dtype == torch.complex128 else left.to(dtype=torch.complex128)
+    right_c = right if right.dtype == torch.complex128 else right.to(dtype=torch.complex128)
+    overlap = left_c.mH @ right_c
+    return _fhs_links_from_overlaps(
+        overlap, singular_tol=singular_tol, ortho_slack=ortho_slack
+    )
 
 
 def _topology_grid(
@@ -333,14 +439,332 @@ def _topology_grid(
 
     occupied = eigenvectors[..., :n_occupied]
     occupied = occupied[canonical_indices]
-    projectors = occupied @ occupied.conj().transpose(-2, -1)
+    step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
+    orb_axis = decomposition.eigenvectors.dims[1]
+    assert isinstance(orb_axis, HilbertSpace)
     return _Grid(
         occupied=occupied,
-        projectors=projectors,
         neighbors=neighbors,
         canonical_indices=canonical_indices,
         momentum_space=k_space,
+        orbital_space=orb_axis,
+        step_basis=step_basis,
         direct_gap=direct_gap,
+    )
+
+
+def _backward_neighbors(
+    neighbors: tuple[torch.Tensor, ...],
+) -> tuple[torch.Tensor, ...]:
+    bwd_list: list[torch.Tensor] = []
+    for forward in neighbors:
+        backward = torch.empty_like(forward)
+        backward[forward] = torch.arange(
+            forward.numel(), dtype=torch.long, device=forward.device
+        )
+        bwd_list.append(backward)
+    return tuple(bwd_list)
+
+
+def _triple_trace(
+    m_0a: torch.Tensor,
+    m_ab: torch.Tensor,
+    m_0b: torch.Tensor,
+) -> torch.Tensor:
+    """Compute ``Tr[M_{0a} M_{ab} M_{0b}^H]`` over batched matrices."""
+    return (torch.matmul(m_0a, m_ab) * m_0b.conj()).sum(dim=(-2, -1))
+
+
+def _lifted_gram_qgt(
+    u_canon: torch.Tensor,
+    canonical_indices: torch.Tensor,
+    neighbors: tuple[torch.Tensor, ...],
+    step_basis: np.ndarray,
+    k_space: MomentumSpace,
+    eff_transport: GeometryTransport,
+    bound_transport: BoundGeometryTransport,
+    *,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+) -> Tensor | None:
+    """Compute cancellation-resistant PSD finite-difference QGT from lifted root frames.
+
+    Lifting materializes the full root frame ``psi_all`` of shape
+    ``(N_k, N_root, n_band)`` (smaller than ``(N_k, N_orb, N_orb)`` projectors,
+    though not strictly chunk-bounded) before evaluating chunked finite
+    differences. Returns ``None`` if ``bound_transport`` does not implement
+    root-space lifting (callers should fall back to :func:`_triangle_loop_qgt`).
+    """
+    eff_units = _validate_units(units)
+    if not eff_transport.has_hilbert_space_lift:
+        raise ValueError(
+            "Quantum geometric tensor requires a transport with "
+            "has_hilbert_space_lift=True."
+        )
+    u_c = (
+        u_canon
+        if u_canon.dtype == torch.complex128
+        else u_canon.to(dtype=torch.complex128)
+    )
+    n_k = int(u_c.shape[0])
+    d = len(neighbors)
+    chunk_size = 1024
+
+    psi_chunks: list[torch.Tensor] = []
+    root_idx_chunks: list[torch.Tensor] = []
+    root_bound: BoundGeometryTransport | None = None
+    for k0 in range(0, n_k, chunk_size):
+        k1 = min(k0 + chunk_size, n_k)
+        lifted = bound_transport._lift_to_root(
+            u_c[k0:k1],
+            canonical_indices[k0:k1],
+            device=u_c.device,
+            dtype=torch.complex128,
+        )
+        if lifted is None:
+            return None
+        psi_blk, rb, ridx_blk = lifted
+        if root_bound is None:
+            root_bound = rb
+        elif rb is not root_bound:
+            return None
+        psi_chunks.append(psi_blk)
+        root_idx_chunks.append(ridx_blk)
+
+    assert root_bound is not None
+    psi_all = torch.cat(psi_chunks, dim=0)
+    root_indices = torch.cat(root_idx_chunks, dim=0)
+    bwd = _backward_neighbors(neighbors)
+
+    inv_step_t: torch.Tensor | None = None
+    if eff_units == "cartesian":
+        inv_step_t = torch.from_numpy(
+            np.ascontiguousarray(np.linalg.inv(step_basis).T)
+        ).to(device=u_c.device, dtype=torch.complex128)
+
+    qgt_canon = torch.empty((n_k, d, d), dtype=torch.complex128, device=u_c.device)
+    for k0 in range(0, n_k, chunk_size):
+        k1 = min(k0 + chunk_size, n_k)
+        bs = k1 - k0
+        psi_0 = psi_all[k0:k1]
+        src_r = root_indices[k0:k1]
+        a_list: list[torch.Tensor] = []
+        for axis in range(d):
+            idx_p = neighbors[axis][k0:k1]
+            idx_m = bwd[axis][k0:k1]
+            b_vec = step_basis[:, axis]
+            psi_p = root_bound.apply_left(
+                psi_all[idx_p],
+                b_vec,
+                src_indices=src_r,
+                dst_indices=root_indices[idx_p],
+            )
+            psi_m = root_bound.apply_left(
+                psi_all[idx_m],
+                -b_vec,
+                src_indices=src_r,
+                dst_indices=root_indices[idx_m],
+            )
+            a_i = 0.5 * (
+                torch.matmul(psi_p, torch.matmul(psi_p.mH, psi_0))
+                - torch.matmul(psi_m, torch.matmul(psi_m.mH, psi_0))
+            )
+            a_list.append(a_i.reshape(bs, -1))
+        g_mat = torch.stack(a_list, dim=1)
+        if inv_step_t is not None:
+            g_mat = torch.matmul(inv_step_t, g_mat)
+        q_blk = torch.matmul(g_mat.conj(), g_mat.transpose(-2, -1))
+        qgt_canon[k0:k1] = 0.5 * (q_blk + q_blk.mH)
+
+    ordered_qgt = torch.empty_like(qgt_canon)
+    ordered_qgt[canonical_indices] = qgt_canon
+    component_space = IndexSpace.linear(d)
+    return Tensor(
+        data=ordered_qgt,
+        dims=(k_space, component_space, component_space),
+    )
+
+
+def _triangle_loop_qgt(
+    u_canon: torch.Tensor,
+    canonical_indices: torch.Tensor,
+    neighbors: tuple[torch.Tensor, ...],
+    step_basis: np.ndarray,
+    k_space: MomentumSpace,
+    eff_transport: GeometryTransport,
+    bound_transport: BoundGeometryTransport,
+    *,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+) -> Tensor:
+    """Compute Hermitian PSD finite-difference QGT via the exact triangle-loop formula."""
+    eff_units = _validate_units(units)
+    if not eff_transport.has_hilbert_space_lift:
+        raise ValueError(
+            "Triangle-loop quantum geometric tensor requires a transport with "
+            "has_hilbert_space_lift=True."
+        )
+    u_c = (
+        u_canon
+        if u_canon.dtype == torch.complex128
+        else u_canon.to(dtype=torch.complex128)
+    )
+    n_k = int(u_c.shape[0])
+    d = len(neighbors)
+    bwd = _backward_neighbors(neighbors)
+    b_zero = np.zeros(d, dtype=np.float64)
+
+    m_self = bound_transport.overlap(
+        u_c,
+        u_c,
+        b_zero,
+        src_indices=canonical_indices,
+        dst_indices=canonical_indices,
+    )
+    m_fwd: list[torch.Tensor] = []
+    m_bwd: list[torch.Tensor] = []
+    for axis in range(d):
+        nb_f = neighbors[axis]
+        nb_b = bwd[axis]
+        mf = bound_transport.overlap(
+            u_c,
+            u_c[nb_f],
+            step_basis[:, axis],
+            src_indices=canonical_indices,
+            dst_indices=canonical_indices[nb_f],
+        )
+        m_fwd.append(mf)
+        m_bwd.append(mf[nb_b].mH)
+
+    qgt_canon = torch.empty((n_k, d, d), dtype=torch.complex128, device=u_c.device)
+    for i in range(d):
+        nb_fi = neighbors[i]
+        nb_bi = bwd[i]
+        t_pp = _triple_trace(m_fwd[i], m_self[nb_fi], m_fwd[i])
+        t_mm = _triple_trace(m_bwd[i], m_self[nb_bi], m_bwd[i])
+        m_2i = bound_transport.overlap(
+            u_c[nb_bi],
+            u_c[nb_fi],
+            2.0 * step_basis[:, i],
+            src_indices=canonical_indices[nb_bi],
+            dst_indices=canonical_indices[nb_fi],
+        )
+        t_mp = _triple_trace(m_bwd[i], m_2i, m_fwd[i])
+        qgt_canon[:, i, i] = (0.25 * (t_pp + t_mm - 2.0 * t_mp.real)).real.to(
+            dtype=torch.complex128
+        )
+        for j in range(i + 1, d):
+            acc = torch.zeros((n_k,), dtype=torch.complex128, device=u_c.device)
+            for s in (1, -1):
+                nb_s = neighbors[i] if s == 1 else bwd[i]
+                m_0s = m_fwd[i] if s == 1 else m_bwd[i]
+                for t in (1, -1):
+                    nb_t = neighbors[j] if t == 1 else bwd[j]
+                    m_0t = m_fwd[j] if t == 1 else m_bwd[j]
+                    b_mid = float(t) * step_basis[:, j] - float(s) * step_basis[:, i]
+                    m_st = bound_transport.overlap(
+                        u_c[nb_s],
+                        u_c[nb_t],
+                        b_mid,
+                        src_indices=canonical_indices[nb_s],
+                        dst_indices=canonical_indices[nb_t],
+                    )
+                    acc = acc + float(s * t) * _triple_trace(m_0s, m_st, m_0t)
+            qgt_canon[:, i, j] = 0.25 * acc
+            qgt_canon[:, j, i] = qgt_canon[:, i, j].conj()
+
+    if eff_units == "cartesian":
+        inv_step = torch.from_numpy(
+            np.ascontiguousarray(np.linalg.inv(step_basis))
+        ).to(device=qgt_canon.device, dtype=torch.complex128)
+        qgt_canon = torch.einsum("ai,kab,bj->kij", inv_step, qgt_canon, inv_step)
+        qgt_canon = 0.5 * (qgt_canon + qgt_canon.mH)
+
+    ordered_qgt = torch.empty_like(qgt_canon)
+    ordered_qgt[canonical_indices] = qgt_canon
+    component_space = IndexSpace.linear(d)
+    return Tensor(
+        data=ordered_qgt,
+        dims=(k_space, component_space, component_space),
+    )
+
+
+def _overlap_fubini_study_metric(
+    u_canon: torch.Tensor,
+    canonical_indices: torch.Tensor,
+    neighbors: tuple[torch.Tensor, ...],
+    step_basis: np.ndarray,
+    k_space: MomentumSpace,
+    bound_transport: BoundGeometryTransport,
+    *,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+) -> Tensor:
+    """Directional overlap-distance metric estimator (not guaranteed PSD on finite grids)."""
+    eff_units = _validate_units(units)
+    u_c = (
+        u_canon
+        if u_canon.dtype == torch.complex128
+        else u_canon.to(dtype=torch.complex128)
+    )
+    n_k = int(u_c.shape[0])
+    n_band = int(u_c.shape[-1])
+    d = len(neighbors)
+    bwd = _backward_neighbors(neighbors)
+
+    frob_fwd: list[torch.Tensor] = []
+    for axis in range(d):
+        nb_f = neighbors[axis]
+        mf = bound_transport.overlap(
+            u_c,
+            u_c[nb_f],
+            step_basis[:, axis],
+            src_indices=canonical_indices,
+            dst_indices=canonical_indices[nb_f],
+        )
+        frob_fwd.append((mf.real.square() + mf.imag.square()).sum(dim=(-2, -1)))
+
+    g_canon = torch.empty((n_k, d, d), dtype=torch.float64, device=u_c.device)
+    for i in range(d):
+        g_canon[:, i, i] = float(n_band) - 0.5 * (
+            frob_fwd[i] + frob_fwd[i][bwd[i]]
+        )
+        for j in range(i + 1, d):
+            nb_p = neighbors[j][neighbors[i]]
+            nb_p_inv = bwd[j][bwd[i]]
+            m_p = bound_transport.overlap(
+                u_c,
+                u_c[nb_p],
+                step_basis[:, i] + step_basis[:, j],
+                src_indices=canonical_indices,
+                dst_indices=canonical_indices[nb_p],
+            )
+            f_p = (m_p.real.square() + m_p.imag.square()).sum(dim=(-2, -1))
+
+            nb_m = bwd[j][neighbors[i]]
+            nb_m_inv = neighbors[j][bwd[i]]
+            m_m = bound_transport.overlap(
+                u_c,
+                u_c[nb_m],
+                step_basis[:, i] - step_basis[:, j],
+                src_indices=canonical_indices,
+                dst_indices=canonical_indices[nb_m],
+            )
+            f_m = (m_m.real.square() + m_m.imag.square()).sum(dim=(-2, -1))
+            val = ((f_m + f_m[nb_m_inv]) - (f_p + f_p[nb_p_inv])) / 8.0
+            g_canon[:, i, j] = val
+            g_canon[:, j, i] = val
+
+    if eff_units == "cartesian":
+        inv_step = torch.from_numpy(
+            np.ascontiguousarray(np.linalg.inv(step_basis))
+        ).to(device=g_canon.device, dtype=torch.float64)
+        g_canon = torch.einsum("ai,kab,bj->kij", inv_step, g_canon, inv_step)
+        g_canon = 0.5 * (g_canon + g_canon.transpose(-2, -1))
+
+    ordered_g = torch.empty_like(g_canon)
+    ordered_g[canonical_indices] = g_canon
+    component_space = IndexSpace.linear(d)
+    return Tensor(
+        data=ordered_g,
+        dims=(k_space, component_space, component_space),
     )
 
 
@@ -348,6 +772,9 @@ def quantum_geometric_tensor(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None = None,
     gap_tolerance: float = 1e-8,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
 ) -> Tensor:
     r"""Compute the occupied-subspace quantum geometric tensor on a 1-D, 2-D,
     or 3-D grid.
@@ -411,39 +838,45 @@ def quantum_geometric_tensor(
     [`chern_number`][qten.topology.chern_number]
         Brillouin-zone topological invariant.
     """
+    _validate_units(units)
     grid = _topology_grid(bloch_hamiltonian, n_occupied, gap_tolerance)
-    return _quantum_geometric_tensor_from_grid(grid)
+    return _quantum_geometric_tensor_from_grid(grid, transport=transport, units=units)
 
 
-def _quantum_geometric_tensor_from_grid(grid: _Grid) -> Tensor:
+def _quantum_geometric_tensor_from_grid(
+    grid: _Grid,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+) -> Tensor:
     """Compute a labeled QGT from an already diagonalized topology grid."""
-    # The inverse neighbor permutation gives k-e_i for every canonical k.
-    derivatives = []
-    for forward in grid.neighbors:
-        backward = torch.empty_like(forward)
-        backward[forward] = torch.arange(
-            forward.numel(), dtype=torch.long, device=forward.device
-        )
-        derivatives.append((grid.projectors[forward] - grid.projectors[backward]) / 2)
-
-    qgt = torch.empty(
-        (grid.projectors.shape[0], grid.momentum_dim, grid.momentum_dim),
-        dtype=grid.projectors.dtype,
-        device=grid.projectors.device,
+    eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport,
+        grid.momentum_space,
+        grid.orbital_space,
+        device=grid.occupied.device,
     )
-    for i in range(grid.momentum_dim):
-        for j in range(grid.momentum_dim):
-            qgt[:, i, j] = torch.einsum(
-                "kab,kbc,kca->k", grid.projectors, derivatives[i], derivatives[j]
-            )
-    # The finite-difference calculation uses canonical quotient order. Restore
-    # the input MomentumSpace order before attaching its symbolic dimension.
-    ordered_qgt = torch.empty_like(qgt)
-    ordered_qgt[grid.canonical_indices] = qgt
-    component_space = IndexSpace.linear(grid.momentum_dim)
-    return Tensor(
-        data=ordered_qgt,
-        dims=(grid.momentum_space, component_space, component_space),
+    lifted_res = _lifted_gram_qgt(
+        grid.occupied,
+        grid.canonical_indices,
+        grid.neighbors,
+        grid.step_basis,
+        grid.momentum_space,
+        eff_t,
+        bound_t,
+        units=units,
+    )
+    if lifted_res is not None:
+        return lifted_res
+    return _triangle_loop_qgt(
+        grid.occupied,
+        grid.canonical_indices,
+        grid.neighbors,
+        grid.step_basis,
+        grid.momentum_space,
+        eff_t,
+        bound_t,
+        units=units,
     )
 
 
@@ -451,6 +884,9 @@ def fubini_study_metric(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None = None,
     gap_tolerance: float = 1e-8,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
 ) -> Tensor:
     r"""Compute the occupied-subspace Fubini--Study metric on a 1-D, 2-D,
     or 3-D grid.
@@ -493,13 +929,18 @@ def fubini_study_metric(
     [`berry_curvature`][qten.topology.berry_curvature]
         Berry curvature from the imaginary part of the QGT.
     """
-    return quantum_geometric_tensor(bloch_hamiltonian, n_occupied, gap_tolerance).real()
+    return quantum_geometric_tensor(
+        bloch_hamiltonian, n_occupied, gap_tolerance, transport=transport, units=units
+    ).real()
 
 
 def berry_curvature(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None = None,
     gap_tolerance: float = 1e-8,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
 ) -> Tensor:
     r"""Compute occupied-subspace Berry curvature on a 1-D, 2-D, or 3-D grid.
 
@@ -549,7 +990,9 @@ def berry_curvature(
     [`chern_number`][qten.topology.chern_number]
         FHS or curvature-integral Chern number.
     """
-    qgt = quantum_geometric_tensor(bloch_hamiltonian, n_occupied, gap_tolerance)
+    qgt = quantum_geometric_tensor(
+        bloch_hamiltonian, n_occupied, gap_tolerance, transport=transport, units=units
+    )
     return 2.0 * qgt.imag()
 
 
@@ -631,6 +1074,8 @@ def _discrete_chern_number(
     bloch_hamiltonian: Tensor,
     n_occupied: int | None = None,
     gap_tolerance: float = 1e-8,
+    *,
+    transport: TransportSpec = None,
 ) -> FHSResult:
     """Compute the occupied-band Chern number with the discrete FHS formula."""
     grid = _topology_grid(
@@ -649,12 +1094,32 @@ def _discrete_chern_number(
         if grid.occupied.dtype in (torch.float64, torch.complex128)
         else 1e-4
     )
-    slack = max(0, n_band - 1) * math.log1p(ortho_tol_eff) + 1e-5
-    link_x, _lx_log, sing_x, _lx_sv = _fhs_links_and_singularity(
-        grid.occupied, grid.occupied[neighbor_x], singular_tol=1e-14, ortho_slack=slack
+    _eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport,
+        grid.momentum_space,
+        grid.orbital_space,
+        device=grid.occupied.device,
     )
-    link_y, _ly_log, sing_y, _ly_sv = _fhs_links_and_singularity(
-        grid.occupied, grid.occupied[neighbor_y], singular_tol=1e-14, ortho_slack=slack
+    slack = _combined_fhs_slack(n_band, ortho_tol_eff, bound_t, margin=1e-5)
+    m_x = bound_t.overlap(
+        grid.occupied,
+        grid.occupied[neighbor_x],
+        grid.step_basis[:, 0],
+        src_indices=grid.canonical_indices,
+        dst_indices=grid.canonical_indices[neighbor_x],
+    )
+    m_y = bound_t.overlap(
+        grid.occupied,
+        grid.occupied[neighbor_y],
+        grid.step_basis[:, 1],
+        src_indices=grid.canonical_indices,
+        dst_indices=grid.canonical_indices[neighbor_y],
+    )
+    link_x, _lx_log, sing_x, _lx_sv = _fhs_links_from_overlaps(
+        m_x, singular_tol=1e-14, ortho_slack=slack
+    )
+    link_y, _ly_log, sing_y, _ly_sv = _fhs_links_from_overlaps(
+        m_y, singular_tol=1e-14, ortho_slack=slack
     )
     if bool((sing_x | sing_y).any()):
         raise RuntimeError(
@@ -709,7 +1174,8 @@ def _validate_frame_inputs(
     on_singular: Literal["raise", "nan"],
     orthonormality_tol: float,
     fn_name: str,
-) -> tuple[torch.Tensor, MomentumSpace, float]:
+    check_orthonormal: bool = True,
+) -> tuple[torch.Tensor, MomentumSpace, HilbertSpace | IndexSpace, float | None]:
     if not isinstance(frame, Tensor):
         raise TypeError(f"{fn_name}: frame must be a qten Tensor, got {type(frame).__name__}.")
     if frame.rank() != 3:
@@ -718,8 +1184,12 @@ def _validate_frame_inputs(
         )
     if not isinstance(frame.dims[0], MomentumSpace):
         raise TypeError(f"{fn_name}: dims[0] must be a MomentumSpace.")
-    if not isinstance(frame.dims[1], HilbertSpace):
-        raise TypeError(f"{fn_name}: dims[1] must be a HilbertSpace.")
+    if not isinstance(frame.dims[1], (HilbertSpace, IndexSpace)):
+        raise TypeError(f"{fn_name}: dims[1] must be a HilbertSpace or IndexSpace.")
+    if not isinstance(check_orthonormal, bool):
+        raise TypeError(
+            f"{fn_name}: check_orthonormal must be a bool, got {check_orthonormal!r}."
+        )
     if isinstance(singular_tol, bool) or not isinstance(singular_tol, (int, float)):
         raise TypeError(f"singular_tol must be a real number, got {singular_tol!r}")
     if not math.isfinite(float(singular_tol)) or float(singular_tol) <= 0.0:
@@ -747,32 +1217,165 @@ def _validate_frame_inputs(
         raise ValueError(
             f"{fn_name}: frame band count ({n_band}) must satisfy 0 < n_band <= n_orb ({n_orb})."
         )
-    target_dtype = torch.complex128 if data.is_complex() else torch.float64
-    ident = torch.eye(n_band, dtype=target_dtype, device=data.device)
-    ortho_err = 0.0
-    for k0 in range(0, n_k, 1024):
-        blk = data[k0 : min(k0 + 1024, n_k)]
-        if blk.dtype != target_dtype:
-            blk = blk.to(dtype=target_dtype)
-        gram = torch.matmul(blk.mH, blk)
-        err_c = float(torch.linalg.matrix_norm(gram - ident).amax().item())
-        if not math.isfinite(err_c):
-            ortho_err = err_c
-            break
-        if err_c > ortho_err:
-            ortho_err = err_c
-    if not math.isfinite(ortho_err) or ortho_err > float(orthonormality_tol):
-        raise ValueError(
-            f"{fn_name}: frame columns are not orthonormal within tolerance "
-            f"{float(orthonormality_tol):.3e} (max ||U^H U - I||_F = {ortho_err:.3e})."
-        )
-    slack = max(0, n_band - 1) * math.log1p(float(orthonormality_tol)) + 1e-6
-    return data, frame.dims[0], slack
+    if check_orthonormal:
+        target_dtype = torch.complex128 if data.is_complex() else torch.float64
+        ident = torch.eye(n_band, dtype=target_dtype, device=data.device)
+        ortho_err = 0.0
+        for k0 in range(0, n_k, 1024):
+            blk = data[k0 : min(k0 + 1024, n_k)]
+            if blk.dtype != target_dtype:
+                blk = blk.to(dtype=target_dtype)
+            gram = torch.matmul(blk.mH, blk)
+            err_c = float(torch.linalg.matrix_norm(gram - ident).amax().item())
+            if not math.isfinite(err_c):
+                ortho_err = err_c
+                break
+            if err_c > ortho_err:
+                ortho_err = err_c
+        if not math.isfinite(ortho_err) or ortho_err > float(orthonormality_tol):
+            raise ValueError(
+                f"{fn_name}: frame columns are not orthonormal within tolerance "
+                f"{float(orthonormality_tol):.3e} (max ||U^H U - I||_F = {ortho_err:.3e})."
+            )
+        return data, frame.dims[0], frame.dims[1], float(orthonormality_tol)
+    return data, frame.dims[0], frame.dims[1], None
+
+
+def frame_quantum_geometric_tensor(
+    frame: Tensor,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+    orthonormality_tol: float = 1e-6,
+    check_orthonormal: bool = True,
+) -> Tensor:
+    r"""Compute the Hermitian PSD quantum geometric tensor from an orthonormal frame.
+
+    Uses a cancellation-resistant lifted-frame Gram formulation when the transport
+    supports root-space lifting (falling back to the exact triangle-loop overlap
+    formula for custom transports declaring ``has_hilbert_space_lift=True``), so
+    projected transports retain extrinsic parent-space quantum geometry.
+    """
+    _validate_units(units)
+    data, k_space, orb_space, _tol = _validate_frame_inputs(
+        frame,
+        singular_tol=1e-14,
+        on_singular="raise",
+        orthonormality_tol=orthonormality_tol,
+        fn_name="frame_quantum_geometric_tensor",
+        check_orthonormal=check_orthonormal,
+    )
+    canonical_indices, neighbors, _grid_shape, _momentum_dim = _momentum_mesh_indexing(
+        k_space, device=data.device, require_diagonal=False
+    )
+    step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
+    eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport, k_space, orb_space, device=data.device
+    )
+    u_canon = data[canonical_indices]
+    lifted_res = _lifted_gram_qgt(
+        u_canon,
+        canonical_indices,
+        neighbors,
+        step_basis,
+        k_space,
+        eff_t,
+        bound_t,
+        units=units,
+    )
+    if lifted_res is not None:
+        return lifted_res
+    return _triangle_loop_qgt(
+        u_canon,
+        canonical_indices,
+        neighbors,
+        step_basis,
+        k_space,
+        eff_t,
+        bound_t,
+        units=units,
+    )
+
+
+def frame_fubini_study_metric(
+    frame: Tensor,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+    method: Literal["qgt", "overlap"] = "qgt",
+    orthonormality_tol: float = 1e-6,
+    check_orthonormal: bool = True,
+) -> Tensor:
+    r"""Compute the Fubini--Study metric from an orthonormal frame.
+
+    - ``method="qgt"`` (default): real part of
+      :func:`frame_quantum_geometric_tensor`. Guaranteed Hermitian PSD on any
+      finite grid for transports with ``has_hilbert_space_lift=True``.
+    - ``method="overlap"``: directional finite-difference overlap estimator.
+      Not guaranteed positive semidefinite on finite grids; eigenvalues are
+      never clipped.
+    """
+    if method == "qgt":
+        return frame_quantum_geometric_tensor(
+            frame,
+            transport=transport,
+            units=units,
+            orthonormality_tol=orthonormality_tol,
+            check_orthonormal=check_orthonormal,
+        ).real()
+    if method != "overlap":
+        raise ValueError(f"method must be 'qgt' or 'overlap', got {method!r}.")
+    _validate_units(units)
+    data, k_space, orb_space, _tol = _validate_frame_inputs(
+        frame,
+        singular_tol=1e-14,
+        on_singular="raise",
+        orthonormality_tol=orthonormality_tol,
+        fn_name="frame_fubini_study_metric",
+        check_orthonormal=check_orthonormal,
+    )
+    canonical_indices, neighbors, _grid_shape, _momentum_dim = _momentum_mesh_indexing(
+        k_space, device=data.device, require_diagonal=False
+    )
+    step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
+    _eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport, k_space, orb_space, device=data.device
+    )
+    u_canon = data[canonical_indices]
+    return _overlap_fubini_study_metric(
+        u_canon,
+        canonical_indices,
+        neighbors,
+        step_basis,
+        k_space,
+        bound_t,
+        units=units,
+    )
+
+
+def frame_berry_curvature(
+    frame: Tensor,
+    *,
+    transport: TransportSpec = None,
+    units: Literal["grid_step", "cartesian"] = "grid_step",
+    orthonormality_tol: float = 1e-6,
+    check_orthonormal: bool = True,
+) -> Tensor:
+    r"""Compute Berry curvature :math:`\Omega_{ij}=2\operatorname{Im}Q_{ij}` from a frame."""
+    qgt = frame_quantum_geometric_tensor(
+        frame,
+        transport=transport,
+        units=units,
+        orthonormality_tol=orthonormality_tol,
+        check_orthonormal=check_orthonormal,
+    )
+    return 2.0 * qgt.imag()
 
 
 def frame_chern_number(
     frame: Tensor,
     *,
+    transport: TransportSpec = None,
     singular_tol: float = 1e-14,
     on_singular: Literal["raise", "nan"] = "raise",
     orthonormality_tol: float = 1e-6,
@@ -781,10 +1384,12 @@ def frame_chern_number(
 
     Unlike :func:`chern_number`, this does not require a parent Hamiltonian or
     eigendecomposition. Link singularity is determined by the minimum overlap
-    singular value ``sigma_min(U_k^H U_{k+b}) < singular_tol``, while ``slogdet``
+    singular value ``sigma_min(M_{k, b}) < singular_tol``, while ``slogdet``
     provides link phases without determinant underflow at high band rank.
+    When the frame or bound transport has no rigorous norm upper bound, every
+    link is verified directly via chunked SVD.
     """
-    data, k_space, slack = _validate_frame_inputs(
+    data, k_space, orb_space, ortho_tol = _validate_frame_inputs(
         frame,
         singular_tol=singular_tol,
         on_singular=on_singular,
@@ -797,13 +1402,33 @@ def frame_chern_number(
     if momentum_dim != 2:
         raise ValueError("frame_chern_number requires a two-dimensional momentum grid.")
 
-    u_canon = data[canonical_indices]
-    nb_x, nb_y = neighbors
-    link_x, log_x, sing_x, min_sv_x = _fhs_links_and_singularity(
-        u_canon, u_canon[nb_x], singular_tol=float(singular_tol), ortho_slack=slack
+    step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
+    _eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport, k_space, orb_space, device=data.device
     )
-    link_y, log_y, sing_y, min_sv_y = _fhs_links_and_singularity(
-        u_canon, u_canon[nb_y], singular_tol=float(singular_tol), ortho_slack=slack
+    u_canon = data[canonical_indices]
+    n_band = int(u_canon.shape[-1])
+    slack = _combined_fhs_slack(n_band, ortho_tol, bound_t, margin=1e-6)
+    nb_x, nb_y = neighbors
+    m_x = bound_t.overlap(
+        u_canon,
+        u_canon[nb_x],
+        step_basis[:, 0],
+        src_indices=canonical_indices,
+        dst_indices=canonical_indices[nb_x],
+    )
+    m_y = bound_t.overlap(
+        u_canon,
+        u_canon[nb_y],
+        step_basis[:, 1],
+        src_indices=canonical_indices,
+        dst_indices=canonical_indices[nb_y],
+    )
+    link_x, log_x, sing_x, min_sv_x = _fhs_links_from_overlaps(
+        m_x, singular_tol=float(singular_tol), ortho_slack=slack
+    )
+    link_y, log_y, sing_y, min_sv_y = _fhs_links_from_overlaps(
+        m_y, singular_tol=float(singular_tol), ortho_slack=slack
     )
     plaq_sing = sing_x | sing_y[nb_x] | sing_x[nb_y] | sing_y
     has_singular = bool((sing_x | sing_y).any())
@@ -851,6 +1476,7 @@ def slice_chern_numbers(
     frame: Tensor,
     *,
     axis: int = 2,
+    transport: TransportSpec = None,
     singular_tol: float = 1e-14,
     on_singular: Literal["raise", "nan"] = "raise",
     orthonormality_tol: float = 1e-6,
@@ -860,12 +1486,14 @@ def slice_chern_numbers(
 
     For a 3D diagonal periodic mesh ``(N_0, N_1, N_2)`` and ``axis in {0, 1, 2}``,
     slices are indexed along ``axis`` with right-handed in-plane orientation
-    ``plane_axes = ((axis + 1) % 3, (axis + 2) % 3)``. Note that numerical link
-    singularity (``min_link_singular_value < singular_tol``) is distinct from
-    physical band-gap closure; callers analyzing gapless 3D band structures
-    should combine ``~singular_slices`` with a direct-gap screen before
-    rounding slice invariants. Pass ``chunk_slices`` to control slice batching
-    and bound temporary overlap memory (defaults to streaming one slice at a time).
+    ``plane_axes = ((axis + 1) % 3, (axis + 2) % 3)``. General sheared 3D
+    periodic boundaries are not supported by this slicing routine. Note that
+    numerical link singularity (``min_link_singular_value < singular_tol``) is
+    distinct from physical band-gap closure; callers analyzing gapless 3D band
+    structures should combine ``~singular_slices`` with a direct-gap screen
+    before rounding slice invariants. Pass ``chunk_slices`` to control slice
+    batching and bound temporary overlap memory (defaults to streaming one slice
+    at a time).
     """
     if isinstance(axis, bool) or not isinstance(axis, int) or axis not in (0, 1, 2):
         raise ValueError(f"axis must be 0, 1, or 2, got {axis!r}.")
@@ -878,7 +1506,7 @@ def slice_chern_numbers(
             raise ValueError(
                 f"chunk_slices must be a positive integer or None, got {chunk_slices!r}."
             )
-    data, k_space, slack = _validate_frame_inputs(
+    data, k_space, orb_space, ortho_tol = _validate_frame_inputs(
         frame,
         singular_tol=singular_tol,
         on_singular=on_singular,
@@ -891,9 +1519,14 @@ def slice_chern_numbers(
     if momentum_dim != 3 or len(grid_shape) != 3:
         raise ValueError("slice_chern_numbers requires a three-dimensional periodic grid.")
 
+    step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
+    _eff_t, bound_t = _resolve_and_bind_topology_transport(
+        transport, k_space, orb_space, device=data.device
+    )
     n0, n1, n2 = grid_shape
     a1, a2 = (axis + 1) % 3, (axis + 2) % 3
     n_band = int(data.shape[2])
+    slack = _combined_fhs_slack(n_band, ortho_tol, bound_t, margin=1e-6)
     idx_slices = canonical_indices.reshape(n0, n1, n2).permute(axis, a1, a2)
 
     n_slices = int(idx_slices.shape[0])
@@ -910,11 +1543,26 @@ def slice_chern_numbers(
 
     for s0 in range(0, n_slices, step):
         s1 = min(s0 + step, n_slices)
-        u_chunk = data[idx_slices[s0:s1]]
+        src_idx = idx_slices[s0:s1]
+        dst_1 = torch.roll(src_idx, -1, dims=1)
+        dst_2 = torch.roll(src_idx, -1, dims=2)
+        u_chunk = data[src_idx]
         if u_chunk.dtype != torch.complex128:
             u_chunk = u_chunk.to(dtype=torch.complex128)
-        m_1 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=1)
-        m_2 = u_chunk.mH @ torch.roll(u_chunk, -1, dims=2)
+        m_1 = bound_t.overlap(
+            u_chunk,
+            torch.roll(u_chunk, -1, dims=1),
+            step_basis[:, a1],
+            src_indices=src_idx,
+            dst_indices=dst_1,
+        )
+        m_2 = bound_t.overlap(
+            u_chunk,
+            torch.roll(u_chunk, -1, dims=2),
+            step_basis[:, a2],
+            src_indices=src_idx,
+            dst_indices=dst_2,
+        )
         link_1, log_1 = torch.linalg.slogdet(m_1)
         link_2, log_2 = torch.linalg.slogdet(m_2)
 
@@ -1006,6 +1654,7 @@ def chern_number(
     gap_tolerance: float = 1e-8,
     *,
     method: Literal["fhs"] = "fhs",
+    transport: TransportSpec = None,
 ) -> FHSResult: ...
 
 
@@ -1016,6 +1665,7 @@ def chern_number(
     gap_tolerance: float = 1e-8,
     *,
     method: Literal["qgt"],
+    transport: TransportSpec = None,
 ) -> QGTResult: ...
 
 
@@ -1025,6 +1675,7 @@ def chern_number(
     gap_tolerance: float = 1e-8,
     *,
     method: Literal["fhs", "qgt"] = "fhs",
+    transport: TransportSpec = None,
 ) -> FHSResult | QGTResult:
     r"""Compute the first Chern number of an occupied band subspace.
 
@@ -1160,14 +1811,18 @@ def chern_number(
         Curvature part of the QGT.
     """
     if method == "fhs":
-        return _discrete_chern_number(bloch_hamiltonian, n_occupied, gap_tolerance)
+        return _discrete_chern_number(
+            bloch_hamiltonian, n_occupied, gap_tolerance, transport=transport
+        )
     if method != "qgt":
         raise ValueError("method must be 'fhs' or 'qgt'.")
 
     grid = _topology_grid(bloch_hamiltonian, n_occupied, gap_tolerance)
     if grid.momentum_dim != 2:
         raise ValueError("The first Chern number requires a two-dimensional grid.")
-    qgt = _quantum_geometric_tensor_from_grid(grid)
+    qgt = _quantum_geometric_tensor_from_grid(
+        grid, transport=transport, units="grid_step"
+    )
     curvature = 2.0 * qgt.imag()
     chern = float(curvature.data[..., 0, 1].sum() / (2.0 * np.pi))
     return {
@@ -1187,7 +1842,10 @@ __all__ = [
     "SliceChernResult",
     "berry_curvature",
     "chern_number",
+    "frame_berry_curvature",
     "frame_chern_number",
+    "frame_fubini_study_metric",
+    "frame_quantum_geometric_tensor",
     "fubini_study_metric",
     "quantum_geometric_tensor",
     "slice_chern_numbers",

@@ -24,7 +24,14 @@ from typing import Any, Literal
 import numpy as np
 import torch
 
-from .geometries import Offset, PeriodicBoundary, ReciprocalLattice
+from .geometries import Offset, ReciprocalLattice
+from .geometries.transport import (
+    GeometryTransport,
+    OrbitalEmbedding,
+    PeriodicTransport,
+    TransportSpec,
+    resolve_transport,
+)
 from .linalg import (
     atan2,
     einsum,
@@ -48,7 +55,6 @@ from .symbolics import (
     MomentumSpace,
     same_rays,
 )
-from .symbolics.state_space import _diagonal_periods
 
 _UNITARY_TOL = 1e-8
 _COVARIANT_TOL = 1e-6
@@ -1713,11 +1719,13 @@ def subspace_sewing(
             raise RuntimeError(
                 f"Time-reversal sewing misses unitarity by {float(mismatch):.3e}."
             )
-    shape = tuple(int(size) for size in lattice.shape)
+    diag_periods = lattice.diagonal_periods
+    shape = diag_periods if diag_periods is not None else lattice.invariant_factors
     packed: dict[str, Any] = {
         "coefficients": coefficients,
         "fractions": np.asarray(fractions, dtype=float),
         "shape": shape,
+        "diagonal_periods": diag_periods,
         "reciprocal_basis": reciprocal_basis,
         "positions": _orbital_positions(gauge.dims[1], lattice),
     }
@@ -1771,14 +1779,20 @@ def optimize_gauge(
         fixpoint=fixpoint,
         time_reversal=time_reversal,
     )
+    diag_periods = packed.get("diagonal_periods")
+    if diag_periods is None:
+        raise ValueError(
+            "optimize_gauge requires a positive diagonal periodic lattice boundary "
+            "(sheared cells are unsupported)."
+        )
     b_vectors, weights, shifts = finite_difference_neighbors(
         packed["reciprocal_basis"],
-        packed["shape"],
+        diag_periods,
         point_group,
         time_reversal=time_reversal,
     )
-    grid = _mesh_index(packed["fractions"], packed["shape"])
-    neighbors = _neighbor_table(grid, shifts, packed["shape"])
+    grid = _mesh_index(packed["fractions"], diag_periods)
+    neighbors = _neighbor_table(grid, shifts, diag_periods)
     coefficients = packed["coefficients"]
     k_space, _orb_space, band_space = coefficients.dims
     neighbor_space = IndexSpace.linear(int(b_vectors.shape[0]))
@@ -1864,7 +1878,7 @@ def optimize_gauge(
         )
         precond_fn = mesh_preconditioner(
             packed["fractions"],
-            tuple(int(size) for size in packed["shape"]),
+            diag_periods,
             shifts,
             weights,
             cell_area=area_cell,
@@ -1948,10 +1962,13 @@ class NeighborStencil:
         Optional phase array ``exp(-i b · tau_alpha)`` of shape ``(n_b, n_orb)``.
     shape : tuple[int, ...]
         Periodic reciprocal grid shape.
-    orbital_space : HilbertSpace | None, optional
-        Orbital basis used to evaluate ``orbital_phases``.
+    orbital_space : HilbertSpace | IndexSpace | None, optional
+        Orbital or projected child basis associated with ``orbital_phases`` or
+        ``transport``.
     momentum_space : MomentumSpace | MomentumBlockSpace | None, optional
         Source momentum axis on which the neighbor table is indexed.
+    transport : GeometryTransport | None, optional
+        Parallel-transport law attached to this stencil.
     """
 
     scheme: Literal["marzari_vanderbilt", "shortest_shell"]
@@ -1965,10 +1982,27 @@ class NeighborStencil:
     include_orbital_phase: bool
     orbital_phases: np.ndarray | None
     shape: tuple[int, ...]
-    orbital_space: HilbertSpace | None = None
+    orbital_space: HilbertSpace | IndexSpace | None = None
     momentum_space: MomentumSpace | MomentumBlockSpace | None = None
+    transport: GeometryTransport | None = None
 
     def __post_init__(self) -> None:
+        for name, raw_val in (("shifts", self.shifts), ("neighbors", self.neighbors)):
+            raw = np.asarray(raw_val)
+            if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.integer):
+                raise TypeError(
+                    f"NeighborStencil.{name} must be an integer array, got dtype {raw.dtype}."
+                )
+        for name, raw_val in (
+            ("b_vectors", self.b_vectors),
+            ("weights", self.weights),
+            ("second_moment", self.second_moment),
+        ):
+            raw = np.asarray(raw_val)
+            if raw.dtype == np.bool_ or np.iscomplexobj(raw):
+                raise TypeError(
+                    f"NeighborStencil.{name} must be a real numeric array, got dtype {raw.dtype}."
+                )
         object.__setattr__(self, "b_vectors", _freeze_array(self.b_vectors, dtype=np.float64))
         object.__setattr__(self, "weights", _freeze_array(self.weights, dtype=np.float64))
         object.__setattr__(self, "shifts", _freeze_array(self.shifts, dtype=np.int64))
@@ -1982,12 +2016,80 @@ class NeighborStencil:
             )
 
 
+def _validate_stencil_arrays(
+    stencil: NeighborStencil,
+    *,
+    n_k: int,
+    n_orb: int,
+    check_orbital_phases: bool,
+) -> None:
+    """Validate structural shapes, finiteness, and index bounds of a ``NeighborStencil``."""
+    weights = np.asarray(stencil.weights)
+    if weights.ndim != 1 or int(weights.shape[0]) == 0:
+        raise ValueError(
+            f"Stencil weights must be a non-empty 1D array, got shape {weights.shape}."
+        )
+    if not bool(np.all(np.isfinite(weights))):
+        raise ValueError("Stencil weights must contain only finite values.")
+    n_b = int(weights.shape[0])
+
+    b_vectors = np.asarray(stencil.b_vectors)
+    if b_vectors.ndim != 2 or int(b_vectors.shape[0]) != n_b or int(b_vectors.shape[1]) == 0:
+        raise ValueError(
+            f"Stencil b_vectors must have shape ({n_b}, D) with D >= 1, got {b_vectors.shape}."
+        )
+    if not bool(np.all(np.isfinite(b_vectors))):
+        raise ValueError("Stencil b_vectors must contain only finite values.")
+
+    shifts = np.asarray(stencil.shifts)
+    if shifts.shape != b_vectors.shape:
+        raise ValueError(
+            f"Stencil shifts shape {shifts.shape} does not match "
+            f"b_vectors shape {b_vectors.shape}."
+        )
+
+    neighbors = np.asarray(stencil.neighbors)
+    if (
+        neighbors.ndim != 2
+        or neighbors.dtype == np.bool_
+        or not np.issubdtype(neighbors.dtype, np.integer)
+    ):
+        raise ValueError(
+            f"Stencil neighbors must be a 2D integer array, got shape {neighbors.shape} "
+            f"with dtype {neighbors.dtype}."
+        )
+    if neighbors.shape != (n_b, n_k):
+        raise ValueError(
+            f"Stencil neighbor table shape {neighbors.shape} does not match "
+            f"(n_b, n_k)=({n_b}, {n_k})."
+        )
+    if n_k > 0 and neighbors.size > 0:
+        nb_min = int(neighbors.min())
+        nb_max = int(neighbors.max())
+        if nb_min < 0 or nb_max >= n_k:
+            raise ValueError(
+                f"Stencil neighbor indices out of range [0, {n_k}): "
+                f"min={nb_min}, max={nb_max}."
+            )
+
+    if check_orbital_phases and stencil.orbital_phases is not None:
+        phases = np.asarray(stencil.orbital_phases)
+        if phases.shape != (n_b, n_orb):
+            raise ValueError(
+                f"Stencil orbital_phases shape {phases.shape} does not match "
+                f"(n_b, n_orb)=({n_b}, {n_orb})."
+            )
+        if not bool(np.all(np.isfinite(phases))):
+            raise ValueError("Stencil orbital_phases must contain only finite values.")
+
+
 def build_neighbor_stencil(
     k_space_or_tensor: Tensor | MomentumSpace | MomentumBlockSpace,
-    orbital_space: HilbertSpace | None = None,
+    orbital_space: HilbertSpace | IndexSpace | None = None,
     *,
     scheme: Literal["marzari_vanderbilt", "shortest_shell"] = "marzari_vanderbilt",
-    include_orbital_phase: bool = True,
+    include_orbital_phase: bool | None = None,
+    transport: TransportSpec = None,
     point_group: Any | None = None,
     time_reversal: bool = True,
     require_full_rank: bool = False,
@@ -1999,18 +2101,24 @@ def build_neighbor_stencil(
     k_space_or_tensor : Tensor | MomentumSpace | MomentumBlockSpace
         Either a rank-3 Bloch tensor ``(k_space, orbital_space, ...)`` or a
         momentum space directly.
-    orbital_space : HilbertSpace | None, optional
-        Orbital basis used to evaluate ``E_b = exp(-i b · tau)`` when
-        ``include_orbital_phase=True``. Inferred from ``dims[1]`` when a tensor
-        is passed and ``orbital_space`` is omitted.
+    orbital_space : HilbertSpace | IndexSpace | None, optional
+        Orbital basis used to evaluate ``E_b = exp(-i b · r)`` when orbital
+        embedding is enabled (or validated against ``transport``). Inferred from
+        ``dims[1]`` when a tensor is passed and ``orbital_space`` is omitted.
     scheme : {"marzari_vanderbilt", "shortest_shell"}, default="marzari_vanderbilt"
         Weighting scheme. Note that ``"marzari_vanderbilt"`` returns ``weights``
         in units of ``length^2``, whereas ``"shortest_shell"`` returns
         dimensionless ``1 / N_NN`` weights.
-    include_orbital_phase : bool, default=True
-        Include Type-II intra-cell orbital embedding ``exp(-i b · tau_alpha)``.
-        Omitting it (``False``) drops sublattice positions and generally yields
-        a different numerical spread when orbitals sit at distinct offsets.
+    include_orbital_phase : bool | None, optional
+        Legacy toggle for Type-II Bloch orbital embedding ``exp(-i b · r_alpha)``.
+        When neither ``transport`` nor ``include_orbital_phase`` is passed,
+        defaults to ``True`` for backward compatibility. Cannot be combined with
+        ``transport``.
+    transport : GeometryTransport | {"periodic", "orbital"} | None, optional
+        Explicit parallel-transport law. Cannot be passed together with
+        ``include_orbital_phase``. ``"orbital"`` and default embedding require
+        every basis state to carry an ``Offset`` irrep (no silent origin
+        fallback) and preserve stored integer cell displacements.
     point_group : Any | None, optional
         Symmetry group that the finite-difference stencil must remain closed under.
     time_reversal : bool, default=True
@@ -2023,9 +2131,13 @@ def build_neighbor_stencil(
         raise ValueError(
             f"scheme must be 'marzari_vanderbilt' or 'shortest_shell', got {scheme!r}."
         )
-    if not isinstance(include_orbital_phase, bool):
+    if transport is not None and include_orbital_phase is not None:
+        raise ValueError(
+            "Pass either 'transport' or 'include_orbital_phase', not both."
+        )
+    if include_orbital_phase is not None and not isinstance(include_orbital_phase, bool):
         raise TypeError(
-            f"include_orbital_phase must be a bool, got {include_orbital_phase!r}"
+            f"include_orbital_phase must be a bool or None, got {include_orbital_phase!r}"
         )
 
     if isinstance(k_space_or_tensor, Tensor):
@@ -2043,16 +2155,12 @@ def build_neighbor_stencil(
 
     fractions, reciprocal = _space_mesh(k_axis)
     fractions = np.mod(np.asarray(fractions, dtype=float), 1.0)
-    lattice = reciprocal.lattice
-    boundaries = lattice.boundaries
-    if not isinstance(boundaries, PeriodicBoundary) or not boundaries.basis.is_diagonal():
-        raise ValueError(
-            "build_neighbor_stencil requires diagonal periodic lattice boundaries "
-            "aligned with reciprocal.lattice.shape (sheared cells are unsupported)."
-        )
-    shape = _diagonal_periods(reciprocal)
+    shape = reciprocal.diagonal_periods
     if shape is None:
-        shape = tuple(int(size) for size in lattice.shape)
+        raise ValueError(
+            "build_neighbor_stencil requires positive diagonal periodic lattice "
+            "boundaries (sheared cells are unsupported)."
+        )
     basis = np.array(reciprocal.basis.evalf(), dtype=float)
     dimension = len(shape)
 
@@ -2060,7 +2168,7 @@ def build_neighbor_stencil(
     if not np.allclose(scaled, np.rint(scaled), rtol=0.0, atol=1e-6):
         raise ValueError(
             "build_neighbor_stencil requires a rectangular periodic momentum grid "
-            "aligned with reciprocal.lattice.shape."
+            "aligned with reciprocal.diagonal_periods."
         )
     if int(fractions.shape[0]) != int(math.prod(shape)):
         raise ValueError("Momentum points do not form a complete reciprocal grid.")
@@ -2085,16 +2193,71 @@ def build_neighbor_stencil(
     second_moment, span_rank = _second_moment_rank(b_vectors, weights, dimension)
 
     orbital_phases: np.ndarray | None = None
-    stored_orb_space: HilbertSpace | None = None
-    if include_orbital_phase:
-        if not isinstance(eff_orb, HilbertSpace):
-            raise TypeError(
-                "include_orbital_phase=True requires a HilbertSpace orbital_space "
-                f"(got {type(eff_orb).__name__})."
+    stored_orb_space: HilbertSpace | IndexSpace | None = None
+    eff_transport: GeometryTransport
+    eff_include: bool
+
+    if transport is None:
+        eff_include = True if include_orbital_phase is None else include_orbital_phase
+        if eff_include:
+            if not isinstance(eff_orb, HilbertSpace):
+                raise TypeError(
+                    "include_orbital_phase=True requires a HilbertSpace orbital_space "
+                    f"(got {type(eff_orb).__name__})."
+                )
+            eff_emb = OrbitalEmbedding.from_space(eff_orb)
+            eff_transport = eff_emb
+            orbital_phases = eff_emb.phases_numpy(b_vectors)
+            stored_orb_space = eff_orb
+        else:
+            eff_transport = PeriodicTransport()
+    else:
+        eff_transport = resolve_transport(
+            transport, eff_orb if isinstance(eff_orb, HilbertSpace) else None
+        )
+        if isinstance(eff_transport, PeriodicTransport):
+            if eff_orb is not None and eff_transport.orbital_space is not None:
+                eff_transport.bind(k_axis, eff_orb)
+            eff_include = False
+            orbital_phases = None
+            stored_orb_space = (
+                eff_orb
+                if isinstance(eff_orb, (HilbertSpace, IndexSpace))
+                else None
             )
-        positions = _orbital_positions(eff_orb, lattice)
-        orbital_phases = np.exp(-1j * (b_vectors @ positions.T))
-        stored_orb_space = eff_orb
+        elif isinstance(eff_transport, OrbitalEmbedding):
+            if eff_orb is not None:
+                bound_emb = eff_transport.bind(k_axis, eff_orb)
+                if eff_transport.orbital_space is None and isinstance(
+                    eff_orb, HilbertSpace
+                ):
+                    eff_transport = OrbitalEmbedding(
+                        eff_transport.positions, orbital_space=eff_orb
+                    )
+                orbital_phases = bound_emb.phases_numpy(b_vectors)
+                stored_orb_space = (
+                    eff_orb
+                    if isinstance(eff_orb, (HilbertSpace, IndexSpace))
+                    else eff_transport.orbital_space
+                )
+            else:
+                orbital_phases = eff_transport.phases_numpy(b_vectors)
+                stored_orb_space = eff_transport.orbital_space
+            eff_include = True
+        else:
+            if eff_orb is not None:
+                eff_transport.bind(k_axis, eff_orb)
+            eff_include = False
+            orbital_phases = None
+            stored_orb_space = (
+                eff_orb
+                if isinstance(eff_orb, (HilbertSpace, IndexSpace))
+                else (
+                    eff_transport.orbital_space
+                    if isinstance(eff_transport.orbital_space, (HilbertSpace, IndexSpace))
+                    else None
+                )
+            )
 
     return NeighborStencil(
         scheme=scheme,
@@ -2105,11 +2268,12 @@ def build_neighbor_stencil(
         neighbors=neighbors,
         second_moment=second_moment,
         span_rank=span_rank,
-        include_orbital_phase=include_orbital_phase,
+        include_orbital_phase=eff_include,
         orbital_phases=orbital_phases,
         shape=shape,
         orbital_space=stored_orb_space,
         momentum_space=k_axis,
+        transport=eff_transport,
     )
 
 
@@ -2119,7 +2283,8 @@ def gauge_invariant_spread(
     stencil: NeighborStencil | None = None,
     input_kind: Literal["frame", "projector"] = "frame",
     scheme: Literal["marzari_vanderbilt", "shortest_shell"] = "marzari_vanderbilt",
-    include_orbital_phase: bool = True,
+    include_orbital_phase: bool | None = None,
+    transport: TransportSpec = None,
     point_group: Any | None = None,
     time_reversal: bool = True,
     require_full_rank: bool = False,
@@ -2134,16 +2299,16 @@ def gauge_invariant_spread(
     .. math::
         \Omega_I = \sum_{\mathbf{b}} w_{\mathbf{b}} \left(
             N - \frac{1}{N_k} \sum_{\mathbf{k}}
-            \|U(\mathbf{k})^\dagger E_{\mathbf{b}} U(\mathbf{k}+\mathbf{b})\|_F^2
+            \|U(\mathbf{k})^\dagger T(\mathbf{k}, \mathbf{b}) U(\mathbf{k}+\mathbf{b})\|_F^2
         \right)
 
     streaming over neighbors without materializing dense
     ``(N_k, N_orb, N_orb)`` projectors, while preserving PyTorch autograd.
     When ``input_kind="projector"``, evaluates
-    ``sum_b w_b (N - (1/N_k) sum_k Re Tr[P(k)^H E_b P(k+b) E_b^H])``.
+    ``sum_b w_b (N - (1/N_k) sum_k Re Tr[P(k)^H T(k, b) P(k+b) T(k, b)^H])``.
 
     See :class:`NeighborStencil` for unit conventions (``length^2`` for MV vs
-    dimensionless for ``shortest_shell``) and orbital-embedding semantics.
+    dimensionless for ``shortest_shell``) and transport/embedding semantics.
     """
     if not isinstance(target, Tensor):
         raise TypeError(f"target must be a qten Tensor, got {type(target).__name__}.")
@@ -2154,6 +2319,18 @@ def gauge_invariant_spread(
     if input_kind not in ("frame", "projector"):
         raise ValueError(
             f"input_kind must be 'frame' or 'projector', got {input_kind!r}."
+        )
+    if transport is not None and include_orbital_phase is not None:
+        raise ValueError(
+            "Pass either 'transport' or 'include_orbital_phase', not both."
+        )
+    if include_orbital_phase is not None and not isinstance(include_orbital_phase, bool):
+        raise TypeError(
+            f"include_orbital_phase must be a bool or None, got {include_orbital_phase!r}"
+        )
+    if stencil is not None and include_orbital_phase is not None:
+        raise ValueError(
+            "Cannot specify 'include_orbital_phase' together with a prebuilt 'stencil'."
         )
     if not isinstance(check_orthonormal, bool):
         raise TypeError(
@@ -2171,9 +2348,9 @@ def gauge_invariant_spread(
         if input_kind == "projector"
         else target
     )
-    if not isinstance(work_tensor.dims[1], HilbertSpace):
+    if not isinstance(work_tensor.dims[1], (HilbertSpace, IndexSpace)):
         raise TypeError(
-            "gauge_invariant_spread requires a HilbertSpace on axis 1, "
+            "gauge_invariant_spread requires a HilbertSpace or IndexSpace on axis 1, "
             f"got {type(work_tensor.dims[1]).__name__}."
         )
 
@@ -2183,6 +2360,7 @@ def gauge_invariant_spread(
             work_tensor.dims[1],
             scheme=scheme,
             include_orbital_phase=include_orbital_phase,
+            transport=transport,
             point_group=point_group,
             time_reversal=time_reversal,
             require_full_rank=require_full_rank,
@@ -2194,6 +2372,18 @@ def gauge_invariant_spread(
         raise TypeError(
             f"stencil must be a NeighborStencil or None, got {type(eff_stencil).__name__}."
         )
+    if stencil is not None and transport is not None:
+        stencil_has_embedding = eff_stencil.orbital_phases is not None or (
+            eff_stencil.transport is not None
+            and not isinstance(eff_stencil.transport, PeriodicTransport)
+        )
+        if stencil_has_embedding:
+            raise ValueError(
+                "Cannot pass 'transport' with a stencil that already carries orbital "
+                "phases or non-periodic transport (would double-count or conflict with "
+                "stencil geometry)."
+            )
+
     if eff_stencil.momentum_space is not None:
         k_target = work_tensor.dims[0]
         k_stencil = eff_stencil.momentum_space
@@ -2218,11 +2408,37 @@ def gauge_invariant_spread(
                     "gauge_invariant_spread: target momentum space does not match "
                     "stencil momentum_space."
                 )
-    if (
-        eff_stencil.orbital_phases is not None
-        and eff_stencil.orbital_space is not None
+
+    eff_transport: GeometryTransport | None
+    use_legacy_phases = False
+    if stencil is not None and transport is not None:
+        eff_transport = resolve_transport(
+            transport,
+            work_tensor.dims[1]
+            if isinstance(work_tensor.dims[1], HilbertSpace)
+            else None,
+        )
+    elif eff_stencil.transport is not None:
+        eff_transport = eff_stencil.transport
+    elif eff_stencil.orbital_phases is not None:
+        eff_transport = None
+        use_legacy_phases = True
+    else:
+        eff_transport = PeriodicTransport()
+
+    needs_stencil_orb_align = (
+        eff_stencil.orbital_space is not None
         and work_tensor.dims[1] != eff_stencil.orbital_space
-    ):
+        and (
+            use_legacy_phases
+            or (
+                eff_transport is not None
+                and eff_transport.orbital_space is None
+                and not isinstance(eff_transport, PeriodicTransport)
+            )
+        )
+    )
+    if needs_stencil_orb_align and eff_stencil.orbital_space is not None:
         if not same_rays(work_tensor.dims[1], eff_stencil.orbital_space):
             raise ValueError(
                 "gauge_invariant_spread: orbital axis does not match stencil orbital_space."
@@ -2245,21 +2461,18 @@ def gauge_invariant_spread(
             raise ValueError(
                 f"n_bands ({n_bands}) cannot exceed the orbital dimension ({n_orb})."
             )
-    if eff_stencil.neighbors.shape != (eff_stencil.weights.shape[0], n_k):
-        raise ValueError(
-            f"Stencil neighbor table shape {eff_stencil.neighbors.shape} does not match "
-            f"(n_b, n_k)=({eff_stencil.weights.shape[0]}, {n_k})."
-        )
-    if eff_stencil.orbital_phases is not None and eff_stencil.orbital_phases.shape != (
-        eff_stencil.weights.shape[0],
-        n_orb,
-    ):
-        raise ValueError(
-            f"Stencil orbital_phases shape {eff_stencil.orbital_phases.shape} does not match "
-            f"(n_b, n_orb)=({eff_stencil.weights.shape[0]}, {n_orb})."
-        )
+    _validate_stencil_arrays(
+        eff_stencil,
+        n_k=n_k,
+        n_orb=n_orb,
+        check_orbital_phases=use_legacy_phases,
+    )
 
-    need_complex = data.is_complex() or (eff_stencil.orbital_phases is not None)
+    need_complex = data.is_complex() or (
+        eff_transport.requires_complex
+        if eff_transport is not None
+        else (eff_stencil.orbital_phases is not None)
+    )
     calc_dtype = torch.complex128 if need_complex else torch.float64
     work = data if data.dtype == calc_dtype else data.to(dtype=calc_dtype)
 
@@ -2296,13 +2509,35 @@ def gauge_invariant_spread(
     nb_tensor = torch.from_numpy(
         np.array(eff_stencil.neighbors, dtype=np.int64, copy=True)
     ).to(device=work.device)
-    eb_tensor = (
-        torch.from_numpy(
+    bound_transport = None
+    eb_tensor = None
+    if eff_transport is not None:
+        if not isinstance(work_tensor.dims[0], (MomentumSpace, MomentumBlockSpace)):
+            raise TypeError(
+                "gauge_invariant_spread requires a MomentumSpace or MomentumBlockSpace "
+                f"on axis 0, got {type(work_tensor.dims[0]).__name__}."
+            )
+        if isinstance(eff_transport, OrbitalEmbedding):
+            bound_emb = eff_transport.bind(
+                work_tensor.dims[0],
+                work_tensor.dims[1],
+                device=work.device,
+                dtype=calc_dtype,
+            )
+            eb_tensor = bound_emb.phases_for(
+                eff_stencil.b_vectors, dtype=calc_dtype, device=work.device
+            )
+        else:
+            bound_transport = eff_transport.bind(
+                work_tensor.dims[0],
+                work_tensor.dims[1],
+                device=work.device,
+                dtype=calc_dtype,
+            )
+    elif eff_stencil.orbital_phases is not None:
+        eb_tensor = torch.from_numpy(
             np.array(eff_stencil.orbital_phases, dtype=np.complex128, copy=True)
         ).to(dtype=calc_dtype, device=work.device)
-        if eff_stencil.orbital_phases is not None
-        else None
-    )
 
     step = n_k if chunk_k is None else chunk_k
     ov_total = torch.zeros((), dtype=torch.float64, device=work.device)
@@ -2310,13 +2545,37 @@ def gauge_invariant_spread(
 
     for b_idx in range(n_b):
         w_b = float(eff_stencil.weights[b_idx])
+        b_vec = eff_stencil.b_vectors[b_idx]
         eb = eb_tensor[b_idx] if eb_tensor is not None else None
         for k0 in range(0, n_k, step):
             k1 = min(k0 + step, n_k)
             nb_chunk = nb_tensor[b_idx, k0:k1]
             loc = work[k0:k1]
             nbr = work[nb_chunk]
-            if input_kind == "frame":
+            if bound_transport is not None:
+                src_idx = torch.arange(k0, k1, dtype=torch.long, device=work.device)
+                if input_kind == "frame":
+                    ov = bound_transport.overlap(
+                        loc,
+                        nbr,
+                        b_vec,
+                        src_indices=src_idx,
+                        dst_indices=nb_chunk,
+                    )
+                    frob = (
+                        ov.real.square().sum() + ov.imag.square().sum()
+                        if ov.is_complex()
+                        else ov.square().sum()
+                    )
+                else:
+                    nbr_t = bound_transport.transport_operator(
+                        nbr,
+                        b_vec,
+                        src_indices=src_idx,
+                        dst_indices=nb_chunk,
+                    )
+                    frob = (loc.conj() * nbr_t).real.sum()
+            elif input_kind == "frame":
                 if eb is not None:
                     nbr = nbr * eb.unsqueeze(0).unsqueeze(-1)
                 ov = torch.matmul(loc.mH, nbr)
@@ -2341,3 +2600,9 @@ def gauge_invariant_spread(
     weight_sum = float(np.sum(eff_stencil.weights))
     omega_i = weight_sum * rank_eff - ov_total / float(n_k)
     return Tensor(data=omega_i, dims=())
+
+
+from ._disentangle import (  # noqa: E402
+    DisentangleResult as DisentangleResult,
+    disentangle_subspace as disentangle_subspace,
+)
