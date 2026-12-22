@@ -45,6 +45,7 @@ from .geometries.transport import (
     resolve_transport,
 )
 from .linalg._parallel import batched_cpu_linalg
+from .linalg._numerics import div_real_scalar as _div_real_scalar
 from .linalg.complement import orthogonal_complement
 from .linalg.tensors import Tensor
 from .symbolics import (
@@ -89,13 +90,17 @@ class DisentangleResult(TypedDict):
     stop_reason: StopReason
     attempted_steps: int
     accepted_steps: int
+    last_accepted_step: float | None
+    preconditioner_scale: float | None
+    normalized_last_accepted_step: float | None
     final_grad_norm: float
-    preconditioned_grad_norm: float
-    directional_derivative: float
+    preconditioned_grad_norm: float | None
+    directional_derivative: float | None
+    normalized_preconditioned_grad_norm: float
+    normalized_directional_derivative: float
     preconditioner_null: bool
     encountered_preconditioner_null: bool
     representation: Literal["primal", "complement"]
-    last_accepted_step: float | None
     max_orth_error: float
     max_outer_leakage: float
     max_frozen_leakage: float
@@ -166,6 +171,13 @@ def _change_tolerance(out_dtype: torch.dtype) -> float:
     if out_dtype in (torch.float32, torch.complex64):
         return 1e-5
     return 1e-12
+
+
+def _finite_or_none(val: float) -> float | None:
+    """Return finite float (normalizing -0.0 to 0.0), or None if non-finite."""
+    if not math.isfinite(val):
+        return None
+    return 0.0 if val == 0.0 else float(val)
 
 
 def _scatter_add_0(buf: torch.Tensor, idx: torch.Tensor, vals: torch.Tensor) -> None:
@@ -1051,7 +1063,7 @@ def _validate_preconditioner_structure(
         max_norm_u = 0.0
         for k0 in range(0, n_k, step):
             k1 = min(k0 + step, n_k)
-            d_c = d_raw[k0:k1] / s_inf
+            d_c = _div_real_scalar(d_raw[k0:k1], s_inf)
             d_unit[k0:k1] = d_c
             h_err = float(torch.linalg.matrix_norm(d_c - d_c.mH, ord="fro").amax().item())
             d_nrm = float(torch.linalg.matrix_norm(d_c, ord="fro").amax().item())
@@ -1663,7 +1675,7 @@ def _prepare_psd_preconditioner(
     if d_max_u <= proj_floor_u:
         return torch.zeros_like(d_free), False, 0.0
 
-    d_hat = d_free / d_max_u
+    d_hat = _div_real_scalar(d_free, d_max_u)
     ker_thresh = preconditioner_tol if kernel_mode == "threshold" else (64.0 * eps_f64)
     d_max_phys = d_max_u * s_inf
     if d_min_ev <= ker_thresh * d_max_u:
@@ -1790,7 +1802,7 @@ def _eval_returned_metrics(
     chunk_k: int | None,
     out_dtype: torch.dtype,
     force_unchanged: bool,
-) -> tuple[float, float, float, float, bool, float, float, float, bool]:
+) -> tuple[float, float, float | None, float | None, float, float, bool, float, float, float, bool]:
     """Re-evaluate spread, gradient/preconditioner metrics, leakages, and ``changed`` post-cast."""
     cast_check = subspace_work.to(dtype=out_dtype).to(dtype=subspace_work.dtype)
     orth_err = _max_gram_orth_error(cast_check, subspace_work.dtype, chunk_k)
@@ -1815,10 +1827,14 @@ def _eval_returned_metrics(
         chunk_k=chunk_k,
     )
 
+    p_grad_norm_after: float | None
+    dir_deriv_after: float | None
     if f_free is None:
         grad_norm_after = 0.0
         p_grad_norm_after = 0.0
         dir_deriv_after = 0.0
+        p_grad_norm_hat_clean = 0.0
+        dir_deriv_hat_clean = 0.0
         precond_null_after = False
     else:
         if f_frz is not None:
@@ -1876,16 +1892,18 @@ def _eval_returned_metrics(
                 or (-dir_deriv_hat) <= grad_tol_val * grad_tol_val
             )
         )
+        p_grad_norm_hat_clean = 0.0 if p_grad_norm_hat == 0.0 else float(p_grad_norm_hat)
+        dir_deriv_hat_clean = 0.0 if dir_deriv_hat == 0.0 else float(dir_deriv_hat)
         if d_free is not None:
             if d_max == 0.0:
                 p_grad_norm_after = 0.0
                 dir_deriv_after = 0.0
             else:
-                p_grad_norm_after = (p_grad_norm_hat * d_max) * d_max
-                dir_deriv_after = (dir_deriv_hat * d_max) * d_max
+                p_grad_norm_after = _finite_or_none((p_grad_norm_hat * d_max) * d_max)
+                dir_deriv_after = _finite_or_none((dir_deriv_hat * d_max) * d_max)
         else:
-            p_grad_norm_after = p_grad_norm_hat
-            dir_deriv_after = dir_deriv_hat
+            p_grad_norm_after = _finite_or_none(p_grad_norm_hat_clean)
+            dir_deriv_after = _finite_or_none(dir_deriv_hat_clean)
 
     if force_unchanged:
         changed = False
@@ -1900,6 +1918,8 @@ def _eval_returned_metrics(
         grad_norm_after,
         p_grad_norm_after,
         dir_deriv_after,
+        p_grad_norm_hat_clean,
+        dir_deriv_hat_clean,
         precond_null_after,
         orth_err,
         outer_leak,
@@ -1982,7 +2002,12 @@ def disentangle_subspace(
       dimensionless operator ``D_hat = D_free / d_max`` (with ``D = 0`` handled
       separately). Explicit ``step_size`` and returned ``last_accepted_step``,
       ``preconditioned_grad_norm``, and ``directional_derivative`` are expressed
-      in the original unnormalized scale of ``preconditioner``.
+      in the original unnormalized scale of ``preconditioner`` (returning ``None``
+      when physical rescaling overflows ``float64`` so telemetry remains strictly
+      JSON-finite). Scale-invariant normalized equivalents are always returned in
+      ``preconditioner_scale``, ``normalized_last_accepted_step``,
+      ``normalized_preconditioned_grad_norm``, and
+      ``normalized_directional_derivative``.
     - ``kernel_mode="exact"`` (default) treats only exact ``0.0`` entries as
       kernel on exact diagonal preconditioners (rank-2 with ``p = 0``, or
       unprojected exact-diagonal rank-3), preserving arbitrarily small positive
@@ -2346,7 +2371,8 @@ def _disentangle_subspace_core(
 
         # Zero-free-dimensions fast path: avoid passing 0-column arrays to eigh/SVD
         if n_frozen == total_rank or total_rank == m_outer:
-            om_after, _gn_b, _pgn_b, _dd_b, _pn_b, orth_e, outer_l, frz_l, _chg = (
+            precond_scale_nf: float | None = 1.0 if preconditioner is None else 0.0
+            om_after, _gn_b, _pgn_b, _dd_b, _pgn_hb, _dd_hb, _pn_b, orth_e, outer_l, frz_l, _chg = (
                 _eval_returned_metrics(
                     init_work,
                     outer_work,
@@ -2381,6 +2407,10 @@ def _disentangle_subspace_core(
                 "final_grad_norm": 0.0,
                 "preconditioned_grad_norm": 0.0,
                 "directional_derivative": 0.0,
+                "preconditioner_scale": precond_scale_nf,
+                "normalized_last_accepted_step": None,
+                "normalized_preconditioned_grad_norm": 0.0,
+                "normalized_directional_derivative": 0.0,
                 "preconditioner_null": False,
                 "encountered_preconditioner_null": False,
                 "representation": "primal",
@@ -2543,6 +2573,7 @@ def _disentangle_subspace_core(
         precond_null = False
         stop_reason: StopReason = "max_iters"
         last_accepted_step: float | None = None
+        normalized_last_accepted_step: float | None = None
         w_abs = float(np.sum(np.abs(weights)))
         eta_ref_hat = 0.25 / max(w_abs, 1e-15)
         history: list[float] = [omega_i_before]
@@ -2687,11 +2718,13 @@ def _disentangle_subspace_core(
                                 accepted_steps += 1
                                 bt_used = int(_bt)
                                 eta_hat_used = float(eta_hat)
-                                last_accepted_step = (
+                                normalized_last_accepted_step = eta_hat_used
+                                raw_step = (
                                     (eta_hat_used / d_max) / d_max
                                     if (d_free is not None and d_max > 0.0)
                                     else eta_hat_used
                                 )
+                                last_accepted_step = _finite_or_none(raw_step)
                                 eta_hat = min(eta_hat * _BACKTRACK_GROWTH, eta_hat_max)
                                 moved = True
                                 break
@@ -3007,6 +3040,8 @@ def _disentangle_subspace_core(
             grad_norm_after,
             p_grad_norm_after,
             dir_deriv_after,
+            p_grad_norm_hat_after,
+            dir_deriv_hat_after,
             precond_null_after,
             orth_e,
             outer_l,
@@ -3068,6 +3103,8 @@ def _disentangle_subspace_core(
                     grad_norm_after,
                     p_grad_norm_after,
                     dir_deriv_after,
+                    p_grad_norm_hat_after,
+                    dir_deriv_hat_after,
                     precond_null_after,
                     orth_e,
                     outer_l,
@@ -3117,6 +3154,10 @@ def _disentangle_subspace_core(
             "final_grad_norm": grad_norm_after,
             "preconditioned_grad_norm": p_grad_norm_after,
             "directional_derivative": dir_deriv_after,
+            "preconditioner_scale": 1.0 if d_free is None else _finite_or_none(d_max),
+            "normalized_last_accepted_step": normalized_last_accepted_step,
+            "normalized_preconditioned_grad_norm": p_grad_norm_hat_after,
+            "normalized_directional_derivative": dir_deriv_hat_after,
             "preconditioner_null": bool(precond_null_after),
             "encountered_preconditioner_null": bool(precond_null or precond_null_after),
             "representation": rep_used,

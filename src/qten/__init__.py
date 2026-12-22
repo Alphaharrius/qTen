@@ -118,6 +118,7 @@ from . import optim as optim
 from . import phys as phys
 from . import plottings as plottings
 from . import pointgroups as pointgroups
+from . import runtime as runtime
 from . import precision as precision
 from . import symbolics as symbolics
 from . import topology as topology

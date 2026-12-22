@@ -1541,6 +1541,59 @@ class Tensor(
             data=cast(T, self.data.detach().clone().requires_grad_(True)),
         )
 
+    @property
+    def shape(self) -> Tuple[int, ...]:
+        """Return the concrete storage shape of the underlying tensor."""
+        return tuple(int(s) for s in self.data.shape)
+
+    @property
+    def dtype(self) -> torch.dtype:
+        """Return the numeric dtype of the underlying tensor."""
+        return self.data.dtype
+
+    def numel(self) -> int:
+        """Return the total number of elements in the underlying tensor."""
+        return int(self.data.numel())
+
+    def is_complex(self) -> bool:
+        """Return True iff the underlying tensor uses a complex dtype."""
+        return bool(self.data.is_complex())
+
+    @property
+    def mH(self) -> Self:
+        """Hermitian conjugate transpose of the final two axes with metadata swap."""
+        if self.rank() < 2:
+            raise ValueError(
+                f"Tensor.mH requires rank >= 2, got rank {self.rank()}."
+            )
+        return self.h(-2, -1)
+
+    def to_numpy(self, *, copy: bool = True) -> np.ndarray:
+        """Convert this tensor to a NumPy array detached from autograd.
+
+        Parameters
+        ----------
+        copy : bool, default True
+            When ``True`` (default), returns an owned NumPy copy so caller
+            mutations cannot modify this tensor's storage. When ``False``,
+            may share CPU storage when no device transfer or conjugate/neg
+            view resolution is required.
+        """
+        raw = self.data.detach()
+        if raw.device.type != "cpu":
+            raw = raw.cpu()
+        if raw.is_conj():
+            raw = raw.resolve_conj()
+        if raw.is_neg():
+            raw = raw.resolve_neg()
+        if raw.dtype == torch.bfloat16:
+            raise TypeError(
+                "Cannot convert bfloat16 Tensor directly to NumPy; "
+                "cast with .astype('float32') first."
+            )
+        arr = raw.numpy()
+        return np.array(arr, copy=True) if copy else arr
+
     def detach(self) -> Self:
         """
         Disable gradient tracking for the tensor data and create a new [`Tensor`][qten.linalg.tensors.Tensor] instance.
@@ -2817,6 +2870,22 @@ def matmul(left: Tensor, right: Tensor) -> Tensor:
         raise ValueError("Left tensor must have rank at least 1 for matmul!")
     if right_rank < 1:
         raise ValueError("Right tensor must have rank at least 1 for matmul!")
+
+    if (
+        type(left) is Tensor
+        and type(right) is Tensor
+        and left_rank >= 2
+        and left_rank == right_rank
+        and left.dims[-1] is right.dims[-2]
+        and builtins.all(
+            (a is b) and not isinstance(a, BroadcastSpace)
+            for a, b in zip(left.dims[:-2], right.dims[:-2], strict=True)
+        )
+    ):
+        return Tensor(
+            data=torch.matmul(left.data, right.data),
+            dims=left.dims[:-1] + right.dims[-1:],
+        )
 
     left, right = _match_dims_for_matmul(left, right)
 

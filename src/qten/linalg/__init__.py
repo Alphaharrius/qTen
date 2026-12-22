@@ -59,12 +59,14 @@ Related modules
 
 from .complement import orthogonal_complement as orthogonal_complement
 from .decompose import (
+    SLogDet as SLogDet,
     eig as eig,
     eigh as eigh,
     eigvalsh as eigvalsh,
     eigvals as eigvals,
     matrix_exp as matrix_exp,
     qr as qr,
+    slogdet as slogdet,
     svd as svd,
     svdvals as svdvals,
 )
@@ -72,8 +74,11 @@ from .ops import (
     diagonal_shift as diagonal_shift,
     hermitize as hermitize,
     isfinite as isfinite,
+    matrix_norm as matrix_norm,
     project as project,
+    projector_distance as projector_distance,
     solve as solve,
+    subspace_overlap_svdvals as subspace_overlap_svdvals,
     trace as trace,
     traceless as traceless,
 )
@@ -82,6 +87,30 @@ from .orthogonalize import (
     lowdin_orthonormalize as lowdin_orthonormalize,
 )
 from .schur import schur_complement as schur_complement
+from .symmetry import (
+    FrobeniusSchurType as FrobeniusSchurType,
+    IsotypicBlock as IsotypicBlock,
+    IsotypicDecomposition as IsotypicDecomposition,
+    ManifoldOptResult as ManifoldOptResult,
+    SymmetricDisentangleResult as SymmetricDisentangleResult,
+    SymmetryAdaptedBasis as SymmetryAdaptedBasis,
+    align_representation_basis as align_representation_basis,
+    antiunitary_intertwiner as antiunitary_intertwiner,
+    classify_frobenius_schur_structure as classify_frobenius_schur_structure,
+    disentangle_subspace_symmetric as disentangle_subspace_symmetric,
+    irrep_projector as irrep_projector,
+    isotypic_decomposition as isotypic_decomposition,
+    optimize_grassmann_symmetric as optimize_grassmann_symmetric,
+    optimize_stiefel_symmetric as optimize_stiefel_symmetric,
+    symmetry_adapted_basis as symmetry_adapted_basis,
+    symmetry_preserving_complement as symmetry_preserving_complement,
+    symmetry_preserving_polar as symmetry_preserving_polar,
+    symmetry_preserving_qr as symmetry_preserving_qr,
+    symmetry_preserving_svd as symmetry_preserving_svd,
+    symmetrize_grassmann_tangent as symmetrize_grassmann_tangent,
+    symmetrize_stiefel_tangent as symmetrize_stiefel_tangent,
+    unitary_intertwiner as unitary_intertwiner,
+)
 from .tensors import (
     atan2 as atan2,
     clamp as clamp,

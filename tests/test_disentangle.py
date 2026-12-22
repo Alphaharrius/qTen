@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -2379,3 +2380,86 @@ def test_preconditioner_extreme_overflow_and_underflow_scales(
             preconditioner=Tensor(data=nh * 1e-170, dims=(k_space, col_sp, col_sp)),
             preconditioner_basis="outer",
         )
+
+
+def test_preconditioner_subnormal_complex_and_json_finite_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    _lat, k_space, _orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=3)
+    n_k = k_space.dim
+    orb_sp = IndexSpace.linear(3)
+    col_sp = IndexSpace.linear(3)
+    eye3_c = torch.eye(3, dtype=torch.complex128).unsqueeze(0).expand(n_k, 3, 3).clone()
+    outer = Tensor(data=eye3_c, dims=(k_space, orb_sp, col_sp))
+    arr = np.zeros((n_k, 3, 2), dtype=np.complex128)
+    for k_i, th in enumerate((0.0, 0.7, -0.5)):
+        arr[k_i, 0, 0] = math.cos(th)
+        arr[k_i, 1, 0] = math.sin(th)
+        arr[k_i, 2, 1] = 1.0
+    init = Tensor(
+        data=torch.tensor(arr, dtype=torch.complex128),
+        dims=(k_space, orb_sp, IndexSpace.linear(2)),
+    )
+
+    ref = disentangle_subspace(
+        outer,
+        initial_frame=init,
+        transport="periodic",
+        scheme="shortest_shell",
+        preconditioner=Tensor(data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, col_sp)),
+        max_iter=4,
+    )
+    json.dumps({k: v for k, v in ref.items() if k != "subspace"}, allow_nan=False)
+    assert ref["normalized_last_accepted_step"] is not None
+
+    for scale in (1.0, 1e-170, 1e-310, 8e153, 1e160):
+        p_diag = Tensor(
+            data=torch.full((n_k, 3), scale, dtype=torch.float64),
+            dims=(k_space, col_sp),
+        )
+        p_outer = Tensor(data=eye3_c * scale, dims=(k_space, col_sp, col_sp))
+        p_orb = Tensor(data=eye3_c * scale, dims=(k_space, orb_sp, orb_sp))
+        for p_t, basis in ((p_diag, "auto"), (p_outer, "outer"), (p_orb, "orbital")):
+            got = disentangle_subspace(
+                outer,
+                initial_frame=init,
+                transport="periodic",
+                scheme="shortest_shell",
+                preconditioner=p_t,
+                preconditioner_basis=basis,
+                max_iter=4,
+            )
+            json.dumps({k: v for k, v in got.items() if k != "subspace"}, allow_nan=False)
+            assert got["stop_reason"] == "max_iters"
+            assert got["preconditioner_null"] is False
+            assert got["omega_i_after"] == pytest.approx(ref["omega_i_after"], abs=1e-12)
+            assert _proj_diff(got["subspace"], ref["subspace"]) < 1e-12
+            assert got["normalized_last_accepted_step"] == pytest.approx(
+                ref["normalized_last_accepted_step"], rel=1e-11
+            )
+            assert got["normalized_preconditioned_grad_norm"] == pytest.approx(
+                ref["normalized_preconditioned_grad_norm"], rel=1e-11
+            )
+            assert got["normalized_directional_derivative"] == pytest.approx(
+                ref["normalized_directional_derivative"], rel=1e-11
+            )
+            if scale in (1e-170, 1e-310):
+                assert got["last_accepted_step"] is None
+            if scale == 1e160:
+                assert got["preconditioned_grad_norm"] is None
+                assert got["directional_derivative"] is None
+
+    # Zero-free-dimensions fast path must also emit strictly JSON-finite telemetry.
+    res_nf = disentangle_subspace(
+        outer,
+        initial_frame=outer,
+        transport="periodic",
+        scheme="shortest_shell",
+        preconditioner=Tensor(data=eye3_c * 1e-310, dims=(k_space, col_sp, col_sp)),
+        preconditioner_basis="outer",
+    )
+    json.dumps({k: v for k, v in res_nf.items() if k != "subspace"}, allow_nan=False)
+    assert res_nf["stop_reason"] == "no_free_dimensions"
+    assert res_nf["preconditioner_scale"] == 0.0
+    assert res_nf["normalized_last_accepted_step"] is None

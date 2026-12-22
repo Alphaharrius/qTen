@@ -26,19 +26,27 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
 
 from ..symbolics import (
     BroadcastSpace,
+    IndexSpace,
     MomentumBlockSpace,
     MomentumSpace,
     StateSpace,
     same_rays,
 )
 from ..symbolics.state_space import lazy_momentum_block
+from ._numerics import (
+    coarsest_precision_dtype,
+    default_frobenius_orthonormality_tol,
+    stable_polar_orthonormalize,
+    validate_nonneg_finite,
+)
+from ._parallel import batched_cpu_linalg
 from .tensors import Tensor
 
 
@@ -564,3 +572,372 @@ def project(
     if operator.rank() == left.rank() == right_op.rank() and not left_first:
         return left_c.h(-2, -1) @ (op_c @ right_c)
     return (left_c.h(-2, -1) @ op_c) @ right_c
+
+
+def matrix_norm(
+    tensor: Tensor[Any],
+    ord: int | float | str = "fro",
+    dim: tuple[int, int] = (-2, -1),
+    keepdim: bool = False,
+) -> Tensor[Any]:
+    """Compute a batched matrix norm along two distinct symbolic axes.
+
+    When ``keepdim=True``, reduced axes are replaced by :class:`BroadcastSpace`
+    (matching :func:`qten.all`). When ``keepdim=False``, reduced axes are dropped.
+    """
+    ndim = tensor.rank()
+    if ndim < 2:
+        raise ValueError(f"matrix_norm requires rank >= 2, got {ndim}.")
+    if not isinstance(dim, tuple) or len(dim) != 2:
+        raise ValueError(f"dim must be a 2-tuple of axis indices, got {dim!r}.")
+    axes: list[int] = []
+    for raw_ax in dim:
+        if isinstance(raw_ax, bool) or not isinstance(raw_ax, int):
+            raise TypeError(f"dim entries must be int, got {type(raw_ax).__name__}.")
+        ax = raw_ax + ndim if raw_ax < 0 else raw_ax
+        if ax < 0 or ax >= ndim:
+            raise IndexError(f"Axis {raw_ax} is out of range for rank {ndim}.")
+        axes.append(ax)
+    if axes[0] == axes[1]:
+        raise ValueError(f"dim axes must be distinct, got {dim!r}.")
+    reduced = torch.linalg.matrix_norm(
+        tensor.data, ord=ord, dim=(axes[0], axes[1]), keepdim=keepdim
+    )
+    reduced_set = set(axes)
+    if keepdim:
+        new_dims = tuple(
+            BroadcastSpace() if idx in reduced_set else d  # type: ignore[call-arg]
+            for idx, d in enumerate(tensor.dims)
+        )
+    else:
+        new_dims = tuple(
+            d for idx, d in enumerate(tensor.dims) if idx not in reduced_set
+        )
+    return Tensor(data=reduced, dims=new_dims)
+
+
+def _validate_optional_chunk(chunk_k: int | None) -> int | None:
+    if chunk_k is None:
+        return None
+    if isinstance(chunk_k, bool) or not isinstance(chunk_k, int):
+        raise TypeError(f"chunk_k must be an int or None, got {type(chunk_k).__name__}.")
+    if chunk_k < 1:
+        raise ValueError(f"chunk_k must be >= 1, got {chunk_k}.")
+    return int(chunk_k)
+
+
+def _align_frame_pair(
+    a: Tensor[Any], b: Tensor[Any], fn_name: str
+) -> tuple[Tensor[Any], Tensor[Any]]:
+    """Align leading batch axes and row orbital axis of ``b`` to ``a``."""
+    if a.rank() < 2 or b.rank() < 2:
+        raise ValueError(
+            f"{fn_name} requires rank >= 2 frames, got {a.rank()} and {b.rank()}."
+        )
+    if a.rank() != b.rank():
+        raise ValueError(
+            f"{fn_name} requires matching ranks, got {a.rank()} and {b.rank()}."
+        )
+    b_al = b
+    for axis in range(a.rank() - 2):
+        if not _batch_axis_matches(a.dims[axis], b_al.dims[axis]):
+            b_al = b_al.align(axis, a.dims[axis])
+    if not _hilbert_order_matches(a.dims[-2], b_al.dims[-2]):
+        b_al = b_al.align(-2, a.dims[-2])
+    if int(a.data.shape[-2]) != int(b_al.data.shape[-2]):
+        raise ValueError(
+            f"{fn_name} requires matching row dimensions, got "
+            f"{a.data.shape[-2]} and {b_al.data.shape[-2]}."
+        )
+    target_device = _common_torch_device(a, b_al)
+    a_out = a if a.data.device == target_device else Tensor(
+        data=a.data.to(device=target_device), dims=a.dims
+    )
+    b_out = b_al if b_al.data.device == target_device else Tensor(
+        data=b_al.data.to(device=target_device), dims=b_al.dims
+    )
+    return a_out, b_out
+
+
+def _polar_orthonormalize_chunk(
+    mat: torch.Tensor,
+    eye_r: torch.Tensor,
+    gram_err: float,
+    skip_tol: float,
+) -> torch.Tensor:
+    """Return the polar factor ``mat (mat^H mat)^{-1/2}`` for a chunk of frames.
+
+    Leaves already float64-orthonormal chunks untouched when autograd is not
+    active. When autograd is active, applies at least one differentiable
+    Newton–Schulz step so the first-order Jacobian matches the exact polar
+    projection differential even at exact orthonormal points (ensuring
+    scale-invariant gradients). Uses differentiable Newton–Schulz iterations
+    when ``||mat^H mat - I||_F < 0.5``, and falls back to
+    :func:`stable_polar_orthonormalize` (SVD polar with exact Sylvester Fréchet
+    backward) otherwise while rejecting wide or numerically rank-deficient
+    frames.
+    """
+    if int(mat.shape[-1]) > int(mat.shape[-2]):
+        raise ValueError(
+            f"Frame has more columns ({mat.shape[-1]}) than rows ({mat.shape[-2]}) "
+            "and cannot have full column rank."
+        )
+    needs_grad = torch.is_grad_enabled() and mat.requires_grad
+    if gram_err <= skip_tol:
+        if not needs_grad:
+            return mat
+        gram = torch.matmul(mat.mH, mat)
+        return 0.5 * torch.matmul(mat, 3.0 * eye_r - gram)
+    if gram_err < 0.5:
+        y = mat
+        cur_err = gram_err
+        for _ in range(8):
+            gram = torch.matmul(y.mH, y)
+            with torch.no_grad():
+                cur_err = float(
+                    torch.linalg.matrix_norm(gram - eye_r, ord="fro").amax().item()
+                )
+            if not math.isfinite(cur_err):
+                break
+            if cur_err <= skip_tol:
+                if needs_grad:
+                    return 0.5 * torch.matmul(y, 3.0 * eye_r - gram)
+                return y
+            y = 0.5 * torch.matmul(y, 3.0 * eye_r - gram)
+        gram_final = torch.matmul(y.mH, y)
+        with torch.no_grad():
+            cur_err = float(
+                torch.linalg.matrix_norm(gram_final - eye_r, ord="fro").amax().item()
+            )
+        if math.isfinite(cur_err) and cur_err <= skip_tol:
+            if needs_grad:
+                return 0.5 * torch.matmul(y, 3.0 * eye_r - gram_final)
+            return y
+
+    return stable_polar_orthonormalize(
+        mat, min_sv=1e-7, rel_min_sv=1e-7, label="Frame"
+    )
+
+
+def projector_distance(
+    a: Tensor[Any],
+    b: Tensor[Any],
+    *,
+    reduction: Literal["none", "max", "mean", "rms"] = "none",
+    chunk_k: int | None = None,
+    check_orthonormal: bool = True,
+    orthonormality_tol: float | None = None,
+) -> Tensor[Any] | float:
+    """Cancellation-free Frobenius projector distance ``||P_col(A) - P_col(B)||_F``.
+
+    Avoids materializing ``N_orb x N_orb`` projectors and avoids the catastrophic
+    cancellation of ``sqrt(r_A + r_B - 2 ||A^H B||_F^2)`` when subspaces are
+    nearly identical:
+
+    - Equal rank ``r_A == r_B``: ``sqrt(2) * ||B_hat - A_hat (A_hat^H B_hat)||_F``.
+    - Unequal rank ``r_A != r_B``: ``sqrt(||(I - P_A) B_hat||_F^2 + ||(I - P_B) A_hat||_F^2)``.
+
+    When ``check_orthonormal=True`` (default), this computes the distance
+    between the exact column-space orthogonal projectors ``P_col(A)`` and
+    ``P_col(B)``: each frame must have full column rank (``r <= N_orb``) and
+    satisfy ``||X^H X - I||_F <= orthonormality_tol``, and any chunk whose Gram
+    residual exceeds float64 roundoff is polar-corrected via
+    ``X (X^H X)^{-1/2}`` so metric symmetry ``d(A, B) == d(B, A)`` and
+    ``d(B, B) == 0`` hold across the accepted tolerance window. When
+    ``orthonormality_tol=None``, a conservative dtype- and rank-aware default
+    is selected from the coarsest input dtype. When autograd is enabled, a
+    differentiable Newton–Schulz polar step is applied near orthonormal points
+    and the fallback uses exact Sylvester Fréchet backward (immune to
+    degenerate singular values; double backward through the SVD polar fallback
+    raises ``NotImplementedError``). Already float64-orthonormal chunks bypass
+    polar correction when autograd is off.
+
+    When ``check_orthonormal=False`` (trusted mode), callers assert that both
+    inputs are already orthonormal to working precision; no Gram validation or
+    polar correction is applied.
+    """
+    if reduction not in ("none", "max", "mean", "rms"):
+        raise ValueError(
+            f"Unknown reduction {reduction!r}; expected 'none', 'max', 'mean', or 'rms'."
+        )
+    chunk = _validate_optional_chunk(chunk_k)
+    explicit_tol = (
+        None
+        if orthonormality_tol is None
+        else validate_nonneg_finite(orthonormality_tol, "orthonormality_tol")
+    )
+    a_al, b_al = _align_frame_pair(a, b, "projector_distance")
+    work_dtype = (
+        torch.complex128
+        if (a_al.data.is_complex() or b_al.data.is_complex())
+        else torch.float64
+    )
+    a_w = a_al.data.to(dtype=work_dtype)
+    b_w = b_al.data.to(dtype=work_dtype)
+    batch_shape = a_w.shape[:-2]
+    batch_dims = a_al.dims[:-2]
+    n_batch = math.prod(batch_shape) if batch_shape else 1
+    n_orb = int(a_w.shape[-2])
+    r_a = int(a_w.shape[-1])
+    r_b = int(b_w.shape[-1])
+    tol = 0.0
+    if check_orthonormal:
+        if r_a > n_orb:
+            raise ValueError(
+                f"Frame 'a' has more columns ({r_a}) than rows ({n_orb}) and cannot be orthonormal."
+            )
+        if r_b > n_orb:
+            raise ValueError(
+                f"Frame 'b' has more columns ({r_b}) than rows ({n_orb}) and cannot be orthonormal."
+            )
+        tol = (
+            explicit_tol
+            if explicit_tol is not None
+            else default_frobenius_orthonormality_tol(
+                coarsest_precision_dtype([a_al.data.dtype, b_al.data.dtype]),
+                rank=max(r_a, r_b),
+            )
+        )
+
+    if n_batch == 0:
+        empty = torch.empty(batch_shape, dtype=torch.float64, device=a_w.device)
+        return Tensor(data=empty, dims=batch_dims) if reduction == "none" else 0.0
+
+    a_flat = a_w.reshape(n_batch, n_orb, r_a)
+    b_flat = b_w.reshape(n_batch, n_orb, r_b)
+    step = n_batch if chunk is None else chunk
+    eps_f64 = float(torch.finfo(torch.float64).eps)
+    skip_tol_a = 32.0 * eps_f64 * math.sqrt(max(r_a, 1))
+    skip_tol_b = 32.0 * eps_f64 * math.sqrt(max(r_b, 1))
+    eye_a = (
+        torch.eye(r_a, dtype=work_dtype, device=a_w.device).unsqueeze(0)
+        if (check_orthonormal and r_a > 0)
+        else None
+    )
+    eye_b = (
+        torch.eye(r_b, dtype=work_dtype, device=b_w.device).unsqueeze(0)
+        if (check_orthonormal and r_b > 0)
+        else None
+    )
+
+    parts: list[torch.Tensor] = []
+    for k0 in range(0, n_batch, step):
+        k1 = min(k0 + step, n_batch)
+        ac = a_flat[k0:k1]
+        bc = b_flat[k0:k1]
+        if check_orthonormal:
+            err_a = 0.0
+            err_b = 0.0
+            with torch.no_grad():
+                if not (
+                    bool(torch.isfinite(ac).all().item())
+                    and bool(torch.isfinite(bc).all().item())
+                ):
+                    raise ValueError("projector_distance received non-finite frame entries.")
+                if eye_a is not None:
+                    err_a = float(
+                        torch.linalg.matrix_norm(ac.mH @ ac - eye_a, ord="fro").amax().item()
+                    )
+                    if err_a > tol:
+                        raise ValueError(
+                            f"Frame 'a' failed orthonormality check "
+                            f"(max ||A^H A - I||_F = {err_a:.3e} > tol={tol:.3e})."
+                        )
+                if eye_b is not None:
+                    err_b = float(
+                        torch.linalg.matrix_norm(bc.mH @ bc - eye_b, ord="fro").amax().item()
+                    )
+                    if err_b > tol:
+                        raise ValueError(
+                            f"Frame 'b' failed orthonormality check "
+                            f"(max ||B^H B - I||_F = {err_b:.3e} > tol={tol:.3e})."
+                        )
+            if eye_a is not None:
+                ac = _polar_orthonormalize_chunk(ac, eye_a, err_a, skip_tol_a)
+            if eye_b is not None:
+                bc = _polar_orthonormalize_chunk(bc, eye_b, err_b, skip_tol_b)
+        if r_a == 0 and r_b == 0:
+            parts.append(torch.zeros((k1 - k0,), dtype=torch.float64, device=a_w.device))
+        elif r_a == r_b:
+            ov = torch.matmul(ac.mH, bc)
+            res = bc - torch.matmul(ac, ov)
+            sq = (
+                (res.real.square() + res.imag.square()).sum(dim=(-2, -1))
+                if res.is_complex()
+                else res.square().sum(dim=(-2, -1))
+            )
+            parts.append(torch.sqrt(2.0 * sq))
+        else:
+            sq = torch.zeros((k1 - k0,), dtype=torch.float64, device=a_w.device)
+            if r_b > 0:
+                res_b = bc if r_a == 0 else (bc - torch.matmul(ac, torch.matmul(ac.mH, bc)))
+                sq_b = (
+                    (res_b.real.square() + res_b.imag.square()).sum(dim=(-2, -1))
+                    if res_b.is_complex()
+                    else res_b.square().sum(dim=(-2, -1))
+                )
+                sq = sq + sq_b
+            if r_a > 0:
+                res_a = ac if r_b == 0 else (ac - torch.matmul(bc, torch.matmul(bc.mH, ac)))
+                sq_a = (
+                    (res_a.real.square() + res_a.imag.square()).sum(dim=(-2, -1))
+                    if res_a.is_complex()
+                    else res_a.square().sum(dim=(-2, -1))
+                )
+                sq = sq + sq_a
+            parts.append(torch.sqrt(sq))
+
+    dists = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+    dists = dists.reshape(batch_shape)
+    if reduction == "none":
+        return Tensor(data=dists, dims=batch_dims)
+    if reduction == "max":
+        return float(dists.amax().item())
+    if reduction == "mean":
+        return float(dists.mean().item())
+    return math.sqrt(float(dists.square().mean().item()))
+
+
+def subspace_overlap_svdvals(
+    a: Tensor[Any],
+    b: Tensor[Any],
+    *,
+    chunk_k: int | None = None,
+) -> Tensor[Any]:
+    """Compute raw singular values of the frame overlap ``A^H B`` in chunks.
+
+    These singular values equal the cosines of the principal angles between
+    ``col(A)`` and ``col(B)`` only when both ``a`` and ``b`` have orthonormal
+    columns. This function does **not** implicitly orthonormalize its inputs.
+    """
+    chunk = _validate_optional_chunk(chunk_k)
+    a_al, b_al = _align_frame_pair(a, b, "subspace_overlap_svdvals")
+    promoted = torch.promote_types(a_al.data.dtype, b_al.data.dtype)
+    if not (promoted.is_floating_point or promoted.is_complex):
+        promoted = torch.float64
+    a_w = a_al.data.to(dtype=promoted)
+    b_w = b_al.data.to(dtype=promoted)
+    real_dtype = torch.empty((), dtype=promoted).real.dtype
+    batch_shape = a_w.shape[:-2]
+    batch_dims = a_al.dims[:-2]
+    n_batch = math.prod(batch_shape) if batch_shape else 1
+    n_orb = int(a_w.shape[-2])
+    r_a = int(a_w.shape[-1])
+    r_b = int(b_w.shape[-1])
+    k_sv = min(r_a, r_b)
+    out_dims = batch_dims + (IndexSpace.linear(k_sv),)
+
+    if n_batch == 0 or k_sv == 0:
+        empty = torch.empty((*batch_shape, k_sv), dtype=real_dtype, device=a_w.device)
+        return Tensor(data=empty, dims=out_dims)
+
+    a_flat = a_w.reshape(n_batch, n_orb, r_a)
+    b_flat = b_w.reshape(n_batch, n_orb, r_b)
+    step = n_batch if chunk is None else chunk
+    parts: list[torch.Tensor] = []
+    for k0 in range(0, n_batch, step):
+        k1 = min(k0 + step, n_batch)
+        ov = torch.matmul(a_flat[k0:k1].mH, b_flat[k0:k1])
+        parts.append(batched_cpu_linalg(torch.linalg.svdvals, ov))
+    svals = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+    return Tensor(data=svals.reshape(*batch_shape, k_sv), dims=out_dims)
