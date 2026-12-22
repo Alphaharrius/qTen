@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 import numpy as np
 import torch
@@ -44,8 +44,25 @@ from .geometries.transport import (
     TransportSpec,
     resolve_transport,
 )
+from ._stencil import (
+    NeighborStencil as NeighborStencil,
+    _as_square_matrix as _as_square_matrix,
+    _freeze_array as _freeze_array,
+    _gram_components as _gram_components,
+    _mesh_index as _mesh_index,
+    _neighbor_table as _neighbor_table,
+    _point_group_rotations as _point_group_rotations,
+    _second_moment_rank as _second_moment_rank,
+    _space_mesh as _space_mesh,
+    _validate_stencil_arrays as _validate_stencil_arrays,
+    _validate_stencil_symmetry as _validate_stencil_symmetry,
+    build_neighbor_stencil as build_neighbor_stencil,
+    finite_difference_neighbors as finite_difference_neighbors,
+    shortest_shell_neighbors as shortest_shell_neighbors,
+)
 from .linalg._parallel import batched_cpu_linalg
 from .linalg._numerics import div_real_scalar as _div_real_scalar
+from .linalg._validation import require_finite_batch as _require_finite_batch
 from .linalg.complement import orthogonal_complement
 from .linalg.tensors import Tensor
 from .symbolics import (
@@ -55,9 +72,6 @@ from .symbolics import (
     MomentumSpace,
     same_rays,
 )
-
-if TYPE_CHECKING:
-    from .wannier import NeighborStencil
 
 _ARMIJO_C = 1e-4
 _RETRACT_MIN_EIG = 1e-14
@@ -218,12 +232,7 @@ def _chunk_ranges(n_k: int, chunk_k: int | None) -> range:
 
 
 def _check_batch_finite(data: torch.Tensor, label: str, chunk_k: int | None) -> None:
-    n_k = int(data.shape[0])
-    step = n_k if chunk_k is None else chunk_k
-    for k0 in range(0, n_k, step):
-        k1 = min(k0 + step, n_k)
-        if not bool(torch.isfinite(data[k0:k1]).all().item()):
-            raise ValueError(f"{label} contains non-finite values.")
+    _require_finite_batch(data, label, chunk_k=chunk_k)
 
 
 def _max_gram_orth_error(
@@ -720,8 +729,7 @@ def _resolve_stencil_and_transport(
     Any,
 ]:
     """Align frames and resolve stencil/transport matching ``gauge_invariant_spread``."""
-    from .wannier import NeighborStencil as _NeighborStencil
-    from .wannier import _space_mesh, build_neighbor_stencil
+    _NeighborStencil = NeighborStencil
 
     orig_k_dim = outer_frame.dims[0]
     orig_orb_dim = outer_frame.dims[1]
@@ -2234,8 +2242,6 @@ def _disentangle_subspace_core(
         raise ValueError(
             f"frozen_frame rank ({n_frozen}) must be in [0, {total_rank}]."
         )
-    from .wannier import _validate_stencil_arrays
-
     _validate_stencil_arrays(
         eff_stencil,
         n_k=n_k,

@@ -64,7 +64,7 @@ from multimethod import parametric
 
 from ..abstracts import Operable, HasDual, HasBase, Convertible
 from ..plottings import Plottable
-from .boundary import BoundaryCondition, PeriodicBoundary
+from .boundary import BoundaryCondition, PeriodicBoundary, _matrix_to_ndarray
 from ..validations import need_validation
 from ..validations.symbolics import check_invertibility, check_numerical
 from ..precision import get_precision_config
@@ -869,11 +869,6 @@ class ReciprocalLattice(AbstractLattice["Momentum"]):
 
 _VecType = TypeVar("_VecType", bound=Union[np.ndarray, ImmutableDenseMatrix])
 """Type variable for vector types that can be returned by `Offset.to_vec()`."""
-
-
-def _matrix_to_ndarray(mat: ImmutableDenseMatrix) -> np.ndarray:
-    precision = get_precision_config()
-    return np.array(mat.evalf(), dtype=precision.np_float)
 
 
 def _format_rep_coords(rep: ImmutableDenseMatrix) -> str:

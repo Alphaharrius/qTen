@@ -32,69 +32,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, ClassVar, Literal, Tuple, cast
+from typing import TYPE_CHECKING, Literal, Tuple, cast
 
 import sympy as sy
 
-from ..abstracts import Operable
+from ._spin_types import _HALF as _HALF
+from ._spin_types import _SPIN_MS as _SPIN_MS
+from ._spin_types import Spin as Spin
+from ._spin_types import as_spin as as_spin
 
 if TYPE_CHECKING:
     from ..pointgroups.elements import PointGroupElement, PointGroupOpr
     from ..symbolics import HilbertSpace
 
-_HALF = sy.Rational(1, 2)
-_SPIN_MS = (_HALF, -_HALF)
 _CARTESIAN_AXES = ("x", "y", "z")
 _ROTATION_TOL = 1e-10
 _PI_W_ROUNDOFF = 1e-13
 #: Pinned name of QTen's principal \(SU(2)\) lift of each element's `rotation3`.
 SU2_SECTION_CONVENTION = "qten-su2-principal-v1"
-
-
-@dataclass(frozen=True)
-class Spin(Operable):
-    r"""
-    Spin-1/2 projection label \(m_s = \pm 1/2\).
-
-    Use as a typed irrep inside [`U1Basis`][qten.symbolics.hilbert_space.U1Basis]:
-
-    ```python
-    psi = U1Basis.new(site, Spin.up)
-    ```
-
-    Attributes
-    ----------
-    ms : sy.Rational
-        Magnetic quantum number. Must be `+1/2` or `-1/2`.
-    """
-
-    ms: sy.Rational
-    up: ClassVar[Spin]
-    down: ClassVar[Spin]
-
-    def __post_init__(self) -> None:
-        ms = sy.Rational(self.ms)
-        if ms not in _SPIN_MS:
-            raise ValueError(f"Spin.ms must be ±1/2, got {self.ms}")
-        object.__setattr__(self, "ms", ms)
-
-    @property
-    def is_up(self) -> bool:
-        return self.ms == _HALF
-
-    @property
-    def is_down(self) -> bool:
-        return self.ms == -_HALF
-
-    def __str__(self) -> str:
-        return "up" if self.is_up else "down"
-
-    def __repr__(self) -> str:
-        return f"Spin.{'up' if self.is_up else 'down'}"
-
-
-Spin.up = Spin(_HALF)
-Spin.down = Spin(-_HALF)
 
 
 @dataclass(frozen=True)
@@ -116,17 +71,6 @@ class SpinAction:
         if kind not in {"electron", "trivial"}:
             raise ValueError(f"Unknown spin policy {kind!r}.")
         return cls(kind=cast(Literal["electron", "trivial"], kind))
-
-
-# mypy does not model multimethod's dynamic .register API.
-@Operable.__lt__.register  # type: ignore[attr-defined]
-def _(a: Spin, b: Spin) -> bool:
-    return a.ms > b.ms  # up (+1/2) before down (-1/2)
-
-
-@Operable.__gt__.register  # type: ignore[attr-defined]
-def _(a: Spin, b: Spin) -> bool:
-    return a.ms < b.ms
 
 
 def _pauli() -> tuple[
@@ -538,21 +482,6 @@ def expand_spin(
     if not out:
         raise RuntimeError(f"SU(2) image of {spin} under {g} vanished")
     return tuple(out)
-
-
-def as_spin(rep: object) -> Spin | None:
-    """Return a Spin label, or None if `rep` is not a spin-1/2 irrep.
-
-    Accepts [`Spin`][qten.phys.spin.Spin] and the leftover strings ``"up"`` /
-    ``"down"`` so old bases still count as spinful instead of silently
-    selecting ordinary projectors. The string ``"spin-up"`` is not a spin
-    label.
-    """
-    if type(rep) is Spin:
-        return rep
-    if type(rep) is str and rep in {"up", "down"}:
-        return Spin.up if rep == "up" else Spin.down
-    return None
 
 
 def contains_spin(space: "HilbertSpace") -> bool:

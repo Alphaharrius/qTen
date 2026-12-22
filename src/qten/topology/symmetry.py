@@ -33,24 +33,18 @@ from ..pointgroups.corep import (
     LittleGroupDecomposition,
     decompose_little_group_representation,
 )
-from ..pointgroups.magnetic import BoundMagneticAction, classify_antiunitary_matrix
+from ..linalg._validation import (
+    align_bloch_frame as _align_bloch_frame_spaces,
+    scalar_residual as _scalar_residual,
+)
+from ..pointgroups.action import BoundMagneticAction
+from ..pointgroups.magnetic import classify_antiunitary_matrix
 from ..symbolics.state_space import IndexSpace, MomentumSpace
 from .chern import frame_berry_curvature
 
 
-def _scalar_residual(val: Tensor[Any] | float) -> float:
-    return float(val.data.item()) if isinstance(val, Tensor) else float(val)
-
-
 def _align_frame(frame: Tensor[Any], action: BoundMagneticAction, label: str) -> Tensor[Any]:
-    if frame.rank() != 3:
-        raise ValueError(f"{label} must be rank-3 (k, orb, band), got rank {frame.rank()}.")
-    out = frame
-    if out.dims[0] is not action.momentum_space and out.dims[0] != action.momentum_space:
-        out = out.align(0, action.momentum_space)
-    if out.dims[1] is not action.orbital_space and out.dims[1] != action.orbital_space:
-        out = out.align(1, action.orbital_space)
-    return out
+    return _align_bloch_frame_spaces(frame, action.momentum_space, action.orbital_space, label)
 
 
 def _cartesian_rotations_and_taus(

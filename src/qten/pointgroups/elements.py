@@ -29,7 +29,7 @@ import sympy as sy
 
 from ..abstracts import HasBase, Operable
 from ..geometries import AffineSpace, Momentum, Offset
-from ..phys.spin import Spin, as_spin
+from ..phys._spin_types import Spin, as_spin
 from ..symbolics import Opr, U1Basis
 from ..validations import need_validation
 from ..validations.symbolics import check_invertibility, check_numerical

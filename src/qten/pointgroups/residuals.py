@@ -8,6 +8,7 @@ symmetry untouched.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -20,7 +21,8 @@ from ..linalg.tensors import Tensor, norm
 from ..phys.spin import Spin, as_spin, contains_spin
 from ..precision import get_precision_config
 from ..symbolics.hilbert_space import HilbertSpace
-from ..symbolics.state_space import MomentumSpace
+from ..symbolics.state_space import MomentumBlockSpace, MomentumSpace
+from .action import SymmetryGroupLike, bind_symmetry
 from .elements import PointGroupOpr
 from .ops import _unwrapped_offset_image, hilbert_repr
 
@@ -429,6 +431,69 @@ def point_group_symmetry_error(
     return _symmetry_error_elements(
         operator, group, fixpoint, base_norm, log, log_label
     )
+
+
+def point_group_subspace_error(
+    frame: Tensor[Any],
+    group: SymmetryGroupLike,
+    *,
+    fixpoint: Offset[Any] | None = None,
+    normalized: bool = True,
+) -> float:
+    r"""Max subspace-projector symmetry residual over all group operations and momenta.
+
+    When ``normalized=True`` (default), returns the dimensionless projector
+    distance bounded in ``[0, 1]``:
+
+    .. math::
+
+        \max_{g \in G,\, k} \frac{\|g P(k) g^{-1} - P(k)\|_F}{\sqrt{2 r}}
+        = \max_{g \in G,\, k} \sqrt{1 - \frac{\|W(k)^\dagger (\mathcal{A}_g W)(k)\|_F^2}{r}}.
+
+    When ``normalized=False``, returns the unnormalized Frobenius projector
+    distance :math:`\max_{g \in G,\, k} \|g P(k) g^{-1} - P(k)\|_F` matching
+    :meth:`~qten.pointgroups.action.BoundMagneticAction.subspace_residual`.
+
+    Works uniformly for ordinary :class:`~qten.pointgroups.finite.FinitePointGroup`,
+    :class:`~qten.pointgroups.magnetic.MagneticPointGroup`,
+    :class:`~qten.pointgroups.magnetic.PlacedMagneticPointGroup`, and
+    :class:`~qten.pointgroups.magnetic_spacegroup.MagneticSpaceGroup` via
+    :func:`~qten.pointgroups.action.bind_symmetry`.
+    """
+    if frame.rank() != 3:
+        raise ValueError(
+            f"point_group_subspace_error requires a rank-3 Bloch frame, got rank {frame.rank()}."
+        )
+    k_space = frame.dims[0]
+    orb_space = frame.dims[1]
+    if not isinstance(k_space, (MomentumSpace, MomentumBlockSpace)):
+        raise TypeError(
+            f"frame.dims[0] must be MomentumSpace or MomentumBlockSpace, got {type(k_space).__name__}."
+        )
+    if not isinstance(orb_space, HilbertSpace):
+        raise TypeError(
+            f"frame.dims[1] must be HilbertSpace, got {type(orb_space).__name__}."
+        )
+    rank_r = int(frame.data.shape[-1])
+    if rank_r == 0 or int(frame.data.shape[0]) == 0:
+        return 0.0
+
+    action = bind_symmetry(
+        group,
+        k_space,
+        orb_space,
+        fixpoint=fixpoint,
+        device=frame.device,
+    )
+    residual = action.subspace_residual(frame, reduction="max")
+    raw = (
+        float(residual)
+        if isinstance(residual, (int, float))
+        else float(residual.data.real.max().item())
+    )
+    if normalized:
+        return raw / math.sqrt(2.0 * float(rank_r))
+    return raw
 
 
 def point_group_average(

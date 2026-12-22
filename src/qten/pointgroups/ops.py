@@ -56,7 +56,7 @@ from .elements import (
     PointGroupOpr,
 )
 from .finite import FinitePointGroup, _matrix_key, _subgroup_from_members
-from .spacegroup import SpaceGroup
+from .spacegroup import SpaceGroup, _same_momentum
 from .sectors import (
     FiniteIrrepSector,
     JointSpinfulPhaseSector,
@@ -1821,13 +1821,6 @@ def _traced_irrep_content(
         }
         for label, count in multiplicities.items()
     }
-
-
-def _same_momentum(left: Momentum, right: Momentum) -> bool:
-    if left.space != right.space:
-        return False
-    diff = sy.Matrix(left.fractional().rep - right.fractional().rep)
-    return all(sy.simplify(entry) == 0 for entry in diff)
 
 
 def _momentum_rep_key(k: Momentum) -> tuple[Any, ...]:

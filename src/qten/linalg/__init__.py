@@ -71,16 +71,21 @@ from .decompose import (
     svdvals as svdvals,
 )
 from .ops import (
+    concat_frames as concat_frames,
     diagonal_shift as diagonal_shift,
     hermitize as hermitize,
+    identity_frame as identity_frame,
     isfinite as isfinite,
     matrix_norm as matrix_norm,
+    orbital_basis_frame as orbital_basis_frame,
     project as project,
     projector_distance as projector_distance,
+    select_spectral_subspace as select_spectral_subspace,
     solve as solve,
     subspace_overlap_svdvals as subspace_overlap_svdvals,
     trace as trace,
     traceless as traceless,
+    verify_sector_decomposition as verify_sector_decomposition,
 )
 from .orthogonalize import (
     lowdin_join as lowdin_join,

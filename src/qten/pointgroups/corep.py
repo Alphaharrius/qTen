@@ -44,11 +44,8 @@ from ..linalg._numerics import (
 from ..linalg._parallel import batched_cpu_linalg
 from ..linalg.tensors import Tensor
 from ..symbolics import IndexSpace
-from .magnetic import (
-    BoundMagneticAction,
-    SewingConvention,
-    kramers_canonical_basis,
-)
+from .action import BoundMagneticAction, SewingConvention
+from .magnetic import kramers_canonical_basis
 
 CorepType = Literal["a", "b", "c"]
 
@@ -1154,6 +1151,17 @@ def compatibility_relations(
     )
 
 
+def magnetic_little_group(
+    action: BoundMagneticAction,
+    k_index: int,
+) -> MagneticLittleGroup:
+    """Construct the restricted :class:`MagneticLittleGroup` at momentum ``k_index``.
+
+    Acyclic top-level companion to :meth:`BoundMagneticAction.little_group`.
+    """
+    return MagneticLittleGroup(action, k_index)
+
+
 __all__ = [
     "CompatibilityTable",
     "CorepInfo",
@@ -1168,5 +1176,6 @@ __all__ = [
     "decompose_little_group_representation",
     "herring_wigner_indicator",
     "kramers_pairing",
+    "magnetic_little_group",
     "verify_projective_irrep",
 ]

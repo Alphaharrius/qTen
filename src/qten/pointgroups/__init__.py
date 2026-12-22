@@ -175,6 +175,7 @@ from .sectors import (
 from .residuals import (
     hermiticity_error as hermiticity_error,
     point_group_average as point_group_average,
+    point_group_subspace_error as point_group_subspace_error,
     point_group_symmetry_error as point_group_symmetry_error,
     polish_symmetry as polish_symmetry,
     time_reversal_average as time_reversal_average,
@@ -201,9 +202,15 @@ from .ops import (
     spinful_hilbert_opr_repr as spinful_hilbert_opr_repr,
     spinful_transform_basis as spinful_transform_basis,
 )
+from .action import (
+    BoundMagneticAction as BoundMagneticAction,
+    RepresentativeMode as RepresentativeMode,
+    SewingConvention as SewingConvention,
+    SymmetryGroupLike as SymmetryGroupLike,
+    bind_symmetry as bind_symmetry,
+)
 from .magnetic import (
     AntiunitarySquareInfo as AntiunitarySquareInfo,
-    BoundMagneticAction as BoundMagneticAction,
     MagneticOpr as MagneticOpr,
     MagneticPointElement as MagneticPointElement,
     MagneticPointGroup as MagneticPointGroup,
@@ -233,6 +240,7 @@ from .corep import (
     decompose_little_group_representation as decompose_little_group_representation,
     herring_wigner_indicator as herring_wigner_indicator,
     kramers_pairing as kramers_pairing,
+    magnetic_little_group as magnetic_little_group,
     verify_projective_irrep as verify_projective_irrep,
 )
 from .msg_catalog import (

@@ -86,6 +86,7 @@ from threading import local
 from types import EllipsisType
 from collections import OrderedDict
 import builtins
+import hashlib
 
 from multimethod import DispatchError, multimethod
 import numpy as np
@@ -1593,6 +1594,101 @@ class Tensor(
             )
         arr = raw.numpy()
         return np.array(arr, copy=True) if copy else arr
+
+    def mutation_token(self) -> Optional[Tuple[str, int, int, int]]:
+        """Return an O(1) backend mutation token, or ``None`` if unsupported.
+
+        When the underlying tensor tracks a monotonic version counter (normal
+        PyTorch tensors), returns ``("torch_version", id(self), id(data), version)``.
+        Returns ``None`` for tensors that do not track version counters (such as
+        tensors created inside ``torch.inference_mode()``).
+
+        Notes
+        -----
+        This fast O(1) token detects PyTorch in-place operations (e.g.
+        ``t.data.mul_(2)``), but cannot detect mutations made through external
+        shared-memory aliases such as ``t.to_numpy(copy=False)``. Use
+        :meth:`content_digest` when strict byte-level integrity is required.
+        """
+        try:
+            ver = int(self.data._version)
+        except RuntimeError:
+            return None
+        return ("torch_version", id(self), id(self.data), ver)
+
+    def content_digest(self, *, chunk_bytes: int = 8 * 1024 * 1024) -> str:
+        """Compute a streaming SHA-256 digest over the tensor's dtype, shape, and bytes.
+
+        Streams through the tensor in C-order slices bounded by ``chunk_bytes``
+        (default 8 MiB) without cloning large CPU contiguous buffers. Supports
+        all dtypes (including ``complex128`` and ``bfloat16``), non-contiguous
+        or conjugate/neg views, GPU tensors, and ``inference_mode`` tensors,
+        and detects mutations made through shared-memory NumPy aliases.
+        """
+        if isinstance(chunk_bytes, bool) or not isinstance(chunk_bytes, int) or chunk_bytes <= 0:
+            raise ValueError(f"chunk_bytes must be a positive int, got {chunk_bytes!r}.")
+
+        raw = self.data.detach()
+        hasher = hashlib.sha256()
+        header = f"qten.tensor|dtype={raw.dtype}|shape={tuple(int(s) for s in raw.shape)}|"
+        hasher.update(header.encode("utf-8"))
+
+        n_elems = int(raw.numel())
+        if n_elems == 0:
+            return hasher.hexdigest()
+
+        elem_size = int(raw.element_size())
+        chunk_elems = max(1, chunk_bytes // max(elem_size, 1))
+
+        def _hash_1d_cpu_chunk(chunk_1d: torch.Tensor) -> None:
+            if chunk_1d.stride(-1) != 1 or not chunk_1d.is_contiguous():
+                packed = torch.empty(
+                    (int(chunk_1d.numel()),),
+                    dtype=chunk_1d.dtype,
+                    device=chunk_1d.device,
+                )
+                packed.copy_(chunk_1d)
+                chunk_1d = packed
+            hasher.update(memoryview(chunk_1d.view(torch.uint8).numpy()))
+
+        # Fast zero-copy path for CPU contiguous tensors with unit trailing stride.
+        if (
+            raw.device.type == "cpu"
+            and raw.is_contiguous()
+            and not raw.is_conj()
+            and not raw.is_neg()
+        ):
+            flat = raw.reshape(-1)
+            for start in range(0, n_elems, chunk_elems):
+                _hash_1d_cpu_chunk(flat[start : min(start + chunk_elems, n_elems)])
+            return hasher.hexdigest()
+
+        def _feed_c_order(sub: torch.Tensor) -> None:
+            sub_elems = int(sub.numel())
+            if sub_elems == 0:
+                return
+            if sub_elems <= chunk_elems or sub.ndim == 0:
+                buf = sub
+                if buf.is_conj():
+                    buf = buf.resolve_conj()
+                if buf.is_neg():
+                    buf = buf.resolve_neg()
+                if buf.device.type != "cpu":
+                    buf = buf.cpu()
+                _hash_1d_cpu_chunk(buf.contiguous().reshape(-1))
+                return
+            dim0 = int(sub.shape[0])
+            inner = sub_elems // max(dim0, 1)
+            if inner <= chunk_elems:
+                step = max(1, chunk_elems // max(inner, 1))
+                for i in range(0, dim0, step):
+                    _feed_c_order(sub[i : min(i + step, dim0)])
+            else:
+                for i in range(dim0):
+                    _feed_c_order(sub[i])
+
+        _feed_c_order(raw)
+        return hasher.hexdigest()
 
     def detach(self) -> Self:
         """

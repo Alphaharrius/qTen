@@ -76,7 +76,7 @@ from .spacegroup import SpaceGroup
 
 if TYPE_CHECKING:
     from ..linalg.tensors import Tensor
-    from .magnetic import BoundMagneticAction
+    from .action import BoundMagneticAction
 
 MagneticSpaceGroupType = Literal["I", "II", "III", "IV"]
 
@@ -1586,12 +1586,12 @@ class MagneticSpaceGroup:
         representatives verbatim (which may yield ``U_e(q) != I`` when
         ``identity_translation != 0``).
         """
-        from .magnetic import BoundMagneticAction
+        from .action import bind_symmetry
 
-        return BoundMagneticAction(
-            placed_group=self,
-            momentum_space=momentum_space,
-            orbital_space=orbital_space,
+        return bind_symmetry(
+            self,
+            momentum_space,
+            orbital_space,
             tr_unitary=tr_unitary,
             check_tr=check_tr,
             tr_tol=tr_tol,

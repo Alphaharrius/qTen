@@ -24,11 +24,15 @@ from ._numerics import (
     validate_nonneg_finite,
 )
 from ._parallel import batched_cpu_linalg
+from ._validation import (
+    align_bloch_frame as _align_bloch_frame_spaces,
+    scalar_residual as _scalar_residual,
+)
 from .tensors import Tensor
 
 if TYPE_CHECKING:
+    from ..pointgroups.action import BoundMagneticAction
     from ..pointgroups.corep import CorepInfo, MagneticLittleGroup, ProjectiveIrrep
-    from ..pointgroups.magnetic import BoundMagneticAction
 
 FrobeniusSchurType = Literal["real", "complex", "quaternionic"]
 
@@ -85,19 +89,8 @@ def _complex_dtype(dtype: torch.dtype) -> torch.dtype:
     return torch.complex128
 
 
-def _scalar_residual(val: Tensor[Any] | float) -> float:
-    return float(val.data.item()) if isinstance(val, Tensor) else float(val)
-
-
 def _align_bloch_frame(frame: Tensor[Any], action: BoundMagneticAction, label: str) -> Tensor[Any]:
-    if frame.rank() != 3:
-        raise ValueError(f"{label} must be rank-3 (k, orb, band), got rank {frame.rank()}.")
-    out = frame
-    if out.dims[0] is not action.momentum_space and out.dims[0] != action.momentum_space:
-        out = out.align(0, action.momentum_space)
-    if out.dims[1] is not action.orbital_space and out.dims[1] != action.orbital_space:
-        out = out.align(1, action.orbital_space)
-    return out
+    return _align_bloch_frame_spaces(frame, action.momentum_space, action.orbital_space, label)
 
 
 def _align_bloch_operator(

@@ -25,6 +25,7 @@ This module provides reusable matrix/operator primitives acting on
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -33,6 +34,7 @@ import torch
 
 from ..symbolics import (
     BroadcastSpace,
+    HilbertSpace,
     IndexSpace,
     MomentumBlockSpace,
     MomentumSpace,
@@ -40,6 +42,7 @@ from ..symbolics import (
     same_rays,
 )
 from ..symbolics.state_space import lazy_momentum_block
+from ._validation import require_finite_tensor as _require_finite_tensor
 from ._numerics import (
     coarsest_precision_dtype,
     default_frobenius_orthonormality_tol,
@@ -941,3 +944,507 @@ def subspace_overlap_svdvals(
         parts.append(batched_cpu_linalg(torch.linalg.svdvals, ov))
     svals = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
     return Tensor(data=svals.reshape(*batch_shape, k_sv), dims=out_dims)
+
+
+def _check_frame_finite(tensor: Tensor[Any], label: str) -> None:
+    _require_finite_tensor(tensor, label)
+
+
+def concat_frames(
+    frames: Sequence[Tensor[Any]],
+    *,
+    align_to: int = 0,
+    check_orthogonality: bool = False,
+    tol: float = 1e-8,
+    chunk_k: int | None = None,
+) -> Tensor[Any]:
+    """Symbolically align and concatenate rank >= 2 frames along their column axis ``-1``.
+
+    Every frame is symbolically aligned to ``frames[align_to]`` across all
+    leading batch axes (such as ``MomentumSpace``) and the row axis
+    (``HilbertSpace``) before concatenation, preventing silent basis-ordering
+    corruption when combining multiple subspace sectors.
+    """
+    frame_list = list(frames)
+    if not frame_list:
+        raise ValueError("concat_frames requires at least one frame.")
+    if align_to < 0:
+        align_to += len(frame_list)
+    if align_to < 0 or align_to >= len(frame_list):
+        raise IndexError(f"align_to={align_to} out of range for {len(frame_list)} frames.")
+
+    ref = frame_list[align_to]
+    if ref.rank() < 2:
+        raise ValueError(f"concat_frames requires rank >= 2 frames, got rank {ref.rank()}.")
+    _check_frame_finite(ref, f"frames[{align_to}]")
+
+    aligned: list[Tensor[Any]] = []
+    promoted_dtype = ref.data.dtype
+    for idx, frame in enumerate(frame_list):
+        _check_frame_finite(frame, f"frames[{idx}]")
+        if idx == align_to:
+            aligned.append(ref)
+        else:
+            ref_cur, f_al = _align_frame_pair(ref, frame, "concat_frames")
+            ref = ref_cur
+            aligned.append(f_al)
+        promoted_dtype = torch.promote_types(promoted_dtype, aligned[-1].data.dtype)
+
+    target_device = ref.data.device
+    aligned_norm = [
+        f
+        if (f.data.dtype == promoted_dtype and f.data.device == target_device)
+        else Tensor(data=f.data.to(dtype=promoted_dtype, device=target_device), dims=f.dims)
+        for f in aligned
+    ]
+
+    if check_orthogonality:
+        verify_sector_decomposition(
+            aligned_norm,
+            tol=tol,
+            require_complete=False,
+            chunk_k=chunk_k,
+        )
+
+    if len(aligned_norm) == 1:
+        return aligned_norm[0]
+
+    cat_data = torch.cat([f.data for f in aligned_norm], dim=-1)
+    total_cols = int(cat_data.shape[-1])
+    col_dim: StateSpace = IndexSpace.linear(total_cols)
+    if all(isinstance(f.dims[-1], HilbertSpace) for f in aligned_norm):
+        merged_elems = [elem for f in aligned_norm for elem in f.dims[-1].elements()]
+        try:
+            col_dim = HilbertSpace.new(merged_elems)
+        except Exception:
+            col_dim = IndexSpace.linear(total_cols)
+
+    return Tensor(data=cat_data, dims=(*ref.dims[:-1], col_dim))
+
+
+def verify_sector_decomposition(
+    frames: Sequence[Tensor[Any]],
+    *,
+    tol: float = 1e-8,
+    require_complete: bool | None = None,
+    chunk_k: int | None = None,
+) -> dict[str, Any]:
+    """Verify finiteness, symbolic alignment, orthonormality, and completeness in chunks.
+
+    All frames are symbolically aligned to ``frames[0]`` across batch and row
+    axes before checking. Completeness is evaluated chunk-by-chunk along the
+    flattened batch dimension so peak memory stays ``O(chunk_k * n_orb^2)``
+    rather than materializing a full dense ``(N_k, n_orb, n_orb)`` projector.
+
+    Parameters
+    ----------
+    frames : sequence of Tensor
+        Sector basis frames of rank >= 2.
+    tol : float, default=1e-8
+        Maximum tolerated orthonormality, cross-orthogonality, and completeness error.
+    require_complete : bool or None, default=None
+        - ``True``: require ``sum(ranks) == n_orb`` and completeness residual <= ``tol``.
+        - ``False``: treat as partial decomposition; skip completeness check
+          (returns ``completeness_err=None``).
+        - ``None``: check completeness automatically when ``sum(ranks) == n_orb``;
+          otherwise return ``completeness_err=None`` and ``is_complete=False``.
+    chunk_k : int or None, default=None
+        Batch chunk size for verification (defaults to ``min(n_batch, 512)``).
+    """
+    tol_val = validate_nonneg_finite(tol, "tol")
+    chunk = _validate_optional_chunk(chunk_k)
+    frame_list = list(frames)
+    if not frame_list:
+        raise ValueError("verify_sector_decomposition requires at least one frame.")
+
+    ref = frame_list[0]
+    if ref.rank() < 2:
+        raise ValueError(
+            f"verify_sector_decomposition requires rank >= 2 frames, got rank {ref.rank()}."
+        )
+    _check_frame_finite(ref, "frames[0]")
+
+    aligned: list[Tensor[Any]] = [ref]
+    need_complex = ref.data.is_complex()
+    for idx, frame in enumerate(frame_list[1:], start=1):
+        _check_frame_finite(frame, f"frames[{idx}]")
+        ref_cur, f_al = _align_frame_pair(ref, frame, "verify_sector_decomposition")
+        ref = ref_cur
+        aligned.append(f_al)
+        need_complex = need_complex or f_al.data.is_complex()
+    aligned[0] = ref
+
+    work_dtype = torch.complex128 if need_complex else torch.float64
+    batch_shape = ref.data.shape[:-2]
+    n_batch = math.prod(batch_shape) if batch_shape else 1
+    n_orb = int(ref.data.shape[-2])
+    ranks = [int(f.data.shape[-1]) for f in aligned]
+    total_rank = sum(ranks)
+
+    if total_rank > n_orb:
+        raise ValueError(
+            f"Total sector rank ({total_rank}) exceeds orbital dimension ({n_orb})."
+        )
+    if require_complete is True and total_rank != n_orb:
+        raise ValueError(
+            f"Complete sector decomposition requires total rank {n_orb}, got {total_rank}."
+        )
+
+    flats = [
+        f.data.detach().to(dtype=work_dtype).reshape(n_batch, n_orb, r)
+        for f, r in zip(aligned, ranks, strict=True)
+    ]
+    device = ref.data.device
+    step = min(n_batch, 512) if chunk is None else min(n_batch, chunk)
+
+    max_orth = 0.0
+    check_comp = (require_complete is True) or (
+        require_complete is None and total_rank == n_orb
+    )
+    comp_sq_sum = 0.0
+    eye_n = (
+        torch.eye(n_orb, dtype=work_dtype, device=device).unsqueeze(0)
+        if check_comp
+        else None
+    )
+    eye_r_cache = {
+        r: torch.eye(r, dtype=work_dtype, device=device).unsqueeze(0)
+        for r in set(ranks)
+    }
+
+    with torch.no_grad():
+        for k0 in range(0, n_batch, step):
+            k1 = min(k0 + step, n_batch)
+            for i, fi in enumerate(flats):
+                ci = fi[k0:k1]
+                r_i = ranks[i]
+                if r_i > 0:
+                    gram = torch.matmul(ci.mH, ci)
+                    diff = (gram - eye_r_cache[r_i]).abs().amax().item()
+                    if not math.isfinite(float(diff)):
+                        raise ValueError(
+                            f"Non-finite Gram matrix encountered for sector {i}."
+                        )
+                    max_orth = max(max_orth, float(diff))
+                for j in range(i + 1, len(flats)):
+                    cj = flats[j][k0:k1]
+                    if r_i > 0 and ranks[j] > 0:
+                        cross = torch.matmul(ci.mH, cj).abs().amax().item()
+                        if not math.isfinite(float(cross)):
+                            raise ValueError(
+                                f"Non-finite overlap encountered between sectors {i} and {j}."
+                            )
+                        max_orth = max(max_orth, float(cross))
+            if check_comp and eye_n is not None:
+                p_chunk = torch.zeros(
+                    (k1 - k0, n_orb, n_orb), dtype=work_dtype, device=device
+                )
+                for fi in flats:
+                    ci = fi[k0:k1]
+                    p_chunk = p_chunk + torch.matmul(ci, ci.mH)
+                res_chunk = p_chunk - eye_n
+                sq = float(
+                    (res_chunk.real.square() + res_chunk.imag.square()).sum().item()
+                    if res_chunk.is_complex()
+                    else res_chunk.square().sum().item()
+                )
+                if not math.isfinite(sq):
+                    raise ValueError("Non-finite completeness residual encountered.")
+                comp_sq_sum += sq
+
+    if not math.isfinite(max_orth) or max_orth > tol_val:
+        raise ValueError(
+            f"Sector frames failed orthogonality check: "
+            f"max_err={max_orth:.3e} > tol={tol_val:.3e}."
+        )
+
+    completeness_err: float | None = None
+    if check_comp:
+        denom = math.sqrt(float(max(n_batch * n_orb, 1)))
+        completeness_err = math.sqrt(comp_sq_sum) / denom
+        if not math.isfinite(completeness_err) or completeness_err > tol_val:
+            raise ValueError(
+                f"Sector frames failed completeness check: "
+                f"completeness_err={completeness_err:.3e} > tol={tol_val:.3e}."
+            )
+
+    return {
+        "orthogonality_err": max_orth,
+        "completeness_err": completeness_err,
+        "total_rank": int(total_rank),
+        "is_complete": bool(total_rank == n_orb),
+    }
+
+
+def select_spectral_subspace(
+    operator: Tensor[Any],
+    *,
+    mode: Literal["outer_high", "inner_low", "energy_window", "band_indices"] = "band_indices",
+    cutoff: float | None = None,
+    energy_window: tuple[float, float] | None = None,
+    band_indices: Sequence[int] | None = None,
+    rank: int | None = None,
+    cutoff_scale: Literal["absolute", "bandwidth", "quantile"] = "absolute",
+    selection: Literal["strict", "nearest_rank"] = "strict",
+) -> tuple[Tensor[Any], dict[str, Any]]:
+    """Select an orthonormal spectral subspace frame from a Hermitian Bloch operator.
+
+    Parameters
+    ----------
+    operator : Tensor
+        Hermitian rank-3 Bloch operator ``(k, orb, orb)``.
+    mode : {"outer_high", "inner_low", "energy_window", "band_indices"}
+        Spectral selection rule.
+    selection : {"strict", "nearest_rank"}, default="strict"
+        - ``"strict"``: every selected eigenstate must satisfy the energy window
+          or cutoff; rejects empty, non-uniform, or under-populated windows.
+        - ``"nearest_rank"``: requires explicit ``rank`` and picks the ``rank``
+          bands closest to the target criterion at each momentum.
+    """
+    from .decompose import eigh as _eigh
+
+    if operator.rank() != 3 or int(operator.data.shape[-2]) != int(operator.data.shape[-1]):
+        raise ValueError(
+            f"select_spectral_subspace requires a square rank-3 operator, "
+            f"got shape {tuple(operator.data.shape)}."
+        )
+    if selection not in ("strict", "nearest_rank"):
+        raise ValueError(
+            f"selection must be 'strict' or 'nearest_rank', got {selection!r}."
+        )
+    if mode not in ("outer_high", "inner_low", "energy_window", "band_indices"):
+        raise ValueError(f"Unknown spectral filter mode {mode!r}.")
+    if cutoff_scale not in ("absolute", "bandwidth", "quantile"):
+        raise ValueError(f"Unknown cutoff_scale {cutoff_scale!r}.")
+    _check_frame_finite(operator, "operator")
+
+    if rank is not None:
+        if isinstance(rank, bool) or not isinstance(rank, int) or rank <= 0:
+            raise ValueError(f"rank must be a positive int, got {rank!r}.")
+
+    evals_t, evecs_t = _eigh(operator)
+    evals = evals_t.data.real
+    evecs = evecs_t.data
+    n_k, n_orb = int(evals.shape[0]), int(evals.shape[1])
+
+    if mode == "band_indices":
+        if not band_indices:
+            raise ValueError("mode='band_indices' requires non-empty band_indices.")
+        idx_list: list[int] = []
+        for raw_i in band_indices:
+            if isinstance(raw_i, bool) or not isinstance(raw_i, int):
+                raise TypeError(f"band_indices must contain ints, got {type(raw_i).__name__}.")
+            norm_i = raw_i if raw_i >= 0 else n_orb + raw_i
+            if norm_i < 0 or norm_i >= n_orb:
+                raise ValueError(
+                    f"band index {raw_i} (normalized {norm_i}) out of range for {n_orb} bands."
+                )
+            idx_list.append(norm_i)
+        if len(set(idx_list)) != len(idx_list):
+            raise ValueError(
+                f"band_indices {tuple(band_indices)} contains duplicate bands after "
+                f"normalization to {tuple(idx_list)}."
+            )
+        idx_t = torch.tensor(idx_list, dtype=torch.long, device=evecs.device)
+        selected = evecs[:, :, idx_t]
+        return Tensor(
+            data=selected,
+            dims=(operator.dims[0], operator.dims[1], IndexSpace.linear(len(idx_list))),
+        ), {
+            "filter_mode": "band_indices",
+            "selection": selection,
+            "band_indices": tuple(idx_list),
+            "outer_rank": len(idx_list),
+        }
+
+    if mode == "energy_window":
+        if energy_window is None:
+            raise ValueError("mode='energy_window' requires energy_window=(lo, hi).")
+        lo, hi = float(energy_window[0]), float(energy_window[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
+            raise ValueError(f"Invalid energy_window {(lo, hi)!r}.")
+        mask = (evals >= lo) & (evals <= hi)
+        counts = mask.sum(dim=-1)
+        min_c, max_c = int(counts.min().item()), int(counts.max().item())
+        center = 0.5 * (lo + hi)
+        dist = (evals - center).abs()
+
+        if selection == "strict":
+            if rank is None:
+                if min_c == 0 or min_c != max_c:
+                    raise ValueError(
+                        f"Strict energy_window {(lo, hi)} selected non-uniform or empty band "
+                        f"counts [{min_c}, {max_c}] across k; pass selection='nearest_rank' "
+                        "with rank=... to pick closest bands instead."
+                    )
+                target_rank = min_c
+            else:
+                if rank > n_orb or min_c < rank:
+                    raise ValueError(
+                        f"Strict energy_window {(lo, hi)} has only {min_c} bands at some k "
+                        f"(requested rank={rank}). Pass selection='nearest_rank' to allow "
+                        "bands outside the window."
+                    )
+                target_rank = rank
+            masked_dist = torch.where(
+                mask, dist, torch.full_like(dist, float("inf"))
+            )
+            order = torch.argsort(masked_dist, dim=-1)[:, :target_rank]
+            all_within = True
+        else:
+            if rank is None:
+                raise ValueError("selection='nearest_rank' requires an explicit rank=...")
+            if rank > n_orb:
+                raise ValueError(f"Requested rank {rank} exceeds n_orb={n_orb}.")
+            target_rank = rank
+            order = torch.argsort(dist, dim=-1)[:, :target_rank]
+            sel_e = torch.gather(evals, dim=1, index=order)
+            all_within = bool(((sel_e >= lo) & (sel_e <= hi)).all().item())
+
+        gather_idx = order.unsqueeze(1).expand(n_k, n_orb, target_rank)
+        selected = torch.gather(evecs, dim=2, index=gather_idx)
+        return Tensor(
+            data=selected,
+            dims=(operator.dims[0], operator.dims[1], IndexSpace.linear(target_rank)),
+        ), {
+            "filter_mode": "energy_window",
+            "selection": selection,
+            "energy_window": (lo, hi),
+            "outer_rank": int(target_rank),
+            "all_within_window": all_within,
+        }
+
+    # outer_high / inner_low based on |E|
+    abs_e = evals.abs()
+    bw = float((evals.max() - evals.min()).item())
+    descending = mode == "outer_high"
+    thresh: float | None = None
+    if cutoff is not None:
+        c_val = float(cutoff)
+        if not math.isfinite(c_val):
+            raise ValueError(f"cutoff must be finite, got {cutoff!r}.")
+        if cutoff_scale == "absolute":
+            thresh = c_val
+        elif cutoff_scale == "bandwidth":
+            thresh = c_val * bw
+        else:
+            if c_val < 0.0 or c_val > 1.0:
+                raise ValueError(f"quantile cutoff must be in [0, 1], got {c_val!r}.")
+            thresh = float(torch.quantile(abs_e.reshape(-1), c_val).item())
+
+    if selection == "nearest_rank":
+        if rank is None:
+            raise ValueError("selection='nearest_rank' requires an explicit rank=...")
+        if rank > n_orb:
+            raise ValueError(f"Requested rank {rank} exceeds n_orb={n_orb}.")
+        target_rank = rank
+        order = torch.argsort(abs_e, dim=-1, descending=descending)[:, :target_rank]
+    else:
+        if thresh is None:
+            if rank is None:
+                raise ValueError(f"mode={mode!r} requires cutoff=... or rank=...")
+            if rank > n_orb:
+                raise ValueError(f"Requested rank {rank} exceeds n_orb={n_orb}.")
+            target_rank = rank
+            order = torch.argsort(abs_e, dim=-1, descending=descending)[:, :target_rank]
+        else:
+            mask = (abs_e >= thresh) if descending else (abs_e <= thresh)
+            counts = mask.sum(dim=-1)
+            min_c, max_c = int(counts.min().item()), int(counts.max().item())
+            if rank is None:
+                if min_c == 0 or min_c != max_c:
+                    raise ValueError(
+                        f"Strict {mode} cutoff={cutoff!r} (threshold={thresh:.6g}) selected "
+                        f"band counts [{min_c}, {max_c}] across k; pass rank=... with "
+                        "selection='nearest_rank' if fixed-rank approximation is intended."
+                    )
+                target_rank = min_c
+            else:
+                if rank > n_orb or min_c < rank:
+                    raise ValueError(
+                        f"Strict {mode} cutoff={cutoff!r} (threshold={thresh:.6g}) has only "
+                        f"{min_c} qualifying bands at some k (requested rank={rank})."
+                    )
+                target_rank = rank
+            score = torch.where(
+                mask,
+                -abs_e if descending else abs_e,
+                torch.full_like(abs_e, float("inf")),
+            )
+            order = torch.argsort(score, dim=-1)[:, :target_rank]
+
+    gather_idx = order.unsqueeze(1).expand(n_k, n_orb, target_rank)
+    selected = torch.gather(evecs, dim=2, index=gather_idx)
+    return Tensor(
+        data=selected,
+        dims=(operator.dims[0], operator.dims[1], IndexSpace.linear(target_rank)),
+    ), {
+        "filter_mode": mode,
+        "selection": selection,
+        "cutoff": cutoff,
+        "cutoff_scale": cutoff_scale,
+        "threshold": thresh,
+        "bandwidth": bw,
+        "outer_rank": int(target_rank),
+    }
+
+
+def orbital_basis_frame(
+    operator: Tensor[Any],
+    indices: Sequence[int],
+) -> Tensor[Any]:
+    """Construct a localized orbital-selection Bloch frame ``(k, orb, r)``."""
+    if operator.rank() != 3:
+        raise ValueError(f"orbital_basis_frame requires a rank-3 operator, got rank {operator.rank()}.")
+    if not indices:
+        raise ValueError("orbital_basis_frame requires non-empty indices.")
+    n_k = int(operator.data.shape[0])
+    n_orb = int(operator.data.shape[1])
+    idx_list: list[int] = []
+    for raw_i in indices:
+        if isinstance(raw_i, bool) or not isinstance(raw_i, int):
+            raise TypeError(f"orbital indices must be ints, got {type(raw_i).__name__}.")
+        norm_i = raw_i if raw_i >= 0 else n_orb + raw_i
+        if norm_i < 0 or norm_i >= n_orb:
+            raise ValueError(
+                f"orbital index {raw_i} (normalized {norm_i}) out of range for {n_orb} orbitals."
+            )
+        idx_list.append(norm_i)
+    if len(set(idx_list)) != len(idx_list):
+        raise ValueError(
+            f"orbital indices {tuple(indices)} contain duplicates after normalization."
+        )
+    r = len(idx_list)
+    buf = torch.zeros(
+        (n_k, n_orb, r),
+        dtype=operator.data.dtype,
+        device=operator.data.device,
+    )
+    for col, orb_i in enumerate(idx_list):
+        buf[:, orb_i, col] = 1.0
+    col_space: StateSpace
+    if isinstance(operator.dims[1], HilbertSpace):
+        elems = list(operator.dims[1].elements())
+        col_space = HilbertSpace.new([elems[i] for i in idx_list])
+    else:
+        col_space = IndexSpace.linear(r)
+    return Tensor(data=buf, dims=(operator.dims[0], operator.dims[1], col_space))
+
+
+def identity_frame(operator: Tensor[Any], *, dtype: torch.dtype | None = None) -> Tensor[Any]:
+    """Construct an identity Bloch frame ``(k, orb, orb)`` matching ``operator``."""
+    if operator.rank() != 3:
+        raise ValueError(f"identity_frame requires a rank-3 operator, got rank {operator.rank()}.")
+    n_k = int(operator.data.shape[0])
+    n_orb = int(operator.data.shape[1])
+    eff_dtype = operator.data.dtype if dtype is None else dtype
+    eye_data = (
+        torch.eye(n_orb, dtype=eff_dtype, device=operator.data.device)
+        .unsqueeze(0)
+        .expand(n_k, n_orb, n_orb)
+        .clone()
+    )
+    return Tensor(
+        data=eye_data,
+        dims=(operator.dims[0], operator.dims[1], IndexSpace.linear(n_orb)),
+    )
