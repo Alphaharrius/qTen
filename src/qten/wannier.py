@@ -1922,6 +1922,277 @@ def optimize_gauge(
     return replace(gauge, data=data), stats
 
 
+def symmetrize_magnetic_algebra(
+    step: Tensor,
+    action: Any,
+    induced_sewings: list[Tensor] | tuple[Tensor, ...],
+) -> Tensor:
+    r"""Project an anti-Hermitian :math:`\mathfrak{u}(r)` gauge step onto the equivariant subalgebra of ``action``.
+
+    Supports arbitrary Type I-IV :class:`~qten.pointgroups.magnetic.BoundMagneticAction`
+    objects. Enforces
+    :math:`X(g \cdot q) = B_g(q)\, X(q)^{(*\epsilon_g)}\, B_g(q)^\dagger`
+    and skew-Hermiticity :math:`X^\dagger = -X`.
+    """
+    step = _coerce(step)
+    skew = 0.5 * (step - step.h(-2, -1))
+    order = int(action.order)
+    if len(induced_sewings) != order:
+        raise ValueError(
+            f"Expected {order} induced sewings matching action.order, got {len(induced_sewings)}."
+        )
+    device = skew.data.device
+    dtype = skew.data.dtype
+    x_data = skew.data
+    acc = torch.zeros_like(x_data)
+    for g in range(order):
+        eps = bool(action.operations[g].antiunitary)
+        inv_g = int(action.inverse_table[g])
+        kp_inv = torch.from_numpy(action.k_permutation(inv_g).copy()).to(
+            device=device, dtype=torch.long
+        )
+        b_src = induced_sewings[g].data.to(device=device, dtype=dtype).index_select(0, kp_inv)
+        x_src = x_data.index_select(0, kp_inv)
+        x_act = x_src.conj() if eps else x_src
+        acc = acc + torch.matmul(torch.matmul(b_src, x_act), b_src.mH)
+    acc = acc / float(order)
+    acc = 0.5 * (acc - acc.mH)
+    return Tensor(data=acc, dims=skew.dims)
+
+
+def _magnetic_covariant_residual(
+    unitary: Tensor,
+    action: Any,
+    induced_sewings: list[Tensor] | tuple[Tensor, ...],
+) -> float:
+    """Max Frobenius violation of ``U(g q) == B_g(q) U(q)^{(*eps_g)} B_g(q)^H`` over all ``g``."""
+    u_data = _coerce(unitary).data
+    device = u_data.device
+    dtype = u_data.dtype
+    order = int(action.order)
+    residual = 0.0
+    for g in range(order):
+        eps = bool(action.operations[g].antiunitary)
+        kp = torch.from_numpy(action.k_permutation(g).copy()).to(
+            device=device, dtype=torch.long
+        )
+        b_g = induced_sewings[g].data.to(device=device, dtype=dtype)
+        u_act = u_data.conj() if eps else u_data
+        expected = torch.matmul(torch.matmul(b_g, u_act), b_g.mH)
+        diff = u_data.index_select(0, kp) - expected
+        err = float(torch.linalg.matrix_norm(diff, ord="fro").amax().item())
+        residual = max(residual, err)
+    return residual
+
+
+@inference_mode()
+def optimize_magnetic_gauge(
+    gauge: Any,
+    action: Any,
+    *,
+    operator: Any | None = None,
+    coarse_hamiltonian: Any | None = None,
+    h4_weight: float = 0.0,
+    max_iter: int = _DEFAULT_ITERS,
+    extra_moment: ExtraMoment | None = None,
+    extra_weight: float = 0.0,
+    l4_mix: float = 0.25,
+    precondition: bool = True,
+    orbital_positions: np.ndarray | None = None,
+    coarse_positions: np.ndarray | None = None,
+    symmetry_tol: float = _COVARIANT_TOL,
+) -> tuple[Any, dict[str, Any]]:
+    r"""Symmetry-constrained Marzari-Vanderbilt Wannier localization for arbitrary Type I-IV magnetic groups.
+
+    Minimizes the Wannier spread functional over right unitary gauge rotations
+    ``W(k) -> W(k) U(k)`` while preserving the exact induced sewing matrices of
+    ``action`` (:class:`~qten.pointgroups.magnetic.BoundMagneticAction`).
+    Supports both standard ``Tensor`` (on ``MomentumSpace``) and
+    ``MomentumBlockTensor`` (on diagonal ``MomentumBlockSpace``).
+    """
+    h4_weight = _real_number(h4_weight, "h4_weight")
+    l4_mix = _mix_weight(l4_mix)
+    if not isinstance(precondition, bool):
+        raise TypeError(f"precondition must be a bool, got {precondition!r}")
+    extra_weight = _real_number(extra_weight, "extra_weight")
+    sym_tol = _real_number(symmetry_tol, "symmetry_tol")
+
+    fractions, reciprocal = _gauge_mesh(gauge)
+    fractions = np.asarray(fractions, dtype=float)
+    lattice = reciprocal.lattice
+    diag_periods = lattice.diagonal_periods
+    if diag_periods is None:
+        raise ValueError(
+            "optimize_magnetic_gauge requires a positive diagonal periodic lattice boundary "
+            "(sheared cells are unsupported)."
+        )
+    reciprocal_basis = np.array(reciprocal.basis.evalf(), dtype=float)
+
+    # Align a plain complex128 frame on action's momentum/orbital spaces to extract induced sewings.
+    coefficients = Tensor(data=gauge.data, dims=gauge.dims).astype("complex128")
+    k_space, _orb_space, band_space = coefficients.dims
+    n_k = int(coefficients.data.shape[0])
+    n_band = int(band_space.dim)
+    if n_k != int(action.momentum_space.dim):
+        raise ValueError(
+            f"gauge momentum count {n_k} does not match action momentum_space dim {action.momentum_space.dim}."
+        )
+    if not np.allclose(
+        np.mod(fractions, 1.0),
+        np.mod(action.momentum_space.fractional_coords(), 1.0),
+        atol=1e-8,
+        rtol=0.0,
+    ):
+        raise ValueError(
+            "gauge momentum coordinates do not match action.momentum_space order."
+        )
+    coeff_for_action = Tensor(
+        data=coefficients.data,
+        dims=(action.momentum_space, coefficients.dims[1], band_space),
+    )
+    if coeff_for_action.dims[1] != action.orbital_space:
+        coeff_for_action = coeff_for_action.align(1, action.orbital_space)
+        coefficients = Tensor(
+            data=coeff_for_action.data,
+            dims=(k_space, action.orbital_space, band_space),
+        )
+
+    induced_sewings = [
+        action.induced_sewing(coeff_for_action, g) for g in range(action.order)
+    ]
+    # Validate that input gauge is already symmetry-closed under action.
+    init_frame_res = float(action.frame_residual(coeff_for_action, induced_sewings))
+    if init_frame_res > max(sym_tol, 1e-5):
+        raise ValueError(
+            f"Input gauge is not closed under action (frame_residual={init_frame_res:.3e})."
+        )
+
+    pg_elems = tuple(elem.element for elem in action.group.elements)
+    b_vectors, weights, shifts = finite_difference_neighbors(
+        reciprocal_basis,
+        diag_periods,
+        pg_elems,
+        time_reversal=bool(action.space_group.antiunitary_indices),
+    )
+    grid = _mesh_index(fractions, diag_periods)
+    neighbors = _neighbor_table(grid, shifts, diag_periods)
+    neighbor_space = IndexSpace.linear(int(b_vectors.shape[0]))
+    coord_space = IndexSpace.linear(int(b_vectors.shape[1]))
+    neighbor_tensor = from_numpy(neighbors, (neighbor_space, k_space), dtype="int64")
+    b_tensor = from_numpy(b_vectors, (neighbor_space, coord_space), dtype="float64")
+    weight_tensor = from_numpy(weights, (neighbor_space,), dtype="float64")
+    positions = (
+        np.asarray(orbital_positions, dtype=float)
+        if orbital_positions is not None
+        else _orbital_positions(coefficients.dims[1], lattice)
+    )
+    overlap = overlap_map(coefficients, b_vectors, positions, neighbor_tensor)
+    identity = eye((k_space, band_space, band_space)).astype("complex128")
+
+    def project(step: Tensor) -> Tensor:
+        return symmetrize_magnetic_algebra(step, action, induced_sewings)
+
+    coarse = None
+    phases = None
+    area = 1.0
+    moment_weight = extra_weight
+    moment = extra_moment
+    weight4 = 0.0
+    has_ham = coarse_hamiltonian is not None or operator is not None
+    need_extra = has_ham and moment is not None and moment_weight != 0.0
+    need_fourth = has_ham and h4_weight != 0.0
+    if need_extra or need_fourth:
+        if coarse_hamiltonian is not None:
+            folded = Tensor(
+                data=coarse_hamiltonian.data, dims=(k_space, band_space, band_space)
+            ).astype("complex128")
+        else:
+            assert operator is not None
+            folded_mb = gauge.h(-2, -1) @ operator @ gauge
+            folded = Tensor(
+                data=folded_mb.data, dims=(k_space, band_space, band_space)
+            ).astype("complex128")
+        if _shape(folded) != (n_k, n_band, n_band):
+            raise RuntimeError(
+                f"Coarse Hamiltonian shape {_shape(folded)} does not match gauge ({n_k}, {n_band}, {n_band})."
+            )
+        coarse = folded
+        dimension = int(reciprocal_basis.shape[0])
+        columns = (
+            np.asarray(coarse_positions, dtype=float)
+            if coarse_positions is not None
+            else _orbital_positions(gauge.dims[2], lattice)
+        )
+        if columns.shape != (n_band, dimension):
+            raise RuntimeError(
+                f"Coarse columns have positions {columns.shape}, expected ({n_band}, {dimension})."
+            )
+        phases = bond_phases(
+            b_tensor,
+            from_numpy(columns, (band_space, coord_space), dtype="float64"),
+        )
+        if need_fourth:
+            weight4 = h4_weight
+            area = characteristic_area(np.array(lattice.basis.evalf(), dtype=float))
+        if not need_extra:
+            moment = None
+            moment_weight = 0.0
+
+    precond_fn = None
+    if precondition:
+        area_cell = characteristic_area(np.array(lattice.basis.evalf(), dtype=float))
+        precond_fn = mesh_preconditioner(
+            fractions,
+            diag_periods,
+            shifts,
+            weights,
+            cell_area=area_cell,
+            h4_weight=weight4,
+            n_band=n_band,
+            project=project,
+        )
+
+    optimized, stats = minimize_spread(
+        identity,
+        overlap,
+        neighbor_tensor,
+        b_tensor,
+        weight_tensor,
+        project=project,
+        max_iter=max_iter,
+        hamiltonian=coarse,
+        phases=phases,
+        h4_weight=weight4,
+        cell_area=area,
+        extra_weight=moment_weight,
+        extra_moment=moment,
+        l4_mix=l4_mix,
+        precondition=precond_fn,
+    )
+    residual = _magnetic_covariant_residual(optimized, action, induced_sewings)
+    if residual > sym_tol:
+        raise RuntimeError(
+            f"Optimized magnetic gauge leaves the symmetry orbit by {residual:.3e}."
+        )
+    updated = einsum("kai,kij->kaj", coefficients, optimized)
+    updated_for_action = Tensor(
+        data=updated.data,
+        dims=(action.momentum_space, action.orbital_space, band_space),
+    )
+    frame_res = float(action.frame_residual(updated_for_action, induced_sewings))
+    stats["symmetry_residual"] = residual
+    stats["frame_symmetry_residual"] = frame_res
+    stats["n_neighbors"] = int(b_vectors.shape[0])
+    centers = stats.pop("centers")
+    stats["centers"] = np.asarray(centers.detach().data.cpu())
+    data = updated.data.to(dtype=gauge.data.dtype, device=gauge.data.device)
+    # Restore original orbital axis order if we aligned it for action.
+    if coefficients.dims[1] != gauge.dims[1]:
+        restored = Tensor(data=data, dims=coefficients.dims).align(1, gauge.dims[1])
+        data = restored.data
+    return replace(gauge, data=data), stats
+
+
 def _freeze_array(arr: np.ndarray, *, dtype: Any | None = None) -> np.ndarray:
     copy = np.array(arr, dtype=dtype if dtype is not None else arr.dtype, copy=True)
     copy.setflags(write=False)
@@ -2605,4 +2876,8 @@ def gauge_invariant_spread(
 from ._disentangle import (  # noqa: E402
     DisentangleResult as DisentangleResult,
     disentangle_subspace as disentangle_subspace,
+)
+from .linalg.symmetry import (  # noqa: E402
+    SymmetricDisentangleResult as SymmetricDisentangleResult,
+    disentangle_subspace_symmetric as disentangle_subspace_symmetric,
 )
