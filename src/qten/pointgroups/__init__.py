@@ -201,3 +201,63 @@ from .ops import (
     spinful_hilbert_opr_repr as spinful_hilbert_opr_repr,
     spinful_transform_basis as spinful_transform_basis,
 )
+from .magnetic import (
+    AntiunitarySquareInfo as AntiunitarySquareInfo,
+    BoundMagneticAction as BoundMagneticAction,
+    MagneticOpr as MagneticOpr,
+    MagneticPointElement as MagneticPointElement,
+    MagneticPointGroup as MagneticPointGroup,
+    PlacedMagneticPointGroup as PlacedMagneticPointGroup,
+    antiunitary_real_basis as antiunitary_real_basis,
+    build_time_reversal_unitary as build_time_reversal_unitary,
+    classify_antiunitary_matrix as classify_antiunitary_matrix,
+    kramers_canonical_basis as kramers_canonical_basis,
+)
+from .magnetic_spacegroup import (
+    MagneticSpaceGroup as MagneticSpaceGroup,
+    MagneticSpaceGroupType as MagneticSpaceGroupType,
+    NumericImportReport as NumericImportReport,
+    shift_orbital_space as shift_orbital_space,
+)
+from .corep import (
+    CompatibilityTable as CompatibilityTable,
+    CorepInfo as CorepInfo,
+    CorepType as CorepType,
+    Corepresentation as Corepresentation,
+    LittleGroupDecomposition as LittleGroupDecomposition,
+    MagneticLittleGroup as MagneticLittleGroup,
+    ProjectiveIrrep as ProjectiveIrrep,
+    build_corepresentation as build_corepresentation,
+    compatibility_relations as compatibility_relations,
+    compute_projective_irreps as compute_projective_irreps,
+    decompose_little_group_representation as decompose_little_group_representation,
+    herring_wigner_indicator as herring_wigner_indicator,
+    kramers_pairing as kramers_pairing,
+    verify_projective_irrep as verify_projective_irrep,
+)
+from .msg_catalog import (
+    MagneticSpaceGroupInfo as MagneticSpaceGroupInfo,
+    identify_magnetic_spacegroup as identify_magnetic_spacegroup,
+    list_magnetic_spacegroups as list_magnetic_spacegroups,
+    lookup_magnetic_spacegroup as lookup_magnetic_spacegroup,
+    magnetic_spacegroup_database_conversion as magnetic_spacegroup_database_conversion,
+    magnetic_spacegroup_from_database as magnetic_spacegroup_from_database,
+    transform_conventional_positions as transform_conventional_positions,
+)
+from .wyckoff import (
+    BandRepElementarity as BandRepElementarity,
+    ElementaryStatus as ElementaryStatus,
+    InducedBandRep as InducedBandRep,
+    MagneticEBR as MagneticEBR,
+    MagneticOrbitalRep as MagneticOrbitalRep,
+    SiteSymmetryGroup as SiteSymmetryGroup,
+    WyckoffOrbit as WyckoffOrbit,
+    classify_band_representation_elementarity as classify_band_representation_elementarity,
+    elementary_band_representation as elementary_band_representation,
+    elementary_band_representations as elementary_band_representations,
+    induce_band_representation as induce_band_representation,
+    induce_band_representations as induce_band_representations,
+    relabel_orbital_cells as relabel_orbital_cells,
+    site_symmetry_group as site_symmetry_group,
+    wyckoff_orbit as wyckoff_orbit,
+)
