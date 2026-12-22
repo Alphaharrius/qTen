@@ -454,10 +454,20 @@ def _finite_point_group_column_symmetrize(
     return cat(projected_cols, dim=-1).replace_dim(-1, out_dim)
 
 
+def _cartesian_point_group_element(opr: PointGroupOpr) -> PointGroupElement:
+    """Return the linear part of ``opr`` conjugated into Cartesian coordinates."""
+    basis = sy.ImmutableDenseMatrix(opr.offset.space.basis)
+    dim = basis.rows
+    if basis == sy.ImmutableDenseMatrix.eye(dim):
+        return opr.g
+    cart_irrep = sy.ImmutableDenseMatrix(sy.simplify(basis @ opr.g.irrep @ basis.inv()))
+    return opr.g.with_irrep(cart_irrep)
+
+
 def _transform_point_group_basis_direct(
     opr: PointGroupOpr, basis: PointGroupBasis
 ) -> Multiple[PointGroupBasis]:
-    group = opr.g
+    group = _cartesian_point_group_element(opr)
     if set(group.axes) != set(basis.axes):
         raise ValueError(
             f"Axes of PointGroupElement and PointGroupBasis must match: {group.axes} != {basis.axes}"
@@ -573,8 +583,9 @@ def _transform_nons_spin_irreps(
         if type(rep) is PointGroupBasis:
             if canonicalize:
                 assert space is not None
+                cart_g = _cartesian_point_group_element(opr)
                 image_rep = sy.ImmutableDenseMatrix(
-                    opr.g.euclidean_repr(rep.order) @ rep.rep
+                    cart_g.euclidean_repr(rep.order) @ rep.rep
                 )
                 expansions = _expand_point_group_image(image_rep, rep, space)
             else:

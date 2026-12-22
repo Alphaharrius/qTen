@@ -823,13 +823,12 @@ class PointGroupOpr(Opr, HasBase[AffineSpace]):
 
     def inv(self) -> "PointGroupOpr":
         r"""Return \(\{R\mid\tau\}^{-1}=\{R^{-1}\mid-R^{-1}\tau\}\)."""
-        linear = PointGroupOpr(self.g.inv()).rebase(self.offset.space)
-        mapped = linear @ self.offset
+        g_inv = self.g.inv()
         neg = Offset(
-            sy.ImmutableDenseMatrix(-mapped.rep),
-            mapped.space,
+            sy.ImmutableDenseMatrix(sy.simplify(-(g_inv.irrep @ self.offset.rep))),
+            self.offset.space,
         )
-        return PointGroupOpr._from_parts(linear.g, neg)
+        return PointGroupOpr._from_parts(g_inv, neg)
 
 
 @Operable.__matmul__.register
@@ -848,9 +847,13 @@ def _(left: PointGroupOpr, right: PointGroupOpr) -> PointGroupOpr:
 
 @PointGroupOpr.register(PointGroupBasis)
 def _(t: PointGroupOpr, f: PointGroupBasis) -> Multiple[PointGroupBasis]:
-    """Apply an affine wrapper to a point-group basis through its linear part."""
-
-    return cast(Multiple[PointGroupBasis], t.g @ f)
+    """Apply an affine wrapper to a Cartesian polynomial basis through its Cartesian linear part."""
+    basis = sy.ImmutableDenseMatrix(t.offset.space.basis)
+    dim = basis.rows
+    if basis == sy.ImmutableDenseMatrix.eye(dim):
+        return cast(Multiple[PointGroupBasis], t.g @ f)
+    cart_irrep = sy.ImmutableDenseMatrix(sy.simplify(basis @ t.g.irrep @ basis.inv()))
+    return cast(Multiple[PointGroupBasis], t.g.with_irrep(cart_irrep) @ f)
 
 
 @lru_cache(
