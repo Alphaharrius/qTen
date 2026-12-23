@@ -273,7 +273,9 @@ class FourierApplyPlan:
         n_col = int(mat.shape[1])
 
         if n_k_sel == 0 or n_bloch == 0 or n_col == 0 or self.r_idx.numel() == 0:
-            return torch.zeros((n_k_sel, n_bloch, n_col), dtype=out_dtype, device=ph.device)
+            return torch.zeros(
+                (n_k_sel, n_bloch, n_col), dtype=out_dtype, device=ph.device
+            )
 
         r_idx = (
             self.r_idx
@@ -287,16 +289,24 @@ class FourierApplyPlan:
             col_vec = m_sel[:, 0].unsqueeze(0)
             for st in range(0, n_k_sel, step):
                 en = min(n_k_sel, st + step)
-                ph_chunk = ph[st:en] if ph.dtype == out_dtype else ph[st:en].to(dtype=out_dtype)
+                ph_chunk = (
+                    ph[st:en]
+                    if ph.dtype == out_dtype
+                    else ph[st:en].to(dtype=out_dtype)
+                )
                 out_1[st:en].index_add_(1, self.b_idx, ph_chunk * col_vec)
             return out_1.unsqueeze(-1)
 
         out = torch.zeros((n_k_sel, n_bloch, n_col), dtype=out_dtype, device=ph.device)
         for st in range(0, n_k_sel, step):
             en = min(n_k_sel, st + step)
-            ph_chunk = ph[st:en] if ph.dtype == out_dtype else ph[st:en].to(dtype=out_dtype)
+            ph_chunk = (
+                ph[st:en] if ph.dtype == out_dtype else ph[st:en].to(dtype=out_dtype)
+            )
             for b_row, start, stop in self.groups:
-                out[st:en, b_row, :] = torch.matmul(ph_chunk[:, start:stop], m_sel[start:stop, :])
+                out[st:en, b_row, :] = torch.matmul(
+                    ph_chunk[:, start:stop], m_sel[start:stop, :]
+                )
         return out
 
     def apply(
@@ -322,7 +332,9 @@ class FourierApplyPlan:
             )
         if seed_region is not self.region_space and seed_region != self.region_space:
             seeds = seeds.align(0, self.region_space)
-        out = self.apply_matrix(seeds.data, indices=indices, dtype=dtype, chunk_k=chunk_k)
+        out = self.apply_matrix(
+            seeds.data, indices=indices, dtype=dtype, chunk_k=chunk_k
+        )
         k_dim: MomentumSpace | IndexSpace = (
             self.k_space if indices is None else IndexSpace.linear(int(out.shape[0]))
         )
@@ -338,11 +350,17 @@ def prepare_fourier_apply(
 ) -> FourierApplyPlan:
     """Precompute a sparse factorized :class:`FourierApplyPlan` for repeated calls."""
     if not isinstance(k_space, MomentumSpace):
-        raise TypeError(f"k_space must be a MomentumSpace, got {type(k_space).__name__}.")
+        raise TypeError(
+            f"k_space must be a MomentumSpace, got {type(k_space).__name__}."
+        )
     if not isinstance(bloch_space, HilbertSpace):
-        raise TypeError(f"bloch_space must be a HilbertSpace, got {type(bloch_space).__name__}.")
+        raise TypeError(
+            f"bloch_space must be a HilbertSpace, got {type(bloch_space).__name__}."
+        )
     if not isinstance(region_space, HilbertSpace):
-        raise TypeError(f"region_space must be a HilbertSpace, got {type(region_space).__name__}.")
+        raise TypeError(
+            f"region_space must be a HilbertSpace, got {type(region_space).__name__}."
+        )
 
     precision = get_precision_config()
     torch_device = device.torch_device() if device is not None else None
@@ -351,7 +369,11 @@ def prepare_fourier_apply(
             k_space=k_space,
             bloch_space=bloch_space,
             region_space=region_space,
-            w_phase=torch.zeros((int(k_space.dim), 0), dtype=precision.torch_complex, device=torch_device),
+            w_phase=torch.zeros(
+                (int(k_space.dim), 0),
+                dtype=precision.torch_complex,
+                device=torch_device,
+            ),
             b_idx=torch.zeros((0,), dtype=torch.long, device=torch_device),
             r_idx=torch.zeros((0,), dtype=torch.long, device=torch_device),
             groups=(),

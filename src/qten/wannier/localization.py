@@ -32,7 +32,13 @@ from ..linalg._numerics import (
     validate_nonneg_finite,
 )
 from ..linalg.tensors import Tensor, eye, reshape
-from ..symbolics import HilbertSpace, IndexSpace, MomentumBlockSpace, MomentumSpace, same_rays
+from ..symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumBlockSpace,
+    MomentumSpace,
+    same_rays,
+)
 from .spread import (
     _as_float64,
     _coerce,
@@ -630,7 +636,9 @@ def minimize_spread(
     """
     eff_opts = _resolve_localization_options(options)
     if on_step is not None and not callable(on_step):
-        raise TypeError(f"on_step must be callable or None, got {type(on_step).__name__}.")
+        raise TypeError(
+            f"on_step must be callable or None, got {type(on_step).__name__}."
+        )
     eta = _mix_weight(l4_mix)
     started = time.perf_counter()
     unitary = _coerce(unitary)
@@ -1242,9 +1250,15 @@ def optimize_gauge(
 
     # Recompute post-cast telemetry on the actual returned gauge tensor.
     out_eval = data.to(device=coefficients.data.device, dtype=torch.complex128)
-    eye_b = torch.eye(n_band, dtype=torch.complex128, device=out_eval.device).unsqueeze(0)
+    eye_b = torch.eye(n_band, dtype=torch.complex128, device=out_eval.device).unsqueeze(
+        0
+    )
     orth_err = (
-        float(torch.linalg.matrix_norm(out_eval.mH @ out_eval - eye_b, ord="fro").amax().item())
+        float(
+            torch.linalg.matrix_norm(out_eval.mH @ out_eval - eye_b, ord="fro")
+            .amax()
+            .item()
+        )
         if out_eval.shape[0] > 0 and n_band > 0
         else 0.0
     )
@@ -1299,7 +1313,11 @@ def symmetrize_magnetic_algebra(
         kp_inv = torch.from_numpy(action.k_permutation(inv_g).copy()).to(
             device=device, dtype=torch.long
         )
-        b_src = induced_sewings[g].data.to(device=device, dtype=dtype).index_select(0, kp_inv)
+        b_src = (
+            induced_sewings[g]
+            .data.to(device=device, dtype=dtype)
+            .index_select(0, kp_inv)
+        )
         x_src = x_data.index_select(0, kp_inv)
         x_act = x_src.conj() if eps else x_src
         acc = acc + torch.matmul(torch.matmul(b_src, x_act), b_src.mH)
@@ -1486,7 +1504,9 @@ def optimize_magnetic_gauge(
                 cdim = ch_t.dims[ax]
                 if cdim is band_space or cdim == band_space:
                     continue
-                if isinstance(cdim, HilbertSpace) and isinstance(band_space, HilbertSpace):
+                if isinstance(cdim, HilbertSpace) and isinstance(
+                    band_space, HilbertSpace
+                ):
                     if not same_rays(cdim, band_space):
                         raise ValueError(
                             f"coarse_hamiltonian axis {ax} does not span the same rays as gauge band space."
@@ -1499,13 +1519,18 @@ def optimize_magnetic_gauge(
             # Align momentum axis while respecting MomentumBlockSpace lattice bridges.
             ch_kdim = ch_t.dims[0]
             if ch_kdim is not k_space and ch_kdim != k_space:
-                if isinstance(ch_kdim, MomentumSpace) and isinstance(k_space, MomentumSpace):
+                if isinstance(ch_kdim, MomentumSpace) and isinstance(
+                    k_space, MomentumSpace
+                ):
                     try:
                         ch_t = ch_t.align(0, k_space)
                     except (TypeError, ValueError):
                         ch_frac, _ = _extract_momentum_mesh(ch_kdim)
                         if not np.allclose(
-                            np.mod(ch_frac, 1.0), np.mod(fractions, 1.0), atol=1e-8, rtol=0.0
+                            np.mod(ch_frac, 1.0),
+                            np.mod(fractions, 1.0),
+                            atol=1e-8,
+                            rtol=0.0,
                         ):
                             raise
                 elif isinstance(ch_kdim, (MomentumSpace, MomentumBlockSpace)):
@@ -1515,7 +1540,10 @@ def optimize_magnetic_gauge(
                             f"coarse_hamiltonian momentum shape {ch_frac.shape} != gauge {fractions.shape}."
                         )
                     if not np.allclose(
-                        np.mod(ch_frac, 1.0), np.mod(fractions, 1.0), atol=1e-8, rtol=0.0
+                        np.mod(ch_frac, 1.0),
+                        np.mod(fractions, 1.0),
+                        atol=1e-8,
+                        rtol=0.0,
                     ):
                         # Reorder momentum sectors by exact fractional coordinate match.
                         ch_grid = _mesh_index(ch_frac, diag_periods)
@@ -1529,7 +1557,9 @@ def optimize_magnetic_gauge(
                                 )
                             )
                             src_idx[k_i] = ch_grid[key_k]
-                        idx_t = torch.as_tensor(src_idx, dtype=torch.long, device=ch_t.data.device)
+                        idx_t = torch.as_tensor(
+                            src_idx, dtype=torch.long, device=ch_t.data.device
+                        )
                         ch_t = Tensor(
                             data=ch_t.data.index_select(0, idx_t),
                             dims=(k_space, band_space, band_space),
@@ -1612,13 +1642,17 @@ def optimize_magnetic_gauge(
     data_aligned = updated.data.to(dtype=out_dtype, device=gauge.data.device)
 
     # Evaluate post-cast telemetry on the actual returned tensor.
-    eval_aligned = data_aligned.to(device=coefficients.data.device, dtype=torch.complex128)
-    eye_b = torch.eye(n_band, dtype=torch.complex128, device=eval_aligned.device).unsqueeze(0)
+    eval_aligned = data_aligned.to(
+        device=coefficients.data.device, dtype=torch.complex128
+    )
+    eye_b = torch.eye(
+        n_band, dtype=torch.complex128, device=eval_aligned.device
+    ).unsqueeze(0)
     orth_err = (
         float(
-            torch.linalg.matrix_norm(
-                eval_aligned.mH @ eval_aligned - eye_b, ord="fro"
-            ).amax().item()
+            torch.linalg.matrix_norm(eval_aligned.mH @ eval_aligned - eye_b, ord="fro")
+            .amax()
+            .item()
         )
         if eval_aligned.shape[0] > 0 and n_band > 0
         else 0.0

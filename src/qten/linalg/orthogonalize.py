@@ -288,11 +288,11 @@ def lowdin_orthonormalize(
         )
     rank_tol = validate_nonneg_finite(rank_tolerance, "rank_tolerance")
     if method not in ("svd", "eigh"):
-        raise ValueError(
-            f"Unknown Lowdin method {method!r}; expected 'svd' or 'eigh'."
-        )
+        raise ValueError(f"Unknown Lowdin method {method!r}; expected 'svd' or 'eigh'.")
     if chunk_size is not None and (
-        isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1
+        isinstance(chunk_size, bool)
+        or not isinstance(chunk_size, int)
+        or chunk_size < 1
     ):
         raise ValueError(
             f"chunk_size must be a positive integer or None, got {chunk_size!r}."
@@ -311,9 +311,7 @@ def lowdin_orthonormalize(
         )
 
     out_dtype = (
-        data.dtype
-        if (data.is_floating_point() or data.is_complex())
-        else torch.float64
+        data.dtype if (data.is_floating_point() or data.is_complex()) else torch.float64
     )
     work_dtype = torch.complex128 if data.is_complex() else torch.float64
     batch_shape = data.shape[:-2]
@@ -346,9 +344,7 @@ def lowdin_orthonormalize(
     )
     out_w = torch.matmul(u_mat, vh_mat)
     require_finite_tensor(out_w, "Lowdin svd output")
-    return Tensor(
-        data=out_w.to(dtype=out_dtype).reshape(data.shape), dims=tensor.dims
-    )
+    return Tensor(data=out_w.to(dtype=out_dtype).reshape(data.shape), dims=tensor.dims)
 
 
 def lowdin_join(
@@ -410,10 +406,12 @@ def lowdin_join(
             f"got ranks {rank_} and {right.rank()}."
         )
     rank_tol = validate_nonneg_finite(rank_tolerance, "rank_tolerance")
-    if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
-        raise ValueError(
-            f"chunk_size must be a positive integer, got {chunk_size!r}."
-        )
+    if (
+        isinstance(chunk_size, bool)
+        or not isinstance(chunk_size, int)
+        or chunk_size < 1
+    ):
+        raise ValueError(f"chunk_size must be a positive integer, got {chunk_size!r}.")
     block_tol_f = validate_pos_finite(block_tol, "block_tol")
     diag_tol_f = validate_nonneg_finite(diag_tol, "diag_tol")
 

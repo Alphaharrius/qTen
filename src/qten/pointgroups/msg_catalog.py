@@ -68,7 +68,9 @@ def _family_symbols_by_number() -> dict[int, str]:
     spglib = _require_spglib()
     symbols: dict[int, str] = {}
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"spglib\..*")
+        warnings.filterwarnings(
+            "ignore", category=DeprecationWarning, module=r"spglib\..*"
+        )
         for hall in range(1, 531):
             sg_type = spglib.get_spacegroup_type(hall)
             if sg_type is not None and sg_type.number not in symbols:
@@ -84,7 +86,9 @@ def _all_catalog_entries() -> tuple[MagneticSpaceGroupInfo, ...]:
     fam_syms = _family_symbols_by_number()
     entries: list[MagneticSpaceGroupInfo] = []
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"spglib\..*")
+        warnings.filterwarnings(
+            "ignore", category=DeprecationWarning, module=r"spglib\..*"
+        )
         for uni in range(1, 1652):
             raw = spglib.get_magnetic_spacegroup_type(uni)
             if raw is None:
@@ -134,7 +138,9 @@ def list_magnetic_spacegroups(
         entries = tuple(e for e in entries if e.group_type == group_type)
     if number is not None:
         if isinstance(number, bool) or not (1 <= int(number) <= 230):
-            raise ValueError(f"Fedorov space group number must be in 1..230, got {number!r}.")
+            raise ValueError(
+                f"Fedorov space group number must be in 1..230, got {number!r}."
+            )
         n_int = int(number)
         entries = tuple(e for e in entries if e.number == n_int)
     return entries
@@ -220,7 +226,10 @@ def _exact_primitive_transform(
     for i in range(len(rotations)):
         if int(time_reversals[i]) == 0 and np.array_equal(rotations[i], eye3):
             pure_u_trans.append(
-                [_exact_rational_from_spglib_translation(float(v)) for v in translations[i]]
+                [
+                    _exact_rational_from_spglib_translation(float(v))
+                    for v in translations[i]
+                ]
             )
 
     if len(pure_u_trans) <= 1:
@@ -243,7 +252,9 @@ def _exact_primitive_transform(
     mat = sy.Matrix(cols).T
     hnf = hermite_normal_form(mat)
     if hnf.shape != (3, 3):
-        raise RuntimeError(f"Expected 3x3 HNF for 3D centering lattice, got shape {hnf.shape}.")
+        raise RuntimeError(
+            f"Expected 3x3 HNF for 3D centering lattice, got shape {hnf.shape}."
+        )
     p_mat = sy.ImmutableDenseMatrix(hnf / sy.Integer(denom))
     if sy.simplify(p_mat.det()) == 0:
         raise RuntimeError("Degenerate primitive-lattice transform produced by HNF.")
@@ -255,7 +266,9 @@ def _exact_primitive_transform(
     return p_mat
 
 
-def _exact_compatible_conventional_basis(rotations: np.ndarray) -> sy.ImmutableDenseMatrix:
+def _exact_compatible_conventional_basis(
+    rotations: np.ndarray,
+) -> sy.ImmutableDenseMatrix:
     """Construct an exact 3x3 Cartesian conventional basis ``B_conv`` invariant under all rotations."""
     unique_rots: dict[tuple[int, ...], sy.Matrix] = {}
     for rot in rotations:
@@ -304,7 +317,9 @@ def _verify_fedorov_consistency(
 ) -> None:
     """Verify unitary (Types I/II/IV) or family (Type III) Fedorov number matches ``info.number``."""
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"spglib\..*")
+        warnings.filterwarnings(
+            "ignore", category=DeprecationWarning, module=r"spglib\..*"
+        )
         if info.group_type in ("I", "II", "IV"):
             u_mask = trs == 0
             u_rots = rots[u_mask]
@@ -365,7 +380,9 @@ def magnetic_spacegroup_database_conversion(
     spglib = _require_spglib()
     info = lookup_magnetic_spacegroup(query)
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"spglib\..*")
+        warnings.filterwarnings(
+            "ignore", category=DeprecationWarning, module=r"spglib\..*"
+        )
         sym = spglib.get_magnetic_symmetry_from_database(
             info.uni_number, hall_number=int(hall_number)
         )
@@ -589,7 +606,9 @@ def identify_magnetic_spacegroup(
     """
     spglib = _require_spglib()
     if not isinstance(group, MagneticSpaceGroup):
-        raise TypeError(f"group must be MagneticSpaceGroup, got {type(group).__name__}.")
+        raise TypeError(
+            f"group must be MagneticSpaceGroup, got {type(group).__name__}."
+        )
     if group.dim != 3:
         raise ValueError(
             f"3D magnetic space group identification requires dim == 3, got dim == {group.dim}."
@@ -614,13 +633,21 @@ def identify_magnetic_spacegroup(
     kwargs: dict[str, Any] = {"symprec": float(symprec)}
     if use_lattice:
         b_np = np.array(
-            [[float(complex(sy.N(sg_can.frame.basis[i, j], 30)).real) for j in range(3)] for i in range(3)],
+            [
+                [
+                    float(complex(sy.N(sg_can.frame.basis[i, j], 30)).real)
+                    for j in range(3)
+                ]
+                for i in range(3)
+            ],
             dtype=np.float64,
         )
         kwargs["lattice"] = b_np.T
 
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"spglib\..*")
+        warnings.filterwarnings(
+            "ignore", category=DeprecationWarning, module=r"spglib\..*"
+        )
         raw = spglib.get_magnetic_spacegroup_type_from_symmetry(
             rotations, translations, time_reversals, **kwargs
         )

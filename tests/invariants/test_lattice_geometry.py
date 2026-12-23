@@ -27,7 +27,9 @@ def test_lattice_cartes_order_matches_across_offset_numpy_and_torch() -> None:
     arr = lat.cartes(np.ndarray)
     ten = lat.cartes(torch.Tensor)
 
-    offset_coords = np.stack([off.to_vec(np.ndarray).reshape(-1) for off in offsets], axis=0)
+    offset_coords = np.stack(
+        [off.to_vec(np.ndarray).reshape(-1) for off in offsets], axis=0
+    )
     assert offset_coords.shape == arr.shape == tuple(ten.shape)
     assert np.allclose(offset_coords, arr, atol=1e-14)
     assert np.allclose(offset_coords, ten.detach().cpu().numpy(), atol=1e-14)
@@ -63,12 +65,19 @@ def test_nearest_sites_unimodular_basis_equivalence() -> None:
     )
     o_std = lat_std.at("A", (0, 0))
     o_sh = lat_sheared.at("A", (0, 0))
-    d_std = sorted(round(o_std.distance(s), 10) for s in nearest_sites(lat_std, o_std, n_nearest=3))
-    d_sh = sorted(round(o_sh.distance(s), 10) for s in nearest_sites(lat_sheared, o_sh, n_nearest=3))
+    d_std = sorted(
+        round(o_std.distance(s), 10) for s in nearest_sites(lat_std, o_std, n_nearest=3)
+    )
+    d_sh = sorted(
+        round(o_sh.distance(s), 10)
+        for s in nearest_sites(lat_sheared, o_sh, n_nearest=3)
+    )
     assert d_sh == d_std
 
 
-def test_center_of_region_periodic_frechet_permutation_invariance_and_arithmetic_mean() -> None:
+def test_center_of_region_periodic_frechet_permutation_invariance_and_arithmetic_mean() -> (
+    None
+):
     lat = Lattice(
         basis=ImmutableDenseMatrix([[1]]),
         boundaries=PeriodicBoundary(ImmutableDenseMatrix([[4]])),
@@ -122,7 +131,9 @@ def test_center_of_region_near_boundary_and_sheared_frechet_global_min() -> None
     )
     k1 = lat1.dual
     q_edge = Momentum(rep=ImmutableDenseMatrix([[Rational(999999, 1000000)]]), space=k1)
-    q_edge2 = Momentum(rep=ImmutableDenseMatrix([[Rational(999997, 1000000)]]), space=k1)
+    q_edge2 = Momentum(
+        rep=ImmutableDenseMatrix([[Rational(999997, 1000000)]]), space=k1
+    )
     assert center_of_region((q_edge,)).rep == ImmutableDenseMatrix(
         [[Rational(999999, 1000000)]]
     )
@@ -149,7 +160,9 @@ def test_center_of_region_near_boundary_and_sheared_frechet_global_min() -> None
 
 
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
-def test_lattice_reduce_extreme_scale_invariance_and_param_validation(scale: float) -> None:
+def test_lattice_reduce_extreme_scale_invariance_and_param_validation(
+    scale: float,
+) -> None:
     from qten.geometries._lattice_reduce import (
         closest_lattice_shifts,
         enumerate_lattice_points_within_radius,

@@ -176,7 +176,9 @@ def _momentum_match_indices(
 
         def _row_keys(arr: np.ndarray) -> np.ndarray:
             arr_c = np.ascontiguousarray(arr)
-            return arr_c.view(np.dtype((np.void, arr_c.dtype.itemsize * arr_c.shape[1])))
+            return arr_c.view(
+                np.dtype((np.void, arr_c.dtype.itemsize * arr_c.shape[1]))
+            )
 
         src_keys = _row_keys(mapped_scaled).reshape(-1)
         dest_keys = _row_keys(dest_coords).reshape(-1)
@@ -191,8 +193,7 @@ def _momentum_match_indices(
             bad_idx = int(np.flatnonzero(~matched)[0])
             gcoord = tuple(int(x) for x in mapped_scaled[bad_idx])
             raise ValueError(
-                f"Source momentum maps to scaled coord {gcoord}, "
-                "not in destination BZ."
+                f"Source momentum maps to scaled coord {gcoord}, not in destination BZ."
             )
         indices = dest_indices[order[pos]]
     else:
@@ -246,7 +247,9 @@ def _momentum_map(
     if lazy_image is not None:
         return lazy_image
     k_frac = np.asarray(kspace.fractional_coords(), dtype=np.float64)
-    new_frac = k_frac @ np.asarray(M, dtype=np.float64).T + np.asarray(c, dtype=np.float64)
+    new_frac = k_frac @ np.asarray(M, dtype=np.float64).T + np.asarray(
+        c, dtype=np.float64
+    )
     new_frac_wrapped = new_frac - np.floor(new_frac)
 
     boundary_np = np.array(

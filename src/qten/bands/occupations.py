@@ -303,8 +303,14 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
         raise TypeError("The second dimension of the tensor must be a HilbertSpace.")
     if not isinstance(tensor.dims[2], HilbertSpace):
         raise TypeError("The third dimension of the tensor must be a HilbertSpace.")
-    if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(float(frac)):
-        raise ValueError(f"Filling fraction must be a finite real number in [0, 1], got {frac!r}")
+    if (
+        isinstance(frac, bool)
+        or not isinstance(frac, (int, float))
+        or not math.isfinite(float(frac))
+    ):
+        raise ValueError(
+            f"Filling fraction must be a finite real number in [0, 1], got {frac!r}"
+        )
     frac_f = float(frac)
     if not (0.0 <= frac_f <= 1.0):
         raise ValueError(f"Filling fraction must be between 0 and 1, got {frac}")
@@ -335,9 +341,9 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
     threshold = torch.kthvalue(flat_vals, target_fill).values
     eps = torch.finfo(eigvals.data.dtype).eps
     span = (flat_vals.max() - flat_vals.min()).abs()
-    tol = (
-        span * (eps * max(nbands, 1) * 8.0) + threshold.abs() * (eps * 4.0)
-    ).to(eigvals.data.dtype)
+    tol = (span * (eps * max(nbands, 1) * 8.0) + threshold.abs() * (eps * 4.0)).to(
+        eigvals.data.dtype
+    )
     filled = eigvals.data <= (threshold + tol)
 
     counts = filled.sum(dim=1)
@@ -601,7 +607,11 @@ def nearest_bands(
         raise TypeError("The second dimension of the tensor must be a HilbertSpace.")
     if not isinstance(h_k.dims[2], HilbertSpace):
         raise TypeError("The third dimension of the tensor must be a HilbertSpace.")
-    if isinstance(close_to, bool) or not isinstance(close_to, (int, float)) or not math.isfinite(float(close_to)):
+    if (
+        isinstance(close_to, bool)
+        or not isinstance(close_to, (int, float))
+        or not math.isfinite(float(close_to))
+    ):
         raise ValueError(f"close_to must be a finite real number, got {close_to!r}.")
     close_to_f = float(close_to)
     tol_f = validate_nonneg_finite(tol, "tol")

@@ -107,7 +107,9 @@ def _pair_hermitian_max_ratio(left: torch.Tensor, right: torch.Tensor) -> float:
     )
     l_w = left.to(dtype=work_dtype)
     r_w = right.to(dtype=work_dtype)
-    entry_scale = torch.maximum(l_w.abs().amax(dim=(-2, -1)), r_w.abs().amax(dim=(-2, -1)))
+    entry_scale = torch.maximum(
+        l_w.abs().amax(dim=(-2, -1)), r_w.abs().amax(dim=(-2, -1))
+    )
     safe_scale = torch.where(
         entry_scale > 0.0, entry_scale, torch.ones_like(entry_scale)
     )
@@ -143,9 +145,7 @@ def _align_square_operator(tensor: Tensor[Any], fn_name: str) -> Tensor[Any]:
     return tensor.align(-1, dim0)
 
 
-def _same_reciprocal_mesh_meta(
-    left_sp: MomentumSpace, right_sp: MomentumSpace
-) -> bool:
+def _same_reciprocal_mesh_meta(left_sp: MomentumSpace, right_sp: MomentumSpace) -> bool:
     """Return True if two MomentumSpaces share reciprocal basis and boundaries."""
     if left_sp is right_sp:
         return True
@@ -275,11 +275,15 @@ def _resolve_project_batch_axis(
         return None
     if not isinstance(op_ax, MomentumSpace):
         return None
-    if not _batch_axis_matches(op_ax, left_ax) or not _batch_axis_matches(op_ax, right_ax):
+    if not _batch_axis_matches(op_ax, left_ax) or not _batch_axis_matches(
+        op_ax, right_ax
+    ):
         return None
     n_k = int(op_ax.dim)
 
-    if isinstance(left_ax, MomentumBlockSpace) and isinstance(right_ax, MomentumBlockSpace):
+    if isinstance(left_ax, MomentumBlockSpace) and isinstance(
+        right_ax, MomentumBlockSpace
+    ):
         lb = lazy_momentum_block(left_ax)
         rb = lazy_momentum_block(right_ax)
         if lb is None or rb is None:
@@ -287,7 +291,10 @@ def _resolve_project_batch_axis(
         if int(lb.right_space.dim) != n_k or int(rb.right_space.dim) != n_k:
             return None
         id_idx = np.arange(n_k, dtype=lb.right_idx.dtype)
-        if not (np.array_equal(lb.right_idx, id_idx) and np.array_equal(rb.right_idx, id_idx)):
+        if not (
+            np.array_equal(lb.right_idx, id_idx)
+            and np.array_equal(rb.right_idx, id_idx)
+        ):
             return None
         if lb.right_space is rb.right_space or lb.right_space == rb.right_space:
             return lb.right_space
@@ -343,11 +350,7 @@ def _fast_project_aligned(
     if isinstance(op_right, MomentumSpace) or isinstance(r_in, MomentumSpace):
         return None
 
-    left_al = (
-        left
-        if _hilbert_order_matches(op_left, l_in)
-        else left.align(-2, op_left)
-    )
+    left_al = left if _hilbert_order_matches(op_left, l_in) else left.align(-2, op_left)
     if right is left and op_right is op_left:
         right_al = left_al
     else:
@@ -357,10 +360,9 @@ def _fast_project_aligned(
             else right.align(-2, op_right)
         )
 
-    if (
-        int(operator.data.shape[-2]) != int(left_al.data.shape[-2])
-        or int(operator.data.shape[-1]) != int(right_al.data.shape[-2])
-    ):
+    if int(operator.data.shape[-2]) != int(left_al.data.shape[-2]) or int(
+        operator.data.shape[-1]
+    ) != int(right_al.data.shape[-2]):
         return None
     return left_al, right_al, tuple(out_batch_dims)
 
@@ -444,13 +446,17 @@ def spectral_projector(
     _require_finite_tensor(aligned.data, "operator")
     n_orb = int(aligned.shape[-1])
     if n_occ is not None:
-        if isinstance(n_occ, bool) or not isinstance(n_occ, int) or not (0 <= n_occ <= n_orb):
+        if (
+            isinstance(n_occ, bool)
+            or not isinstance(n_occ, int)
+            or not (0 <= n_occ <= n_orb)
+        ):
             raise ValueError(f"n_occ must be an int in [0, {n_orb}], got {n_occ!r}.")
 
     evals_t, evecs_t = eigh(aligned)
     if n_occ is not None:
         if require_gap and 0 < n_occ < n_orb:
-            gaps = (evals_t.data.real[..., n_occ] - evals_t.data.real[..., n_occ - 1])
+            gaps = evals_t.data.real[..., n_occ] - evals_t.data.real[..., n_occ - 1]
             min_gap = float(gaps.amin().item()) if gaps.numel() else float("inf")
             if min_gap <= g_tol:
                 raise ValueError(
@@ -465,7 +471,9 @@ def spectral_projector(
                 else torch.float64
             )
             return Tensor(
-                data=torch.zeros(aligned.data.shape, dtype=out_dtype, device=aligned.data.device),
+                data=torch.zeros(
+                    aligned.data.shape, dtype=out_dtype, device=aligned.data.device
+                ),
                 dims=aligned.dims,
             )
         occ_vecs = evecs_t[..., :n_occ]
@@ -477,9 +485,7 @@ def spectral_projector(
     return hermitize(weighted @ evecs_t.h(-2, -1))
 
 
-def diagonal_shift(
-    tensor: Tensor[Any], shift: int | float | complex
-) -> Tensor[Any]:
+def diagonal_shift(tensor: Tensor[Any], shift: int | float | complex) -> Tensor[Any]:
     """Return ``tensor + shift * I`` on the last two square matrix axes.
 
     Integer inputs shifted by an exact integer remain integer-typed and raise
@@ -579,9 +585,7 @@ def traceless(tensor: Tensor[Any], *, hermitize: bool = False) -> Tensor[Any]:
     )
     work_dtype = torch.complex128 if data.is_complex() else torch.float64
     work = data if data.dtype == work_dtype else data.to(dtype=work_dtype)
-    tr_mean = (
-        torch.diagonal(work, offset=0, dim1=-2, dim2=-1) / float(n)
-    ).sum(dim=-1)
+    tr_mean = (torch.diagonal(work, offset=0, dim1=-2, dim2=-1) / float(n)).sum(dim=-1)
     out_w = work.clone()
     idx = torch.arange(n, device=out_w.device)
     out_w[..., idx, idx] = out_w[..., idx, idx] - tr_mean.unsqueeze(-1)
@@ -814,7 +818,9 @@ def project(
             )
         data = (l_d.mH @ op_d) @ r_d if left_first else l_d.mH @ (op_d @ r_d)
         out_dims = out_batch_dims + (left_al.dims[-1], right_al.dims[-1])
-        if len(out_batch_dims) == 1 and isinstance(out_batch_dims[0], MomentumBlockSpace):
+        if len(out_batch_dims) == 1 and isinstance(
+            out_batch_dims[0], MomentumBlockSpace
+        ):
             return MomentumBlockTensor(data=data, dims=out_dims)
         return Tensor(data=data, dims=out_dims)
 
@@ -884,7 +890,9 @@ def _validate_optional_chunk(chunk_k: int | None) -> int | None:
     if chunk_k is None:
         return None
     if isinstance(chunk_k, bool) or not isinstance(chunk_k, int):
-        raise TypeError(f"chunk_k must be an int or None, got {type(chunk_k).__name__}.")
+        raise TypeError(
+            f"chunk_k must be an int or None, got {type(chunk_k).__name__}."
+        )
     if chunk_k < 1:
         raise ValueError(f"chunk_k must be >= 1, got {chunk_k}.")
     return int(chunk_k)
@@ -914,11 +922,15 @@ def _align_frame_pair(
             f"{a.data.shape[-2]} and {b_al.data.shape[-2]}."
         )
     target_device = _common_torch_device(a, b_al)
-    a_out = a if a.data.device == target_device else Tensor(
-        data=a.data.to(device=target_device), dims=a.dims
+    a_out = (
+        a
+        if a.data.device == target_device
+        else Tensor(data=a.data.to(device=target_device), dims=a.dims)
     )
-    b_out = b_al if b_al.data.device == target_device else Tensor(
-        data=b_al.data.to(device=target_device), dims=b_al.dims
+    b_out = (
+        b_al
+        if b_al.data.device == target_device
+        else Tensor(data=b_al.data.to(device=target_device), dims=b_al.dims)
     )
     return a_out, b_out
 
@@ -978,9 +990,7 @@ def _polar_orthonormalize_chunk(
                 return 0.5 * torch.matmul(y, 3.0 * eye_r - gram_final)
             return y
 
-    return stable_polar_orthonormalize(
-        mat, min_sv=1e-7, rel_min_sv=1e-7, label="Frame"
-    )
+    return stable_polar_orthonormalize(mat, min_sv=1e-7, rel_min_sv=1e-7, label="Frame")
 
 
 def projector_distance(
@@ -1097,10 +1107,14 @@ def projector_distance(
                     bool(torch.isfinite(ac).all().item())
                     and bool(torch.isfinite(bc).all().item())
                 ):
-                    raise ValueError("projector_distance received non-finite frame entries.")
+                    raise ValueError(
+                        "projector_distance received non-finite frame entries."
+                    )
                 if eye_a is not None:
                     err_a = float(
-                        torch.linalg.matrix_norm(ac.mH @ ac - eye_a, ord="fro").amax().item()
+                        torch.linalg.matrix_norm(ac.mH @ ac - eye_a, ord="fro")
+                        .amax()
+                        .item()
                     )
                     if err_a > tol:
                         raise ValueError(
@@ -1109,7 +1123,9 @@ def projector_distance(
                         )
                 if eye_b is not None:
                     err_b = float(
-                        torch.linalg.matrix_norm(bc.mH @ bc - eye_b, ord="fro").amax().item()
+                        torch.linalg.matrix_norm(bc.mH @ bc - eye_b, ord="fro")
+                        .amax()
+                        .item()
                     )
                     if err_b > tol:
                         raise ValueError(
@@ -1121,7 +1137,9 @@ def projector_distance(
             if eye_b is not None:
                 bc = _polar_orthonormalize_chunk(bc, eye_b, err_b, skip_tol_b)
         if r_a == 0 and r_b == 0:
-            parts.append(torch.zeros((k1 - k0,), dtype=torch.float64, device=a_w.device))
+            parts.append(
+                torch.zeros((k1 - k0,), dtype=torch.float64, device=a_w.device)
+            )
         elif r_a == r_b:
             ov = torch.matmul(ac.mH, bc)
             res = bc - torch.matmul(ac, ov)
@@ -1134,7 +1152,9 @@ def projector_distance(
         else:
             sq = torch.zeros((k1 - k0,), dtype=torch.float64, device=a_w.device)
             if r_b > 0:
-                res_b = bc if r_a == 0 else (bc - torch.matmul(ac, torch.matmul(ac.mH, bc)))
+                res_b = (
+                    bc if r_a == 0 else (bc - torch.matmul(ac, torch.matmul(ac.mH, bc)))
+                )
                 sq_b = (
                     (res_b.real.square() + res_b.imag.square()).sum(dim=(-2, -1))
                     if res_b.is_complex()
@@ -1142,7 +1162,9 @@ def projector_distance(
                 )
                 sq = sq + sq_b
             if r_a > 0:
-                res_a = ac if r_b == 0 else (ac - torch.matmul(bc, torch.matmul(bc.mH, ac)))
+                res_a = (
+                    ac if r_b == 0 else (ac - torch.matmul(bc, torch.matmul(bc.mH, ac)))
+                )
                 sq_a = (
                     (res_a.real.square() + res_a.imag.square()).sum(dim=(-2, -1))
                     if res_a.is_complex()
@@ -1232,11 +1254,15 @@ def concat_frames(
     if align_to < 0:
         align_to += len(frame_list)
     if align_to < 0 or align_to >= len(frame_list):
-        raise IndexError(f"align_to={align_to} out of range for {len(frame_list)} frames.")
+        raise IndexError(
+            f"align_to={align_to} out of range for {len(frame_list)} frames."
+        )
 
     ref = frame_list[align_to]
     if ref.rank() < 2:
-        raise ValueError(f"concat_frames requires rank >= 2 frames, got rank {ref.rank()}.")
+        raise ValueError(
+            f"concat_frames requires rank >= 2 frames, got rank {ref.rank()}."
+        )
     _check_frame_finite(ref, f"frames[{align_to}]")
 
     aligned: list[Tensor[Any]] = []
@@ -1255,7 +1281,9 @@ def concat_frames(
     aligned_norm = [
         f
         if (f.data.dtype == promoted_dtype and f.data.device == target_device)
-        else Tensor(data=f.data.to(dtype=promoted_dtype, device=target_device), dims=f.dims)
+        else Tensor(
+            data=f.data.to(dtype=promoted_dtype, device=target_device), dims=f.dims
+        )
         for f in aligned
     ]
 
@@ -1453,7 +1481,9 @@ def verify_sector_decomposition(
 def select_spectral_subspace(
     operator: Tensor[Any],
     *,
-    mode: Literal["outer_high", "inner_low", "energy_window", "band_indices"] = "band_indices",
+    mode: Literal[
+        "outer_high", "inner_low", "energy_window", "band_indices"
+    ] = "band_indices",
     cutoff: float | None = None,
     energy_window: tuple[float, float] | None = None,
     band_indices: Sequence[int] | None = None,
@@ -1477,7 +1507,9 @@ def select_spectral_subspace(
     """
     from .decompose import eigh as _eigh
 
-    if operator.rank() != 3 or int(operator.data.shape[-2]) != int(operator.data.shape[-1]):
+    if operator.rank() != 3 or int(operator.data.shape[-2]) != int(
+        operator.data.shape[-1]
+    ):
         raise ValueError(
             f"select_spectral_subspace requires a square rank-3 operator, "
             f"got shape {tuple(operator.data.shape)}."
@@ -1497,7 +1529,9 @@ def select_spectral_subspace(
             raise ValueError(f"rank must be a positive int, got {rank!r}.")
     if cutoff is not None:
         if isinstance(cutoff, bool) or not isinstance(cutoff, (int, float)):
-            raise TypeError(f"cutoff must be a finite non-negative real number, got {cutoff!r}.")
+            raise TypeError(
+                f"cutoff must be a finite non-negative real number, got {cutoff!r}."
+            )
         c_check = float(cutoff)
         if not math.isfinite(c_check) or c_check < 0.0:
             raise ValueError(f"cutoff must be finite and >= 0, got {cutoff!r}.")
@@ -1529,7 +1563,9 @@ def select_spectral_subspace(
         idx_list: list[int] = []
         for raw_i in band_indices:
             if isinstance(raw_i, bool) or not isinstance(raw_i, int):
-                raise TypeError(f"band_indices must contain ints, got {type(raw_i).__name__}.")
+                raise TypeError(
+                    f"band_indices must contain ints, got {type(raw_i).__name__}."
+                )
             norm_i = raw_i if raw_i >= 0 else n_orb + raw_i
             if norm_i < 0 or norm_i >= n_orb:
                 raise ValueError(
@@ -1582,14 +1618,14 @@ def select_spectral_subspace(
                         "bands outside the window."
                     )
                 target_rank = rank
-            masked_dist = torch.where(
-                mask, dist, torch.full_like(dist, float("inf"))
-            )
+            masked_dist = torch.where(mask, dist, torch.full_like(dist, float("inf")))
             order = torch.argsort(masked_dist, dim=-1)[:, :target_rank]
             all_within = True
         else:
             if rank is None:
-                raise ValueError("selection='nearest_rank' requires an explicit rank=...")
+                raise ValueError(
+                    "selection='nearest_rank' requires an explicit rank=..."
+                )
             if rank > n_orb:
                 raise ValueError(f"Requested rank {rank} exceeds n_orb={n_orb}.")
             target_rank = rank
@@ -1691,7 +1727,9 @@ def orbital_basis_frame(
 ) -> Tensor[Any]:
     """Construct a localized orbital-selection Bloch frame ``(k, orb, r)``."""
     if operator.rank() != 3:
-        raise ValueError(f"orbital_basis_frame requires a rank-3 operator, got rank {operator.rank()}.")
+        raise ValueError(
+            f"orbital_basis_frame requires a rank-3 operator, got rank {operator.rank()}."
+        )
     if not indices:
         raise ValueError("orbital_basis_frame requires non-empty indices.")
     n_k = int(operator.data.shape[0])
@@ -1699,7 +1737,9 @@ def orbital_basis_frame(
     idx_list: list[int] = []
     for raw_i in indices:
         if isinstance(raw_i, bool) or not isinstance(raw_i, int):
-            raise TypeError(f"orbital indices must be ints, got {type(raw_i).__name__}.")
+            raise TypeError(
+                f"orbital indices must be ints, got {type(raw_i).__name__}."
+            )
         norm_i = raw_i if raw_i >= 0 else n_orb + raw_i
         if norm_i < 0 or norm_i >= n_orb:
             raise ValueError(
@@ -1727,10 +1767,14 @@ def orbital_basis_frame(
     return Tensor(data=buf, dims=(operator.dims[0], operator.dims[1], col_space))
 
 
-def identity_frame(operator: Tensor[Any], *, dtype: torch.dtype | None = None) -> Tensor[Any]:
+def identity_frame(
+    operator: Tensor[Any], *, dtype: torch.dtype | None = None
+) -> Tensor[Any]:
     """Construct an identity Bloch frame ``(k, orb, orb)`` matching ``operator``."""
     if operator.rank() != 3:
-        raise ValueError(f"identity_frame requires a rank-3 operator, got rank {operator.rank()}.")
+        raise ValueError(
+            f"identity_frame requires a rank-3 operator, got rank {operator.rank()}."
+        )
     n_k = int(operator.data.shape[0])
     n_orb = int(operator.data.shape[1])
     eff_dtype = operator.data.dtype if dtype is None else dtype

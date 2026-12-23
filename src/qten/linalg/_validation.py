@@ -67,7 +67,9 @@ def align_bloch_frame(
 ) -> Tensor[Any]:
     """Validate rank-3 Bloch frame ``(k, orb, band)`` and align axes 0 and 1 symbolically."""
     if frame.rank() != 3:
-        raise ValueError(f"{label} must be rank-3 (k, orb, band), got rank {frame.rank()}.")
+        raise ValueError(
+            f"{label} must be rank-3 (k, orb, band), got rank {frame.rank()}."
+        )
     out = frame
     if out.dims[0] is not momentum_space and out.dims[0] != momentum_space:
         out = out.align(0, momentum_space)

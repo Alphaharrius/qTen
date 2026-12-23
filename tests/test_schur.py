@@ -135,7 +135,10 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
         dims=(k_sp, _space("c2", 2), _space("c2", 2)),
     )
     b_t = Tensor(
-        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
         dims=(k_sp, _space("c2", 2), _space("f2", 2)),
     )
     c_t = b_t.h(-2, -1)
@@ -160,7 +163,9 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
         dims=(k_sp, _space("f2", 2), _space("f2", 2)),
     )
     with pytest.raises(RuntimeError, match="min_singular_value_tol"):
-        schur_complement(a_t, b_t, c_t, d_ill, min_singular_value_tol=1e-5, hermitian_d=True)
+        schur_complement(
+            a_t, b_t, c_t, d_ill, min_singular_value_tol=1e-5, hermitian_d=True
+        )
 
     st_h: dict[str, Any] = {}
     st_svd: dict[str, Any] = {}
@@ -189,9 +194,17 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
 
     # Empty eliminated block (p == 0) returns exact A without MomentumSpace materialization
     f0 = _space("f0", 0)
-    b0 = Tensor(data=torch.zeros((n_k, 2, 0), dtype=torch.complex128), dims=(k_sp, a_t.dims[1], f0))
-    c0 = Tensor(data=torch.zeros((n_k, 0, 2), dtype=torch.complex128), dims=(k_sp, f0, a_t.dims[2]))
-    d0 = Tensor(data=torch.zeros((n_k, 0, 0), dtype=torch.complex128), dims=(k_sp, f0, f0))
+    b0 = Tensor(
+        data=torch.zeros((n_k, 2, 0), dtype=torch.complex128),
+        dims=(k_sp, a_t.dims[1], f0),
+    )
+    c0 = Tensor(
+        data=torch.zeros((n_k, 0, 2), dtype=torch.complex128),
+        dims=(k_sp, f0, a_t.dims[2]),
+    )
+    d0 = Tensor(
+        data=torch.zeros((n_k, 0, 0), dtype=torch.complex128), dims=(k_sp, f0, f0)
+    )
     st0: dict[str, Any] = {}
     s0 = schur_complement(a_t, b0, c0, d0, stats=st0)
     assert float((s0.data - a_t.data).abs().max().item()) == 0.0
@@ -199,7 +212,8 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
 
     # Adversarial scale-invariance, tolerance validation, and non-finite guards
     d_tiny_anti = Tensor(
-        data=1e-11j * torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=1e-11j
+        * torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
         dims=(k_sp, _space("f2", 2), _space("f2", 2)),
     )
     with pytest.raises(ValueError, match="hermitian_d=True"):
@@ -261,11 +275,19 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
     assert math.isclose(st_ext["rel_min_singular_value"], 1e-6, rel_tol=1e-12)
 
     d_ext_anti = Tensor(
-        data=scale_ext * 1j * torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=scale_ext
+        * 1j
+        * torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
         dims=(k_sp, _space("f2", 2), _space("f2", 2)),
     )
     with pytest.raises(ValueError, match="hermitian_d=True"):
-        schur_complement(scale_ext * a_t, scale_ext * b_t, scale_ext * c_t, d_ext_anti, hermitian_d=True)
+        schur_complement(
+            scale_ext * a_t,
+            scale_ext * b_t,
+            scale_ext * c_t,
+            d_ext_anti,
+            hermitian_d=True,
+        )
 
     # Near-singular non-Hermitian drift must use exact svdvals(D),
     # not eigvalsh(hermitian_part(D)).
@@ -279,8 +301,12 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
         dtype=torch.float64,
     )
     a_p0 = Tensor(data=torch.tensor([[2.0]], dtype=torch.float64), dims=(i1, i1))
-    b_p0 = Tensor(data=torch.tensor([[1.0, 0.2, 0.3]], dtype=torch.float64), dims=(i1, s3))
-    c_p0 = Tensor(data=torch.tensor([[1.0], [0.0], [0.0]], dtype=torch.float64), dims=(s3, i1))
+    b_p0 = Tensor(
+        data=torch.tensor([[1.0, 0.2, 0.3]], dtype=torch.float64), dims=(i1, s3)
+    )
+    c_p0 = Tensor(
+        data=torch.tensor([[1.0], [0.0], [0.0]], dtype=torch.float64), dims=(s3, i1)
+    )
     d_p0 = Tensor(data=d_p0_data, dims=(s3, s3))
     true_min_sv = float(torch.linalg.svdvals(d_p0_data).amin().item())
     assert true_min_sv < 1e-15
@@ -297,9 +323,16 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
     f_ord = _space("f_ord", 2)
     f_rev = HilbertSpace.new(reversed(list(f_ord.elements())))
     a_sym = Tensor(data=torch.tensor([[10.0]], dtype=torch.float64), dims=(i1, i1))
-    b_ord = Tensor(data=torch.tensor([[1.0, 3.0]], dtype=torch.float64), dims=(i1, f_ord))
-    c_rev = Tensor(data=torch.tensor([[2.0], [1.0]], dtype=torch.float64), dims=(f_rev, i1))
-    d_rev = Tensor(data=torch.tensor([[0.0, 1.0], [2.0, 0.0]], dtype=torch.float64), dims=(f_ord, f_rev))
+    b_ord = Tensor(
+        data=torch.tensor([[1.0, 3.0]], dtype=torch.float64), dims=(i1, f_ord)
+    )
+    c_rev = Tensor(
+        data=torch.tensor([[2.0], [1.0]], dtype=torch.float64), dims=(f_rev, i1)
+    )
+    d_rev = Tensor(
+        data=torch.tensor([[0.0, 1.0], [2.0, 0.0]], dtype=torch.float64),
+        dims=(f_ord, f_rev),
+    )
     s_nh = schur_complement(a_sym, b_ord, c_rev, d_rev, hermitian_d=False)
     s_h = schur_complement(a_sym, b_ord, c_rev, d_rev, hermitian_d=True)
     # diag(1, 2) with B=[1, 3], C=[1, 2]^T -> 10 - (1*1/1 + 3*2/2) = 6.0
@@ -334,9 +367,18 @@ def test_schur_complement_conditioning_rel_invariance_empty_and_momentum_guard(
     # compute_residual=False and assume_hermitian_d contract
     st_fast: dict[str, Any] = {}
     s_fast = schur_complement(
-        a_t, b_t, c_t, d_ill, hermitian_d=True, assume_hermitian_d=True, stats=st_fast, compute_residual=False
+        a_t,
+        b_t,
+        c_t,
+        d_ill,
+        hermitian_d=True,
+        assume_hermitian_d=True,
+        stats=st_fast,
+        compute_residual=False,
     )
     assert float((s_fast.data - s1.data).abs().max().item()) == 0.0
     assert st_fast["solve_residual"] is None and st_fast["rel_solve_residual"] is None
     with pytest.raises(ValueError, match="assume_hermitian_d=True"):
-        schur_complement(a_t, b_t, c_t, d_ill, hermitian_d=False, assume_hermitian_d=True)
+        schur_complement(
+            a_t, b_t, c_t, d_ill, hermitian_d=False, assume_hermitian_d=True
+        )

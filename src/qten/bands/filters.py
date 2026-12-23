@@ -55,7 +55,9 @@ from ..symbolics import StateSpace, same_rays
 
 def _validate_positive_finite(value: Any, name: str) -> float:
     if isinstance(value, (bool, complex)) or not isinstance(value, numbers.Real):
-        raise TypeError(f"{name} must be a real positive number, got {type(value).__name__}.")
+        raise TypeError(
+            f"{name} must be a real positive number, got {type(value).__name__}."
+        )
     out = float(value)
     if not math.isfinite(out) or out <= 0.0:
         raise ValueError(f"{name} must be finite and > 0, got {value!r}.")
@@ -64,7 +66,9 @@ def _validate_positive_finite(value: Any, name: str) -> float:
 
 def _validate_finite(value: Any, name: str) -> float:
     if isinstance(value, (bool, complex)) or not isinstance(value, numbers.Real):
-        raise TypeError(f"{name} must be a real finite number, got {type(value).__name__}.")
+        raise TypeError(
+            f"{name} must be a real finite number, got {type(value).__name__}."
+        )
     out = float(value)
     if not math.isfinite(out):
         raise ValueError(f"{name} must be finite, got {value!r}.")
@@ -73,7 +77,9 @@ def _validate_finite(value: Any, name: str) -> float:
 
 def _validate_positive_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be a positive integer, got {type(value).__name__}.")
+        raise TypeError(
+            f"{name} must be a positive integer, got {type(value).__name__}."
+        )
     if value < 1:
         raise ValueError(f"{name} must be >= 1, got {value!r}.")
     return int(value)
@@ -141,7 +147,12 @@ def _expm1_neg_over_x(t: torch.Tensor) -> torch.Tensor:
     small = t.abs() <= 1e-3
     t_small = torch.where(small, t, torch.zeros_like(t))
     poly = 1.0 - t_small * (
-        0.5 - t_small * (1.0 / 6.0 - t_small * (1.0 / 24.0 - t_small * (1.0 / 120.0 - t_small / 720.0)))
+        0.5
+        - t_small
+        * (
+            1.0 / 6.0
+            - t_small * (1.0 / 24.0 - t_small * (1.0 / 120.0 - t_small / 720.0))
+        )
     )
     t_large = torch.where(small, torch.ones_like(t), t)
     direct = -torch.expm1(-t_large) / t_large
@@ -201,9 +212,7 @@ def _prepare_signed_input(
     _check_supported_integer(signed_distance, "signed_distance")
 
     out_dtype = (
-        signed_distance.dtype
-        if signed_distance.is_floating_point()
-        else torch.float64
+        signed_distance.dtype if signed_distance.is_floating_point() else torch.float64
     )
     promote_f64 = _needs_param_f64_promotion(
         out_dtype, pos_scales=pos_scales, finite_params=finite_params
@@ -370,7 +379,9 @@ class OneSidedPowerFilter(FilterSpec):
     power: int = 2
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "delta", _validate_positive_finite(self.delta, "delta"))
+        object.__setattr__(
+            self, "delta", _validate_positive_finite(self.delta, "delta")
+        )
         object.__setattr__(self, "power", _validate_positive_int(self.power, "power"))
 
     @property
@@ -503,9 +514,7 @@ class OneSidedPowerFilter(FilterSpec):
         straddle_z_hi = (u <= 0.0) & (v >= x_max)
         s_max_zh = torch.where(straddle_z_hi, s_max, torch.ones_like(s_max))
         s_min_zh = torch.where(straddle_z_hi, s_min, torch.zeros_like(s_min))
-        dd_zh = _safe_opposite_diff_ratio(
-            torch.ones_like(s_max_zh), s_max_zh, s_min_zh
-        )
+        dd_zh = _safe_opposite_diff_ratio(torch.ones_like(s_max_zh), s_max_zh, s_min_zh)
 
         out_w = torch.zeros_like(u)
         out_w = torch.where(both_pos_mid, dd_bp, out_w)
@@ -523,7 +532,9 @@ class Gevrey2Filter(FilterSpec):
     delta: float
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "delta", _validate_positive_finite(self.delta, "delta"))
+        object.__setattr__(
+            self, "delta", _validate_positive_finite(self.delta, "delta")
+        )
 
     @property
     def name(self) -> str:
@@ -644,9 +655,7 @@ class Gevrey2Filter(FilterSpec):
         span_all = (u <= x_min) & (v >= x_max)
         s_max_sa = torch.where(span_all, s_max, torch.ones_like(s_max))
         s_min_sa = torch.where(span_all, s_min, torch.zeros_like(s_min))
-        dd_sa = _safe_opposite_diff_ratio(
-            torch.ones_like(s_max_sa), s_max_sa, s_min_sa
-        )
+        dd_sa = _safe_opposite_diff_ratio(torch.ones_like(s_max_sa), s_max_sa, s_min_sa)
 
         out_w = torch.zeros_like(u)
         out_w = torch.where(both_mid, dd_bm, out_w)
@@ -666,8 +675,12 @@ class ErfcShiftFilter(FilterSpec):
     shift: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "delta", _validate_positive_finite(self.delta, "delta"))
-        object.__setattr__(self, "sigma", _validate_positive_finite(self.sigma, "sigma"))
+        object.__setattr__(
+            self, "delta", _validate_positive_finite(self.delta, "delta")
+        )
+        object.__setattr__(
+            self, "sigma", _validate_positive_finite(self.sigma, "sigma")
+        )
         object.__setattr__(self, "shift", _validate_finite(self.shift, "shift"))
 
     @property
@@ -912,9 +925,7 @@ class ErfcShiftFilter(FilterSpec):
         q2 = d_a * b_c + a_r * d_b
         c1 = d_a.abs() * b_r + a_c * d_b.abs()
         c2 = d_a.abs() * b_c + a_r * d_b.abs()
-        raw_dd = torch.where(
-            c1 < c2, q1, torch.where(c2 < c1, q2, 0.5 * q1 + 0.5 * q2)
-        )
+        raw_dd = torch.where(c1 < c2, q1, torch.where(c2 < c1, q2, 0.5 * q1 + 0.5 * q2))
         out_w = torch.where(nan, r_w + c_w, raw_dd)
         return out_w if out_dtype == r_w.dtype else out_w.to(dtype=out_dtype)
 
@@ -1055,7 +1066,10 @@ def _should_promote_float_subtraction(
     finfo32 = torch.finfo(torch.float32)
     if mu_scalar is not None and abs(mu_scalar) > 0.25 * finfo32.max:
         return True
-    if e_tensor.numel() > 0 and float(e_tensor.detach().abs().amax().item()) > 0.25 * finfo32.max:
+    if (
+        e_tensor.numel() > 0
+        and float(e_tensor.detach().abs().amax().item()) > 0.25 * finfo32.max
+    ):
         return True
     if (
         mu_tensor is not None
@@ -1208,7 +1222,9 @@ def spectral_weights(
             if e_rank == 0:
                 mu_t = mu.data
             else:
-                mu_lead = _align_leading_axes(mu, energies.dims[:-1], "spectral_weights")
+                mu_lead = _align_leading_axes(
+                    mu, energies.dims[:-1], "spectral_weights"
+                )
                 last_e = energies.dims[-1]
                 last_mu = mu_lead.dims[-1]
                 if last_mu is last_e or _batch_axis_matches(last_e, last_mu):
@@ -1230,7 +1246,9 @@ def spectral_weights(
         mu_on_dev = mu_t if mu_t.device == dev else mu_t.to(device=dev)
         e_on_dev = e_raw if e_raw.device == dev else e_raw.to(device=dev)
         mu_is_int = _is_integer_tensor(mu_on_dev)
-        mu_out_dtype = mu_on_dev.dtype if mu_on_dev.is_floating_point() else torch.float64
+        mu_out_dtype = (
+            mu_on_dev.dtype if mu_on_dev.is_floating_point() else torch.float64
+        )
         out_dtype = torch.promote_types(e_out_dtype, mu_out_dtype)
 
         if e_is_int and mu_is_int:
@@ -1263,7 +1281,12 @@ def spectral_weights(
             )
     else:
         out_dtype = e_out_dtype
-        if isinstance(mu, int) and not isinstance(mu, bool) and e_is_int and (_INT64_MIN <= mu <= _INT64_MAX):
+        if (
+            isinstance(mu, int)
+            and not isinstance(mu, bool)
+            and e_is_int
+            and (_INT64_MIN <= mu <= _INT64_MAX)
+        ):
             mu_i64 = torch.tensor(mu, dtype=torch.int64, device=e_raw.device)
             signed = _signed_distance_integer(e_raw, mu_i64, side=side)
             weights = spec.evaluate_signed(signed)
@@ -1361,7 +1384,9 @@ def _hermitian_spectral_filter_eval(
             if (mu_tensor.ndim > 0 and mu_tensor.ndim == evals.ndim - 1)
             else mu_tensor
         )
-        mu_out_dtype = mu_tensor.dtype if mu_tensor.is_floating_point() else torch.float64
+        mu_out_dtype = (
+            mu_tensor.dtype if mu_tensor.is_floating_point() else torch.float64
+        )
         out_w_dtype = torch.promote_types(evals.dtype, mu_out_dtype)
         promote_f64 = _should_promote_float_subtraction(
             out_w_dtype, spec, evals, mu_tensor=mu_b
@@ -1392,7 +1417,9 @@ def _hermitian_spectral_filter_eval(
 
     common_dtype = torch.promote_types(evecs.dtype, weights.dtype)
     v_data = evecs if evecs.dtype == common_dtype else evecs.to(dtype=common_dtype)
-    w_data = weights if weights.dtype == common_dtype else weights.to(dtype=common_dtype)
+    w_data = (
+        weights if weights.dtype == common_dtype else weights.to(dtype=common_dtype)
+    )
     out = torch.matmul(v_data * w_data.unsqueeze(-2), v_data.mH)
     if hermitize_output:
         out = _safe_hermitize_raw(out)
@@ -1400,7 +1427,9 @@ def _hermitian_spectral_filter_eval(
         if mu_tensor is None:
             target_op_dtype = orig_h_dtype
         else:
-            mu_out_dtype = mu_tensor.dtype if mu_tensor.is_floating_point() else torch.float64
+            mu_out_dtype = (
+                mu_tensor.dtype if mu_tensor.is_floating_point() else torch.float64
+            )
             target_op_dtype = torch.promote_types(orig_h_dtype, mu_out_dtype)
         if out.dtype != target_op_dtype:
             out = out.to(dtype=target_op_dtype)
@@ -1459,7 +1488,11 @@ class _HermitianSpectralFilterFn(torch.autograd.Function):
             torch.promote_types(evecs.dtype, dd.dtype), grad_out.dtype
         )
         v_w = evecs if evecs.dtype == common_dtype else evecs.to(dtype=common_dtype)
-        g_in = grad_out if grad_out.dtype == common_dtype else grad_out.to(dtype=common_dtype)
+        g_in = (
+            grad_out
+            if grad_out.dtype == common_dtype
+            else grad_out.to(dtype=common_dtype)
+        )
         g_w = _safe_hermitize_raw(g_in)
         dd_w = dd if dd.dtype == common_dtype else dd.to(dtype=common_dtype)
 
@@ -1475,7 +1508,9 @@ class _HermitianSpectralFilterFn(torch.autograd.Function):
             grad_h = a_sym if ctx.h_is_complex else a_sym.real
             if grad_h.dtype != ctx.h_dtype:
                 grad_h = grad_h.to(dtype=ctx.h_dtype)
-            g_eig_diag = torch.diagonal(g_eig, dim1=-2, dim2=-1).real if needs_mu else None
+            g_eig_diag = (
+                torch.diagonal(g_eig, dim1=-2, dim2=-1).real if needs_mu else None
+            )
         else:
             g_eig_diag = torch.sum(v_w.conj() * gv, dim=-2).real
 
@@ -1499,7 +1534,11 @@ class _HermitianSpectralFilterFn(torch.autograd.Function):
                 if reduce_dims:
                     raw_mu = raw_mu.sum(dim=reduce_dims, keepdim=True)
                 raw_mu = raw_mu.reshape(mu_shape)
-            grad_mu = raw_mu if raw_mu.dtype == ctx.mu_dtype else raw_mu.to(dtype=ctx.mu_dtype)
+            grad_mu = (
+                raw_mu
+                if raw_mu.dtype == ctx.mu_dtype
+                else raw_mu.to(dtype=ctx.mu_dtype)
+            )
 
         return (grad_h, grad_mu, None, None, None, None, None)
 
@@ -1609,7 +1648,9 @@ def spectral_filter(
                 )
             dev = _common_torch_device(target, mu)
             mu_aligned = (
-                mu if mu_rank == 0 else _align_leading_axes(mu, batch_dims, "spectral_filter")
+                mu
+                if mu_rank == 0
+                else _align_leading_axes(mu, batch_dims, "spectral_filter")
             )
             h_dev = h_raw if h_raw.device == dev else h_raw.to(device=dev)
             mu_dev_tensor = (
@@ -1650,12 +1691,12 @@ def spectral_filter(
                 hermitize_output=hermitize_output,
                 compute_dd=False,
             )
-        return Tensor(data=out_data, dims=cast(tuple[StateSpace[Any], ...], target.dims))
+        return Tensor(
+            data=out_data, dims=cast(tuple[StateSpace[Any], ...], target.dims)
+        )
 
     if not isinstance(eigensystem, tuple) or len(eigensystem) != 2:
-        raise ValueError(
-            "eigensystem must be a 2-tuple (eigenvalues, eigenvectors)."
-        )
+        raise ValueError("eigensystem must be a 2-tuple (eigenvalues, eigenvectors).")
     evals_in, evecs_in = eigensystem
     if not isinstance(evals_in, Tensor) or not isinstance(evecs_in, Tensor):
         raise TypeError("eigensystem entries must be qten Tensor instances.")

@@ -114,9 +114,15 @@ def test_joint_point_group_column_symmetrize_keeps_complex_c3_sectors() -> None:
     )
     inv = next(e for e in g_s6.elements() if e.irrep == -ImmutableDenseMatrix.eye(3))
     x, y, z = g_s6.axes
-    px = PointGroupBasis(expr=x, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([1, 0, 0]))
-    py = PointGroupBasis(expr=y, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([0, 1, 0]))
-    pz = PointGroupBasis(expr=z, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([0, 0, 1]))
+    px = PointGroupBasis(
+        expr=x, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([1, 0, 0])
+    )
+    py = PointGroupBasis(
+        expr=y, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([0, 1, 0])
+    )
+    pz = PointGroupBasis(
+        expr=z, axes=(x, y, z), order=1, rep=ImmutableDenseMatrix([0, 0, 1])
+    )
     space = HilbertSpace.new([U1Basis.new(px), U1Basis.new(py), U1Basis.new(pz)])
 
     c3_opr = PointGroupOpr(c3)
@@ -141,12 +147,16 @@ def test_orthonormal_columns_rank_detection_and_small_scale_invariance() -> None
     dup = torch.cat([v, v], dim=1)
     q_dup = _orthonormal_columns(dup)
     assert q_dup.shape == (2, 1)
-    assert torch.allclose(q_dup.mH @ q_dup, torch.eye(1, dtype=torch.complex128), atol=1e-13)
+    assert torch.allclose(
+        q_dup.mH @ q_dup, torch.eye(1, dtype=torch.complex128), atol=1e-13
+    )
 
     tiny_eye = 1e-9 * torch.eye(2, dtype=torch.complex128)
     q_tiny = _orthonormal_columns(tiny_eye)
     assert q_tiny.shape == (2, 2)
-    assert torch.allclose(q_tiny.mH @ q_tiny, torch.eye(2, dtype=torch.complex128), atol=1e-13)
+    assert torch.allclose(
+        q_tiny.mH @ q_tiny, torch.eye(2, dtype=torch.complex128), atol=1e-13
+    )
 
     zero_mat = torch.zeros((2, 2), dtype=torch.complex128)
     assert _orthonormal_columns(zero_mat).shape == (2, 0)

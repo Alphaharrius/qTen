@@ -93,6 +93,7 @@ def __getattr__(name: str) -> Any:
         return getattr(_localization, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+
 __all__ = [
     "DisentangleResult",
     "DisentangleStep",

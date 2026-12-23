@@ -134,7 +134,9 @@ def disentangle_subspace_symmetric(
     orth_tol_val = validate_nonneg_finite(orthonormality_tol, "orthonormality_tol")
     tol_sym = validate_nonneg_finite(sym_tol, "sym_tol")
     if on_step is not None and not callable(on_step):
-        raise TypeError(f"on_step must be callable or None, got {type(on_step).__name__}.")
+        raise TypeError(
+            f"on_step must be callable or None, got {type(on_step).__name__}."
+        )
     if not (isinstance(snapshot_frame, bool) or snapshot_frame in ("reduced", "full")):
         raise ValueError(
             f"snapshot_frame must be bool, 'reduced', or 'full', got {snapshot_frame!r}."
@@ -306,8 +308,12 @@ def disentangle_subspace_symmetric(
                 "max_symmetry_residual": sym_a,
             }
 
-        outer_work = stable_polar_orthonormalize(outer_raw, min_sv=1e-12, label="outer_frame")
-        init_work = stable_polar_orthonormalize(init_raw, min_sv=1e-12, label="initial_frame")
+        outer_work = stable_polar_orthonormalize(
+            outer_raw, min_sv=1e-12, label="outer_frame"
+        )
+        init_work = stable_polar_orthonormalize(
+            init_raw, min_sv=1e-12, label="initial_frame"
+        )
         frz_work = (
             stable_polar_orthonormalize(frz_raw, min_sv=1e-12, label="frozen_frame")
             if frz_raw is not None
@@ -319,18 +325,28 @@ def disentangle_subspace_symmetric(
             f_free_t = symmetry_preserving_complement(
                 Tensor(
                     data=frz_work,
-                    dims=(action.momentum_space, action.orbital_space, IndexSpace.linear(n_frozen)),
+                    dims=(
+                        action.momentum_space,
+                        action.orbital_space,
+                        IndexSpace.linear(n_frozen),
+                    ),
                 ),
                 action,
                 outer=Tensor(
                     data=outer_work,
-                    dims=(action.momentum_space, action.orbital_space, IndexSpace.linear(m_outer)),
+                    dims=(
+                        action.momentum_space,
+                        action.orbital_space,
+                        IndexSpace.linear(m_outer),
+                    ),
                 ),
                 sym_tol=max(tol_sym, 1e-6),
                 chunk_size=chunk_k,
             )
             f_free = f_free_t.data.to(device=device, dtype=work_dtype)
-            x0_proj = init_work - torch.matmul(frz_work, torch.matmul(frz_work.mH, init_work))
+            x0_proj = init_work - torch.matmul(
+                frz_work, torch.matmul(frz_work.mH, init_work)
+            )
             u_x, s_x, _vh = batched_cpu_linalg(
                 lambda x: torch.linalg.svd(x, full_matrices=False), x0_proj
             )
@@ -346,7 +362,11 @@ def disentangle_subspace_symmetric(
             f_free = outer_work
             f_free_t = Tensor(
                 data=f_free,
-                dims=(action.momentum_space, action.orbital_space, IndexSpace.linear(m_outer)),
+                dims=(
+                    action.momentum_space,
+                    action.orbital_space,
+                    IndexSpace.linear(m_outer),
+                ),
             )
             y_cur = stable_polar_orthonormalize(
                 torch.matmul(f_free.mH, init_work), min_sv=1e-12, label="y_init"
@@ -387,7 +407,9 @@ def disentangle_subspace_symmetric(
             chunk_k=chunk_k,
         )
         grad_sym = _average_reduced_tangent(y_cur, grad_raw, b_free, action)
-        grad_norm = math.sqrt(float((grad_sym.conj() * grad_sym).real.sum().item()) / float(n_k))
+        grad_norm = math.sqrt(
+            float((grad_sym.conj() * grad_sym).real.sum().item()) / float(n_k)
+        )
 
         history: list[float] = [omega_before]
         alpha = step_val
@@ -419,12 +441,18 @@ def disentangle_subspace_symmetric(
                     total_rank=total_rank,
                     chunk_k=chunk_k,
                 )
-                if math.isfinite(om_try) and om_try <= omega_cur - 1e-4 * cur_alpha * gn_sq:
+                if (
+                    math.isfinite(om_try)
+                    and om_try <= omega_cur - 1e-4 * cur_alpha * gn_sq
+                ):
                     y_cur = y_try
                     omega_cur = om_try
-                    grad_sym = _average_reduced_tangent(y_cur, g_try_raw, b_free, action)
+                    grad_sym = _average_reduced_tangent(
+                        y_cur, g_try_raw, b_free, action
+                    )
                     grad_norm = math.sqrt(
-                        float((grad_sym.conj() * grad_sym).real.sum().item()) / float(n_k)
+                        float((grad_sym.conj() * grad_sym).real.sum().item())
+                        / float(n_k)
                     )
                     history.append(omega_cur)
                     accepted_steps += 1
@@ -469,14 +497,20 @@ def disentangle_subspace_symmetric(
             )
         else:
             x_fin = torch.matmul(f_free, y_cur)
-            q_fin = torch.cat((frz_work, x_fin), dim=-1) if frz_work is not None else x_fin
-            col_dim = orig_init_col if frz_work is None else IndexSpace.linear(total_rank)
+            q_fin = (
+                torch.cat((frz_work, x_fin), dim=-1) if frz_work is not None else x_fin
+            )
+            col_dim = (
+                orig_init_col if frz_work is None else IndexSpace.linear(total_rank)
+            )
             sub_out = Tensor(
                 data=q_fin.to(dtype=out_dtype),
                 dims=(action.momentum_space, action.orbital_space, col_dim),
             )
 
-        omega_after, orth_e, outer_leak, frz_leak, sym_res = _measure_returned_telemetry(sub_out)
+        omega_after, orth_e, outer_leak, frz_leak, sym_res = (
+            _measure_returned_telemetry(sub_out)
+        )
         sub_ret = sub_out.data.detach().to(device=device, dtype=work_dtype)
         if frz_work is not None:
             y_proj_ret = torch.matmul(f_free.mH, sub_ret)
@@ -507,7 +541,9 @@ def disentangle_subspace_symmetric(
             float((g_ret_sym.conj() * g_ret_sym).real.sum().item()) / float(n_k)
         )
         converged_after = bool(
-            converged and math.isfinite(grad_norm_after) and grad_norm_after <= grad_tol_val
+            converged
+            and math.isfinite(grad_norm_after)
+            and grad_norm_after <= grad_tol_val
         )
         return {
             "subspace": sub_out,

@@ -155,7 +155,9 @@ def _validate_preconditioner_structure(
             k1 = min(k0 + step, n_k)
             d_c = _div_real_scalar(d_raw[k0:k1], s_inf)
             d_unit[k0:k1] = d_c
-            h_err = float(torch.linalg.matrix_norm(d_c - d_c.mH, ord="fro").amax().item())
+            h_err = float(
+                torch.linalg.matrix_norm(d_c - d_c.mH, ord="fro").amax().item()
+            )
             d_nrm = float(torch.linalg.matrix_norm(d_c, ord="fro").amax().item())
             max_herm_u = max(max_herm_u, h_err)
             max_norm_u = max(max_norm_u, d_nrm)
@@ -282,11 +284,15 @@ def _prepare_psd_preconditioner(
 
         if s_inf == 0.0:
             return (
-                torch.zeros((n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device),
+                torch.zeros(
+                    (n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device
+                ),
                 False,
                 0.0,
             )
-        d_free = torch.empty((n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device)
+        d_free = torch.empty(
+            (n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device
+        )
         for k0 in range(0, n_k, step):
             k1 = min(k0 + step, n_k)
             w_c = torch.matmul(outer_work[k0:k1].mH, f_free[k0:k1])
@@ -297,12 +303,16 @@ def _prepare_psd_preconditioner(
         assert d_unit_raw is not None
         if s_inf == 0.0:
             return (
-                torch.zeros((n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device),
+                torch.zeros(
+                    (n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device
+                ),
                 False,
                 0.0,
             )
         if is_orb:
-            d_free = torch.empty((n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device)
+            d_free = torch.empty(
+                (n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device
+            )
             for k0 in range(0, n_k, step):
                 k1 = min(k0 + step, n_k)
                 d_c = 0.5 * (d_unit_raw[k0:k1] + d_unit_raw[k0:k1].mH)
@@ -323,7 +333,9 @@ def _prepare_psd_preconditioner(
                     break
             if is_exact_diag:
                 d_diag_ext = (
-                    d_free.diagonal(dim1=-2, dim2=-1).real.to(dtype=torch.float64).contiguous()
+                    d_free.diagonal(dim1=-2, dim2=-1)
+                    .real.to(dtype=torch.float64)
+                    .contiguous()
                 )
                 d_max_ext = max(0.0, float(d_diag_ext.amax().item()))
                 d_min_ext = float(d_diag_ext.amin().item())
@@ -347,7 +359,9 @@ def _prepare_psd_preconditioner(
                 )
                 return d_hat, is_d, (d_max_u * s_inf)
         else:
-            d_free = torch.empty((n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device)
+            d_free = torch.empty(
+                (n_k, m_free, m_free), dtype=work_dtype, device=outer_work.device
+            )
             for k0 in range(0, n_k, step):
                 k1 = min(k0 + step, n_k)
                 d_c = 0.5 * (d_unit_raw[k0:k1] + d_unit_raw[k0:k1].mH)
@@ -450,4 +464,8 @@ def _apply_psd_preconditioner(
         xi[k0:k1] = xi_c
         p_gn_sq = p_gn_sq + _frob_sq(xi_c)
         dd_sum = dd_sum + (g_c.conj() * xi_c).real.sum()
-    return xi, math.sqrt(float(p_gn_sq.item()) / float(n_k)), float(dd_sum.item()) / float(n_k)
+    return (
+        xi,
+        math.sqrt(float(p_gn_sq.item()) / float(n_k)),
+        float(dd_sum.item()) / float(n_k),
+    )

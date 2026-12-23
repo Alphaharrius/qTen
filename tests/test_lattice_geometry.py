@@ -111,7 +111,8 @@ def test_lattice_init_shape_validation_and_off_grid_membership() -> None:
 
     recip_sh = _make_lattice(ImmutableDenseMatrix([[6, 2], [0, 6]])).dual
     assert (
-        Momentum(ImmutableDenseMatrix([sy.Rational(1, 18), 0]), recip_sh) not in recip_sh
+        Momentum(ImmutableDenseMatrix([sy.Rational(1, 18), 0]), recip_sh)
+        not in recip_sh
     )
 
 
@@ -128,8 +129,12 @@ def test_grid_bijection_and_fft_roundtrip(
     k_sp = brillouin_zone(lat.dual)
     orb = HilbertSpace.new(
         [
-            U1Basis.new(Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", 0)),
-            U1Basis.new(Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", 1)),
+            U1Basis.new(
+                Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", 0)
+            ),
+            U1Basis.new(
+                Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", 1)
+            ),
         ]
     )
     slots = _k_grid_slots(k_sp, periods)
@@ -147,7 +152,9 @@ def test_grid_bijection_and_fft_roundtrip(
     assert tuple(int(s) for s in r_grid.shape[: len(periods)]) == periods
 
     recovered = torch.fft.fftn(r_grid, dim=tuple(range(len(periods)))).reshape(-1, 2, 2)
-    assert torch.allclose(recovered[torch.as_tensor(slots, dtype=torch.long)], data, atol=1e-13)
+    assert torch.allclose(
+        recovered[torch.as_tensor(slots, dtype=torch.long)], data, atol=1e-13
+    )
 
 
 def test_real_space_operator_returns_none_for_sheared_cell(
@@ -162,7 +169,9 @@ def test_real_space_operator_returns_none_for_sheared_cell(
             U1Basis.new(Offset(ImmutableDenseMatrix([0, 0]), lat_sh), ("o", 1)),
         ]
     )
-    op_sh = Tensor(data=_random_complex((k_sh.dim, 2, 2), seed=55), dims=(k_sh, orb, orb))
+    op_sh = Tensor(
+        data=_random_complex((k_sh.dim, 2, 2), seed=55), dims=(k_sh, orb, orb)
+    )
     assert real_space_operator(op_sh) is None
 
 
@@ -177,11 +186,15 @@ def test_downstream_consumers_on_nondivisible_and_sheared_grids(
         k_sp = brillouin_zone(lat.dual)
         orb = HilbertSpace.new(
             [
-                U1Basis.new(Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", i))
+                U1Basis.new(
+                    Offset(ImmutableDenseMatrix([0] * len(periods)), lat), ("o", i)
+                )
                 for i in range(2)
             ]
         )
-        stencil = build_neighbor_stencil(k_sp, orbital_space=orb, include_orbital_phase=False)
+        stencil = build_neighbor_stencil(
+            k_sp, orbital_space=orb, include_orbital_phase=False
+        )
         assert stencil.neighbors.shape[1] == k_sp.dim
         frame = Tensor(
             data=_random_isometry(k_sp.dim, 2, 1, seed=len(periods) * 10),
@@ -216,7 +229,9 @@ def test_downstream_consumers_on_nondivisible_and_sheared_grids(
         lat3 = _make_lattice(ImmutableDenseMatrix.diag(*periods))
         k3 = brillouin_zone(lat3.dual)
         s2, s1 = IndexSpace.linear(2), IndexSpace.linear(1)
-        f3 = Tensor(data=_random_isometry(k3.dim, 2, 1, seed=sum(periods)), dims=(k3, s2, s1))
+        f3 = Tensor(
+            data=_random_isometry(k3.dim, 2, 1, seed=sum(periods)), dims=(k3, s2, s1)
+        )
         res = slice_chern_numbers(f3, axis=2, on_singular="nan")
         assert res["grid_shape"] == periods
 
@@ -242,20 +257,28 @@ def test_downstream_consumers_on_nondivisible_and_sheared_grids(
         )
     )
     coords_42 = torch.tensor(np.asarray(k_42.fractional_coords(), dtype=np.float64))
-    disp = 0.2 * (torch.cos(2.0 * math.pi * coords_42[:, 0]) + torch.cos(2.0 * math.pi * coords_42[:, 1]))
+    disp = 0.2 * (
+        torch.cos(2.0 * math.pi * coords_42[:, 0])
+        + torch.cos(2.0 * math.pi * coords_42[:, 1])
+    )
     h_triv = torch.zeros((k_42.dim, 4, 4), dtype=torch.complex128)
     h_triv[:, 0, 0] = -2.0 + disp
     h_triv[:, 1, 1] = -2.0 + disp
     h_triv[:, 2, 2] = 2.0 - disp
     h_triv[:, 3, 3] = 2.0 - disp
-    res_z2 = z2_indices(Tensor(data=h_triv, dims=(k_42, orb_4, orb_4)), n_occupied=2, method="wilson")
+    res_z2 = z2_indices(
+        Tensor(data=h_triv, dims=(k_42, orb_4, orb_4)), n_occupied=2, method="wilson"
+    )
     assert res_z2["indices"] == (0,)
 
     # 4. upsample on (3, 2) with scale=(2, 2) produces diagonal_periods=(6, 4)
     lat_32 = _make_lattice(ImmutableDenseMatrix.diag(3, 2))
     k_32 = brillouin_zone(lat_32.dual)
     orb_32 = HilbertSpace.new(
-        [U1Basis.new(Offset(ImmutableDenseMatrix([0, 0]), lat_32), ("o", i)) for i in range(2)]
+        [
+            U1Basis.new(Offset(ImmutableDenseMatrix([0, 0]), lat_32), ("o", i))
+            for i in range(2)
+        ]
     )
     c_32 = torch.tensor(np.asarray(k_32.fractional_coords(), dtype=np.float64))
     kx = 2.0 * math.pi * c_32[:, 0]
@@ -276,11 +299,15 @@ def test_downstream_consumers_on_nondivisible_and_sheared_grids(
     }
     for idx, row in enumerate(c_32.numpy()):
         key = (int(round(row[0] * 3)) % 3 * 2, int(round(row[1] * 2)) % 2 * 2)
-        assert torch.allclose(op_up.data[lookup_up[key]], h_32[idx], atol=1e-13, rtol=0.0)
+        assert torch.allclose(
+            op_up.data[lookup_up[key]], h_32[idx], atol=1e-13, rtol=0.0
+        )
 
     # 5. nearest_sites works on (6, 6, 4) and sheared [[6, 2], [0, 6]]
     lat_664 = _make_lattice(ImmutableDenseMatrix.diag(6, 6, 4))
-    sites_664 = nearest_sites(lat_664, Offset(ImmutableDenseMatrix([0, 0, 0]), lat_664), 7)
+    sites_664 = nearest_sites(
+        lat_664, Offset(ImmutableDenseMatrix([0, 0, 0]), lat_664), 7
+    )
     assert len(sites_664) >= 7
     sites_sh = nearest_sites(lat_sh, Offset(ImmutableDenseMatrix([0, 0]), lat_sh), 5)
     assert len(sites_sh) >= 5

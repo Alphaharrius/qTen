@@ -116,7 +116,11 @@ def _rand_iso(
     if is_complex:
         raw = raw + 1j * rng.normal(size=(n_k, n_row, n_col))
     q, _r = np.linalg.qr(raw)
-    dt = dtype if dtype is not None else (torch.complex128 if is_complex else torch.float64)
+    dt = (
+        dtype
+        if dtype is not None
+        else (torch.complex128 if is_complex else torch.float64)
+    )
     return torch.tensor(np.ascontiguousarray(q), dtype=dt)
 
 
@@ -143,9 +147,27 @@ def _nested_frames(
 ) -> tuple[Tensor, Tensor, Tensor | None]:
     n_k = k_space.dim
     n_orb = orb_space.dim
-    dt = dtype if dtype is not None else (torch.complex128 if is_complex else torch.float64)
-    f_raw = _rand_iso(n_k, n_orb, m_outer, seed=seed, is_complex=is_complex, dtype=torch.complex128 if is_complex else torch.float64)
-    v_init = _rand_iso(n_k, m_outer, r_init, seed=seed + 101, is_complex=is_complex, dtype=torch.complex128 if is_complex else torch.float64)
+    dt = (
+        dtype
+        if dtype is not None
+        else (torch.complex128 if is_complex else torch.float64)
+    )
+    f_raw = _rand_iso(
+        n_k,
+        n_orb,
+        m_outer,
+        seed=seed,
+        is_complex=is_complex,
+        dtype=torch.complex128 if is_complex else torch.float64,
+    )
+    v_init = _rand_iso(
+        n_k,
+        m_outer,
+        r_init,
+        seed=seed + 101,
+        is_complex=is_complex,
+        dtype=torch.complex128 if is_complex else torch.float64,
+    )
     q0_raw = torch.matmul(f_raw, v_init)
     outer_t = Tensor(
         data=f_raw.to(dtype=dt),
@@ -157,7 +179,14 @@ def _nested_frames(
     )
     if p_frz == 0:
         return outer_t, init_t, None
-    u_frz = _rand_iso(n_k, r_init, p_frz, seed=seed + 202, is_complex=is_complex, dtype=torch.complex128 if is_complex else torch.float64)
+    u_frz = _rand_iso(
+        n_k,
+        r_init,
+        p_frz,
+        seed=seed + 202,
+        is_complex=is_complex,
+        dtype=torch.complex128 if is_complex else torch.float64,
+    )
     ff_raw = torch.matmul(q0_raw, u_frz)
     frz_t = Tensor(
         data=ff_raw.to(dtype=dt),
@@ -234,26 +263,47 @@ def _check_fd_gradient(
     r_tot = init_w.shape[2]
     p_frz = 0 if frz_w is None else frz_w.shape[2]
     bound_t, eb_t = _bind_transport_and_phases(
-        outer_al, eff_stencil, eff_t, use_legacy, device=dev, work_dtype=torch.complex128
+        outer_al,
+        eff_stencil,
+        eff_t,
+        use_legacy,
+        device=dev,
+        work_dtype=torch.complex128,
     )
-    nb_t = torch.from_numpy(np.array(eff_stencil.neighbors, dtype=np.int64, copy=True)).to(dev)
+    nb_t = torch.from_numpy(
+        np.array(eff_stencil.neighbors, dtype=np.int64, copy=True)
+    ).to(dev)
     b_vecs = eff_stencil.b_vectors
     weights = eff_stencil.weights
     w_sum = float(np.sum(weights))
 
     if frz_w is not None and p_frz > 0:
         f_free_t = orthogonal_complement(
-            Tensor(data=frz_w, dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(p_frz))),
-            ambient=Tensor(data=outer_w, dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(m_outer))),
+            Tensor(
+                data=frz_w,
+                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(p_frz)),
+            ),
+            ambient=Tensor(
+                data=outer_w,
+                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(m_outer)),
+            ),
             method="eigh",
         )
         x0_t = orthogonal_complement(
-            Tensor(data=frz_w, dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(p_frz))),
-            ambient=Tensor(data=init_w, dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(r_tot))),
+            Tensor(
+                data=frz_w,
+                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(p_frz)),
+            ),
+            ambient=Tensor(
+                data=init_w,
+                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(r_tot)),
+            ),
             method="eigh",
         )
         f_free = f_free_t.data
-        y0 = _grassmann_retract_polar(torch.matmul(f_free.mH, x0_t.data), None, 0.0, None)
+        y0 = _grassmann_retract_polar(
+            torch.matmul(f_free.mH, x0_t.data), None, 0.0, None
+        )
         e_ff = _precompute_frozen_frozen_overlap(
             frz_w, b_vecs, weights, nb_t, bound_t, eb_t, None
         )
@@ -264,8 +314,18 @@ def _check_fd_gradient(
     assert y0 is not None
 
     _om, grad, gnorm = _eval_omega_and_grad(
-        y0, f_free, frz_w, e_ff, b_vecs, weights, nb_t, bound_t, eb_t,
-        weight_sum=w_sum, total_rank=r_tot, chunk_k=None,
+        y0,
+        f_free,
+        frz_w,
+        e_ff,
+        b_vecs,
+        weights,
+        nb_t,
+        bound_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=r_tot,
+        chunk_k=None,
     )
     rng = np.random.default_rng(seed)
     z_np = rng.normal(size=y0.shape) + 1j * rng.normal(size=y0.shape)
@@ -280,21 +340,43 @@ def _check_fd_gradient(
     y_m = _grassmann_retract_polar(y0, xi, -eps, None)
     assert y_p is not None and y_m is not None
     if compare_public_spread:
+
         def _lift(y_val: torch.Tensor) -> Tensor:
             x_val = torch.matmul(f_free, y_val)
             q_val = x_val if frz_w is None else torch.cat((frz_w, x_val), dim=-1)
-            return Tensor(data=q_val, dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(r_tot)))
+            return Tensor(
+                data=q_val,
+                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(r_tot)),
+            )
 
         om_p = float(gauge_invariant_spread(_lift(y_p), stencil=eff_stencil).item())
         om_m = float(gauge_invariant_spread(_lift(y_m), stencil=eff_stencil).item())
     else:
         om_p = _eval_omega_only(
-            y_p, f_free, frz_w, b_vecs, weights, nb_t, bound_t, eb_t,
-            weight_sum=w_sum, total_rank=r_tot, chunk_k=None,
+            y_p,
+            f_free,
+            frz_w,
+            b_vecs,
+            weights,
+            nb_t,
+            bound_t,
+            eb_t,
+            weight_sum=w_sum,
+            total_rank=r_tot,
+            chunk_k=None,
         )
         om_m = _eval_omega_only(
-            y_m, f_free, frz_w, b_vecs, weights, nb_t, bound_t, eb_t,
-            weight_sum=w_sum, total_rank=r_tot, chunk_k=None,
+            y_m,
+            f_free,
+            frz_w,
+            b_vecs,
+            weights,
+            nb_t,
+            bound_t,
+            eb_t,
+            weight_sum=w_sum,
+            total_rank=r_tot,
+            chunk_k=None,
         )
     fd_dir = (om_p - om_m) / (2.0 * eps)
     an_dir = float((grad.conj() * xi).real.sum().item()) / float(n_k)
@@ -306,7 +388,9 @@ def test_normalized_metric_finite_difference_gradient(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=3)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=3
+    )
     parent_outer, parent_init, parent_frz = _nested_frames(
         k_space, orbs, 5, 3, 1, seed=11
     )
@@ -365,21 +449,46 @@ def test_grid_size_replication_invariance(
     emb = OrbitalEmbedding.from_space(orbs1)
     phases = emb.phases_numpy(b_vecs)
 
-    st1 = _custom_stencil(k1, orbs1, neighbors=base_nb, b_vectors=b_vecs, weights=weights, orbital_phases=phases, shape=(6,))
-    st4 = _custom_stencil(k4, orbs4, neighbors=rep_nb, b_vectors=b_vecs, weights=weights, orbital_phases=phases, shape=(24,))
+    st1 = _custom_stencil(
+        k1,
+        orbs1,
+        neighbors=base_nb,
+        b_vectors=b_vecs,
+        weights=weights,
+        orbital_phases=phases,
+        shape=(6,),
+    )
+    st4 = _custom_stencil(
+        k4,
+        orbs4,
+        neighbors=rep_nb,
+        b_vectors=b_vecs,
+        weights=weights,
+        orbital_phases=phases,
+        shape=(24,),
+    )
 
     for method in ("grassmann", "fixed_point"):
-        r1 = disentangle_subspace(o1, initial_frame=q1, stencil=st1, method=method, max_iter=15)
-        r4 = disentangle_subspace(o4, initial_frame=q4, stencil=st4, method=method, max_iter=15)
+        r1 = disentangle_subspace(
+            o1, initial_frame=q1, stencil=st1, method=method, max_iter=15
+        )
+        r4 = disentangle_subspace(
+            o4, initial_frame=q4, stencil=st4, method=method, max_iter=15
+        )
         assert r1["omega_i_before"] == pytest.approx(r4["omega_i_before"], abs=1e-12)
         assert r1["omega_i_after"] == pytest.approx(r4["omega_i_after"], abs=1e-12)
         assert r1["final_grad_norm"] == pytest.approx(r4["final_grad_norm"], abs=1e-12)
         assert r1["accepted_steps"] == r4["accepted_steps"]
         assert r1["stop_reason"] == r4["stop_reason"]
-        assert _proj_diff(
-            Tensor(data=r1["subspace"].data.repeat(4, 1, 1), dims=r4["subspace"].dims),
-            r4["subspace"],
-        ) < 1e-11
+        assert (
+            _proj_diff(
+                Tensor(
+                    data=r1["subspace"].data.repeat(4, 1, 1), dims=r4["subspace"].dims
+                ),
+                r4["subspace"],
+            )
+            < 1e-11
+        )
 
 
 def test_asymmetric_directed_stencil_gradient_and_descent(
@@ -400,18 +509,45 @@ def test_asymmetric_directed_stencil_gradient_and_descent(
     b_vecs = np.array([[0.3], [0.7], [-0.4]], dtype=np.float64)
     weights = np.array([1.3, 0.4, 0.25], dtype=np.float64)
     phases = OrbitalEmbedding.from_space(orbs).phases_numpy(b_vecs)
-    st = _custom_stencil(k_space, orbs, neighbors=nb, b_vectors=b_vecs, weights=weights, orbital_phases=phases, shape=(5,))
+    st = _custom_stencil(
+        k_space,
+        orbs,
+        neighbors=nb,
+        b_vectors=b_vecs,
+        weights=weights,
+        orbital_phases=phases,
+        shape=(5,),
+    )
 
-    assert _check_fd_gradient(outer, init, None, st, seed=21, compare_public_spread=True) < 1e-9
-    assert _check_fd_gradient(outer, init, frz, st, seed=22, compare_public_spread=True) < 1e-9
+    assert (
+        _check_fd_gradient(outer, init, None, st, seed=21, compare_public_spread=True)
+        < 1e-9
+    )
+    assert (
+        _check_fd_gradient(outer, init, frz, st, seed=22, compare_public_spread=True)
+        < 1e-9
+    )
     # Confirm legacy orbital_phases genuinely differ from PeriodicTransport
-    st_per = _custom_stencil(k_space, orbs, neighbors=nb, b_vectors=b_vecs, weights=weights, orbital_phases=None, shape=(5,))
-    assert abs(
-        float(gauge_invariant_spread(init, stencil=st).item())
-        - float(gauge_invariant_spread(init, stencil=st_per).item())
-    ) > 1e-3
+    st_per = _custom_stencil(
+        k_space,
+        orbs,
+        neighbors=nb,
+        b_vectors=b_vecs,
+        weights=weights,
+        orbital_phases=None,
+        shape=(5,),
+    )
+    assert (
+        abs(
+            float(gauge_invariant_spread(init, stencil=st).item())
+            - float(gauge_invariant_spread(init, stencil=st_per).item())
+        )
+        > 1e-3
+    )
 
-    res = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, stencil=st, max_iter=30)
+    res = disentangle_subspace(
+        outer, initial_frame=init, frozen_frame=frz, stencil=st, max_iter=30
+    )
     assert res["omega_i_after"] < res["omega_i_before"]
     ext = float(gauge_invariant_spread(res["subspace"], stencil=st).item())
     assert res["omega_i_after"] == pytest.approx(ext, abs=1e-12)
@@ -419,40 +555,60 @@ def test_asymmetric_directed_stencil_gradient_and_descent(
 
 def test_outer_frame_gauge_covariance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 3, 2, 1, seed=55)
     u_rot = _rand_unitary(k_space.dim, 3, seed=56)
     outer_rot = Tensor(data=torch.matmul(outer.data, u_rot), dims=outer.dims)
 
     for method in ("grassmann", "fixed_point"):
-        r1 = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=15)
-        r2 = disentangle_subspace(outer_rot, initial_frame=init, frozen_frame=frz, method=method, max_iter=15)
+        r1 = disentangle_subspace(
+            outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=15
+        )
+        r2 = disentangle_subspace(
+            outer_rot, initial_frame=init, frozen_frame=frz, method=method, max_iter=15
+        )
         assert r1["omega_i_after"] == pytest.approx(r2["omega_i_after"], abs=1e-11)
         assert _proj_diff(r1["subspace"], r2["subspace"]) < 1e-10
 
 
 def test_initial_frame_gauge_covariance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 4, 2, 1, seed=61)
     r_mat = _rand_unitary(k_space.dim, 2, seed=62)
     init_rot = Tensor(data=torch.matmul(init.data, r_mat), dims=init.dims)
 
     # Unconstrained Grassmann: exact U(r) column-gauge covariance
-    g1 = disentangle_subspace(outer, initial_frame=init, method="grassmann", max_iter=12)
-    g2 = disentangle_subspace(outer, initial_frame=init_rot, method="grassmann", max_iter=12)
+    g1 = disentangle_subspace(
+        outer, initial_frame=init, method="grassmann", max_iter=12
+    )
+    g2 = disentangle_subspace(
+        outer, initial_frame=init_rot, method="grassmann", max_iter=12
+    )
     expected_rot = torch.matmul(g1["subspace"].data, r_mat)
     assert float((g2["subspace"].data - expected_rot).abs().amax().item()) < 1e-10
     assert _proj_diff(g1["subspace"], g2["subspace"]) < 1e-11
 
     # Frozen + rotated initial mixing frozen/free columns: projector invariance
-    gf1 = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, method="grassmann", max_iter=12)
-    gf2 = disentangle_subspace(outer, initial_frame=init_rot, frozen_frame=frz, method="grassmann", max_iter=12)
+    gf1 = disentangle_subspace(
+        outer, initial_frame=init, frozen_frame=frz, method="grassmann", max_iter=12
+    )
+    gf2 = disentangle_subspace(
+        outer, initial_frame=init_rot, frozen_frame=frz, method="grassmann", max_iter=12
+    )
     assert _proj_diff(gf1["subspace"], gf2["subspace"]) < 1e-10
 
     # Fixed-point: projector invariance
-    fp1 = disentangle_subspace(outer, initial_frame=init, method="fixed_point", max_iter=12)
-    fp2 = disentangle_subspace(outer, initial_frame=init_rot, method="fixed_point", max_iter=12)
+    fp1 = disentangle_subspace(
+        outer, initial_frame=init, method="fixed_point", max_iter=12
+    )
+    fp2 = disentangle_subspace(
+        outer, initial_frame=init_rot, method="fixed_point", max_iter=12
+    )
     assert _proj_diff(fp1["subspace"], fp2["subspace"]) < 1e-10
 
 
@@ -460,32 +616,44 @@ def test_frozen_subspace_preservation_and_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 4, 2, 1, seed=71)
     assert frz is not None
 
     for method in ("grassmann", "fixed_point"):
-        res = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=20)
+        res = disentangle_subspace(
+            outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=20
+        )
         assert res["max_frozen_leakage"] < 1e-12
         assert res["max_outer_leakage"] < 1e-12
         assert res["max_orth_error"] < 1e-12
         assert res["omega_i_after"] <= res["omega_i_before"] + 1e-12
 
     # Invalid dimensions: p > r and r > M
-    too_wide_frz = Tensor(data=outer.data[..., :3], dims=(k_space, orbs, IndexSpace.linear(3)))
+    too_wide_frz = Tensor(
+        data=outer.data[..., :3], dims=(k_space, orbs, IndexSpace.linear(3))
+    )
     with pytest.raises(ValueError, match="frozen_frame rank"):
         disentangle_subspace(outer, initial_frame=init, frozen_frame=too_wide_frz)
     too_wide_init = Tensor(
         data=_rand_iso(k_space.dim, orbs.dim, 4, seed=73),
         dims=(k_space, orbs, IndexSpace.linear(4)),
     )
-    small_outer = Tensor(data=outer.data[..., :3], dims=(k_space, orbs, IndexSpace.linear(3)))
+    small_outer = Tensor(
+        data=outer.data[..., :3], dims=(k_space, orbs, IndexSpace.linear(3))
+    )
     with pytest.raises(ValueError, match="initial_frame rank"):
         disentangle_subspace(small_outer, initial_frame=too_wide_init)
 
     # Frozen not contained in initial
-    bad_frz = Tensor(data=outer.data[..., :1], dims=(k_space, orbs, IndexSpace.linear(1)))
-    with pytest.raises(ValueError, match="frozen_frame is not contained in initial_frame"):
+    bad_frz = Tensor(
+        data=outer.data[..., :1], dims=(k_space, orbs, IndexSpace.linear(1))
+    )
+    with pytest.raises(
+        ValueError, match="frozen_frame is not contained in initial_frame"
+    ):
         disentangle_subspace(outer, initial_frame=init, frozen_frame=bad_frz)
 
     # Initial not contained in outer
@@ -493,17 +661,23 @@ def test_frozen_subspace_preservation_and_validation(
         data=_rand_iso(k_space.dim, orbs.dim, 2, seed=77),
         dims=(k_space, orbs, IndexSpace.linear(2)),
     )
-    with pytest.raises(ValueError, match="initial_frame is not contained in outer_frame"):
+    with pytest.raises(
+        ValueError, match="initial_frame is not contained in outer_frame"
+    ):
         disentangle_subspace(small_outer, initial_frame=bad_init)
 
 
 def test_no_free_dimensions_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer3, init2, _ = _nested_frames(k_space, orbs, 3, 2, seed=81)
     # p == r < M
     for method in ("grassmann", "fixed_point"):
-        r1 = disentangle_subspace(outer3, initial_frame=init2, frozen_frame=init2, method=method)
+        r1 = disentangle_subspace(
+            outer3, initial_frame=init2, frozen_frame=init2, method=method
+        )
         assert r1["stop_reason"] == "no_free_dimensions"
         assert r1["converged"] is True
         assert r1["changed"] is False
@@ -520,7 +694,9 @@ def test_no_free_dimensions_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
         assert r2["converged"] is True and r2["changed"] is False
 
         # p == r == M
-        r3 = disentangle_subspace(outer3, initial_frame=outer3, frozen_frame=outer3, method=method)
+        r3 = disentangle_subspace(
+            outer3, initial_frame=outer3, frozen_frame=outer3, method=method
+        )
         assert r3["stop_reason"] == "no_free_dimensions"
         assert r3["converged"] is True and r3["changed"] is False
 
@@ -529,48 +705,63 @@ def test_spread_parity_with_gauge_invariant_spread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=91)
     proj_t = ProjectedTransport(outer, parent=OrbitalEmbedding.from_space(orbs))
 
     # Default transport=None matches gauge_invariant_spread default (orbital embedding)
     for scheme in ("marzari_vanderbilt", "shortest_shell"):
-        res = disentangle_subspace(outer, initial_frame=init, scheme=scheme, max_iter=10)
+        res = disentangle_subspace(
+            outer, initial_frame=init, scheme=scheme, max_iter=10
+        )
         s0 = float(gauge_invariant_spread(init, scheme=scheme).item())
         s1 = float(gauge_invariant_spread(res["subspace"], scheme=scheme).item())
         assert res["omega_i_before"] == pytest.approx(s0, abs=1e-12)
         assert res["omega_i_after"] == pytest.approx(s1, abs=1e-12)
 
     for tspec in ("periodic", "orbital"):
-        res = disentangle_subspace(outer, initial_frame=init, transport=tspec, max_iter=10)
+        res = disentangle_subspace(
+            outer, initial_frame=init, transport=tspec, max_iter=10
+        )
         s0 = float(gauge_invariant_spread(init, transport=tspec).item())
         s1 = float(gauge_invariant_spread(res["subspace"], transport=tspec).item())
         assert res["omega_i_before"] == pytest.approx(s0, abs=1e-12)
         assert res["omega_i_after"] == pytest.approx(s1, abs=1e-12)
 
     # Prebuilt stencil
-    st = build_neighbor_stencil(outer, orbs, scheme="shortest_shell", transport="orbital")
+    st = build_neighbor_stencil(
+        outer, orbs, scheme="shortest_shell", transport="orbital"
+    )
     res_st = disentangle_subspace(outer, initial_frame=init, stencil=st, max_iter=10)
     s_st = float(gauge_invariant_spread(res_st["subspace"], stencil=st).item())
     assert res_st["omega_i_after"] == pytest.approx(s_st, abs=1e-12)
 
     # Conflicting stencil + transport must raise
     with pytest.raises(ValueError, match="Cannot pass 'transport'"):
-        disentangle_subspace(outer, initial_frame=init, stencil=st, transport="periodic")
+        disentangle_subspace(
+            outer, initial_frame=init, stencil=st, transport="periodic"
+        )
 
     # ProjectedTransport parity
     child_space = IndexSpace.linear(3)
     w_proj = Tensor(data=outer.data, dims=(k_space, orbs, child_space))
     pt = ProjectedTransport(w_proj, parent=OrbitalEmbedding.from_space(orbs))
     c_out = Tensor(
-        data=torch.eye(3, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, 3, 3).clone(),
+        data=torch.eye(3, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, 3, 3)
+        .clone(),
         dims=(k_space, child_space, IndexSpace.linear(3)),
     )
     c_init = Tensor(
         data=_rand_iso(k_space.dim, 3, 2, seed=92),
         dims=(k_space, child_space, IndexSpace.linear(2)),
     )
-    res_pt = disentangle_subspace(c_out, initial_frame=c_init, transport=pt, max_iter=10)
+    res_pt = disentangle_subspace(
+        c_out, initial_frame=c_init, transport=pt, max_iter=10
+    )
     s_pt = float(gauge_invariant_spread(res_pt["subspace"], transport=pt).item())
     assert res_pt["omega_i_after"] == pytest.approx(s_pt, abs=1e-12)
     assert proj_t.is_unitary is False
@@ -580,7 +771,9 @@ def test_projected_non_unitary_transport_and_parent_equivalence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=3)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=3
+    )
     w_data = _rand_iso(k_space.dim, orbs.dim, 4, seed=111)
     child_space = IndexSpace.linear(4)
     w_t = Tensor(data=w_data, dims=(k_space, orbs, child_space))
@@ -592,23 +785,39 @@ def test_projected_non_unitary_transport_and_parent_equivalence(
     c_outer = Tensor(data=c_outer_d, dims=(k_space, child_space, IndexSpace.linear(3)))
     c_init = Tensor(data=c_init_d, dims=(k_space, child_space, IndexSpace.linear(2)))
 
-    p_outer = Tensor(data=torch.matmul(w_data, c_outer_d), dims=(k_space, orbs, IndexSpace.linear(3)))
-    p_init = Tensor(data=torch.matmul(w_data, c_init_d), dims=(k_space, orbs, IndexSpace.linear(2)))
+    p_outer = Tensor(
+        data=torch.matmul(w_data, c_outer_d), dims=(k_space, orbs, IndexSpace.linear(3))
+    )
+    p_init = Tensor(
+        data=torch.matmul(w_data, c_init_d), dims=(k_space, orbs, IndexSpace.linear(2))
+    )
 
     for method in ("grassmann", "fixed_point"):
-        r_child = disentangle_subspace(c_outer, initial_frame=c_init, transport=pt, method=method, max_iter=15)
-        r_parent = disentangle_subspace(p_outer, initial_frame=p_init, transport="orbital", method=method, max_iter=15)
+        r_child = disentangle_subspace(
+            c_outer, initial_frame=c_init, transport=pt, method=method, max_iter=15
+        )
+        r_parent = disentangle_subspace(
+            p_outer,
+            initial_frame=p_init,
+            transport="orbital",
+            method=method,
+            max_iter=15,
+        )
         lifted = Tensor(
             data=torch.matmul(w_data, r_child["subspace"].data),
             dims=r_parent["subspace"].dims,
         )
-        assert r_child["omega_i_after"] == pytest.approx(r_parent["omega_i_after"], abs=1e-11)
+        assert r_child["omega_i_after"] == pytest.approx(
+            r_parent["omega_i_after"], abs=1e-11
+        )
         assert _proj_diff(lifted, r_parent["subspace"]) < 1e-10
 
 
 def test_max_iter_zero_and_stationary_init(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=121)
 
     for method in ("grassmann", "fixed_point"):
@@ -623,14 +832,22 @@ def test_max_iter_zero_and_stationary_init(monkeypatch: pytest.MonkeyPatch) -> N
         # Constant k-independent subspace under PeriodicTransport is exactly stationary
         n_k = k_space.dim
         o_const = Tensor(
-            data=torch.eye(4, 3, dtype=torch.complex128).unsqueeze(0).expand(n_k, 4, 3).clone(),
+            data=torch.eye(4, 3, dtype=torch.complex128)
+            .unsqueeze(0)
+            .expand(n_k, 4, 3)
+            .clone(),
             dims=(k_space, orbs, IndexSpace.linear(3)),
         )
         q_const = Tensor(
-            data=torch.eye(4, 2, dtype=torch.complex128).unsqueeze(0).expand(n_k, 4, 2).clone(),
+            data=torch.eye(4, 2, dtype=torch.complex128)
+            .unsqueeze(0)
+            .expand(n_k, 4, 2)
+            .clone(),
             dims=(k_space, orbs, IndexSpace.linear(2)),
         )
-        rs = disentangle_subspace(o_const, initial_frame=q_const, transport="periodic", method=method)
+        rs = disentangle_subspace(
+            o_const, initial_frame=q_const, transport="periodic", method=method
+        )
         assert rs["converged"] is True
         assert rs["stop_reason"] == "grad_tol"
         assert rs["changed"] is False
@@ -640,7 +857,9 @@ def test_max_iter_zero_and_stationary_init(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_grassmann_line_search_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=131)
     res = disentangle_subspace(
         outer,
@@ -691,13 +910,33 @@ def test_fixed_point_final_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_chunked_vs_unchunked_equivalence(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 3), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 3), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 4, 2, 1, seed=141)
     for method in ("grassmann", "fixed_point"):
-        r_full = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=12, chunk_k=None)
-        r_chk = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, method=method, max_iter=12, chunk_k=4)
-        assert r_full["omega_i_after"] == pytest.approx(r_chk["omega_i_after"], abs=1e-12)
-        assert r_full["final_grad_norm"] == pytest.approx(r_chk["final_grad_norm"], abs=1e-12)
+        r_full = disentangle_subspace(
+            outer,
+            initial_frame=init,
+            frozen_frame=frz,
+            method=method,
+            max_iter=12,
+            chunk_k=None,
+        )
+        r_chk = disentangle_subspace(
+            outer,
+            initial_frame=init,
+            frozen_frame=frz,
+            method=method,
+            max_iter=12,
+            chunk_k=4,
+        )
+        assert r_full["omega_i_after"] == pytest.approx(
+            r_chk["omega_i_after"], abs=1e-12
+        )
+        assert r_full["final_grad_norm"] == pytest.approx(
+            r_chk["final_grad_norm"], abs=1e-12
+        )
         assert _proj_diff(r_full["subspace"], r_chk["subspace"]) < 1e-12
 
 
@@ -721,8 +960,12 @@ def test_orbital_cell_shift_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
     init_sh = Tensor(data=phase.unsqueeze(-1) * init.data, dims=init.dims)
     _ = aff  # ensure explicit AffineSpace compatibility check isn't unused
 
-    r0 = disentangle_subspace(outer, initial_frame=init, transport="orbital", max_iter=15)
-    r1 = disentangle_subspace(outer_sh, initial_frame=init_sh, transport=emb_shifted, max_iter=15)
+    r0 = disentangle_subspace(
+        outer, initial_frame=init, transport="orbital", max_iter=15
+    )
+    r1 = disentangle_subspace(
+        outer_sh, initial_frame=init_sh, transport=emb_shifted, max_iter=15
+    )
     assert r0["omega_i_after"] == pytest.approx(r1["omega_i_after"], abs=1e-11)
     unshifted = Tensor(
         data=phase.conj().unsqueeze(-1) * r1["subspace"].data,
@@ -733,7 +976,9 @@ def test_orbital_cell_shift_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_dtype_promotion_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     cases = [
         (torch.float32, "periodic", torch.float32),
         (torch.float64, "periodic", torch.float64),
@@ -751,50 +996,87 @@ def test_dtype_promotion_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
             initial_frame=q,
             transport=tspec,
             max_iter=5,
-            orthonormality_tol=1e-4 if in_dt in (torch.float32, torch.complex64) else 1e-8,
+            orthonormality_tol=1e-4
+            if in_dt in (torch.float32, torch.complex64)
+            else 1e-8,
         )
         assert res["subspace"].data.dtype == exp_out
         s_ext = float(gauge_invariant_spread(res["subspace"], transport=tspec).item())
-        assert res["omega_i_after"] == pytest.approx(s_ext, abs=1e-6 if exp_out in (torch.float32, torch.complex64) else 1e-12)
+        assert res["omega_i_after"] == pytest.approx(
+            s_ext, abs=1e-6 if exp_out in (torch.float32, torch.complex64) else 1e-12
+        )
         if exp_out in (torch.float32, torch.complex64):
             assert res["max_orth_error"] < 1e-5
         else:
             assert res["max_orth_error"] < 1e-12
 
     # Mixed float32 outer + float64 initial promotes to float64
-    o32, q64, _ = _nested_frames(k_space, orbs, 3, 2, seed=162, is_complex=False, dtype=torch.float64)
+    o32, q64, _ = _nested_frames(
+        k_space, orbs, 3, 2, seed=162, is_complex=False, dtype=torch.float64
+    )
     o32 = Tensor(data=o32.data.to(torch.float32), dims=o32.dims)
-    rm = disentangle_subspace(o32, initial_frame=q64, transport="periodic", max_iter=3, orthonormality_tol=1e-4)
+    rm = disentangle_subspace(
+        o32,
+        initial_frame=q64,
+        transport="periodic",
+        max_iter=3,
+        orthonormality_tol=1e-4,
+    )
     assert rm["subspace"].data.dtype == torch.float64
 
 
 def test_self_loop_and_n2_multiplicity(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((2, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (2, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 3, 2, 1, seed=171)
     # On (2,2), +e_x and -e_x hit the same neighbor index with distinct phases; add a self-loop too
     n_k = k_space.dim
-    coords = np.rint(np.asarray(k_space.fractional_coords(), dtype=np.float64) * 2.0).astype(int) % 2
+    coords = (
+        np.rint(np.asarray(k_space.fractional_coords(), dtype=np.float64) * 2.0).astype(
+            int
+        )
+        % 2
+    )
     idx_map = {(int(r[0]), int(r[1])): i for i, r in enumerate(coords)}
-    nb_px = np.array([idx_map[((int(r[0]) + 1) % 2, int(r[1]))] for r in coords], dtype=np.int64)
-    nb_py = np.array([idx_map[(int(r[0]), (int(r[1]) + 1) % 2)] for r in coords], dtype=np.int64)
+    nb_px = np.array(
+        [idx_map[((int(r[0]) + 1) % 2, int(r[1]))] for r in coords], dtype=np.int64
+    )
+    nb_py = np.array(
+        [idx_map[(int(r[0]), (int(r[1]) + 1) % 2)] for r in coords], dtype=np.int64
+    )
     nb_self = np.arange(n_k, dtype=np.int64)
     nb = np.stack([nb_px, nb_px, nb_py, nb_self], axis=0)
-    b_vecs = np.array([[math.pi, 0.0], [-math.pi, 0.0], [0.0, math.pi], [0.0, 0.0]], dtype=np.float64)
+    b_vecs = np.array(
+        [[math.pi, 0.0], [-math.pi, 0.0], [0.0, math.pi], [0.0, 0.0]], dtype=np.float64
+    )
     weights = np.array([0.3, 0.45, 0.2, 0.15], dtype=np.float64)
     phases = OrbitalEmbedding.from_space(orbs).phases_numpy(b_vecs)
-    st = _custom_stencil(k_space, orbs, neighbors=nb, b_vectors=b_vecs, weights=weights, orbital_phases=phases, shape=(2, 2))
+    st = _custom_stencil(
+        k_space,
+        orbs,
+        neighbors=nb,
+        b_vectors=b_vecs,
+        weights=weights,
+        orbital_phases=phases,
+        shape=(2, 2),
+    )
 
     assert _check_fd_gradient(outer, init, None, st, seed=172) < 1e-9
     assert _check_fd_gradient(outer, init, frz, st, seed=173) < 1e-9
-    res = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, stencil=st, max_iter=15)
+    res = disentangle_subspace(
+        outer, initial_frame=init, frozen_frame=frz, stencil=st, max_iter=15
+    )
     ext = float(gauge_invariant_spread(res["subspace"], stencil=st).item())
     assert res["omega_i_after"] == pytest.approx(ext, abs=1e-12)
 
 
 def test_rank_deficient_and_invalid_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=181)
 
     dup = outer.data.clone()
@@ -813,7 +1095,13 @@ def test_rank_deficient_and_invalid_inputs(monkeypatch: pytest.MonkeyPatch) -> N
         disentangle_subspace(Tensor(data=nan_o, dims=outer.dims), initial_frame=init)
 
     with pytest.raises(TypeError, match="floating or complex"):
-        disentangle_subspace(Tensor(data=torch.ones((k_space.dim, 4, 2), dtype=torch.int64), dims=(k_space, orbs, IndexSpace.linear(2))), initial_frame=init)
+        disentangle_subspace(
+            Tensor(
+                data=torch.ones((k_space.dim, 4, 2), dtype=torch.int64),
+                dims=(k_space, orbs, IndexSpace.linear(2)),
+            ),
+            initial_frame=init,
+        )
     with pytest.raises(TypeError, match="bool"):
         disentangle_subspace(outer, initial_frame=init, max_iter=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="mix"):
@@ -826,13 +1114,20 @@ def test_rank_deficient_and_invalid_inputs(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_degenerate_eigenspace_handling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=False, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=False, n_orb_per_site=2
+    )
     # Build two identical decoupled 2-orbital copies inside a 4-orbital space
     aff_orbs = HilbertSpace.new(
         [U1Basis.new((f"copy_{c}", o)) for c in range(2) for o in range(2)]
     )
     q_single = _rand_iso(k_space.dim, 2, 1, seed=191)
-    outer_blk = torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, 4, 4).clone()
+    outer_blk = (
+        torch.eye(4, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, 4, 4)
+        .clone()
+    )
     init_blk = torch.zeros((k_space.dim, 4, 2), dtype=torch.complex128)
     init_blk[:, :2, :1] = q_single
     init_blk[:, 2:, 1:] = q_single
@@ -840,7 +1135,13 @@ def test_degenerate_eigenspace_handling(monkeypatch: pytest.MonkeyPatch) -> None
     init_t = Tensor(data=init_blk, dims=(k_space, aff_orbs, IndexSpace.linear(2)))
 
     for method in ("grassmann", "fixed_point"):
-        res = disentangle_subspace(outer_t, initial_frame=init_t, transport="periodic", method=method, max_iter=20)
+        res = disentangle_subspace(
+            outer_t,
+            initial_frame=init_t,
+            transport="periodic",
+            method=method,
+            max_iter=20,
+        )
         assert math.isfinite(res["omega_i_after"])
         assert res["omega_i_after"] <= res["omega_i_before"] + 1e-12
         assert res["max_orth_error"] < 1e-12
@@ -850,23 +1151,44 @@ def test_permuted_orbital_alignment_and_no_momentum_materialize(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 4, 2, 1, seed=201)
     assert frz is not None
 
     perm = [2, 0, 3, 1]
     orbs_perm = HilbertSpace.new([list(orbs.elements())[i] for i in perm])
-    init_perm = Tensor(data=init.data[:, perm, :].clone(), dims=(k_space, orbs_perm, init.dims[2]))
-    frz_perm = Tensor(data=frz.data[:, [3, 1, 2, 0], :].clone(), dims=(k_space, HilbertSpace.new([list(orbs.elements())[i] for i in [3, 1, 2, 0]]), frz.dims[2]))
+    init_perm = Tensor(
+        data=init.data[:, perm, :].clone(), dims=(k_space, orbs_perm, init.dims[2])
+    )
+    frz_perm = Tensor(
+        data=frz.data[:, [3, 1, 2, 0], :].clone(),
+        dims=(
+            k_space,
+            HilbertSpace.new([list(orbs.elements())[i] for i in [3, 1, 2, 0]]),
+            frz.dims[2],
+        ),
+    )
     st_perm = build_neighbor_stencil(k_space, orbs_perm, transport="orbital")
 
-    r_ref = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, transport="orbital", max_iter=15)
-    r_perm = disentangle_subspace(outer, initial_frame=init_perm, frozen_frame=frz_perm, stencil=st_perm, max_iter=15)
+    r_ref = disentangle_subspace(
+        outer, initial_frame=init, frozen_frame=frz, transport="orbital", max_iter=15
+    )
+    r_perm = disentangle_subspace(
+        outer,
+        initial_frame=init_perm,
+        frozen_frame=frz_perm,
+        stencil=st_perm,
+        max_iter=15,
+    )
     assert r_ref["omega_i_after"] == pytest.approx(r_perm["omega_i_after"], abs=1e-11)
     assert _proj_diff(r_ref["subspace"], r_perm["subspace"]) < 1e-11
 
 
-def test_fixed_point_two_site_swap_not_converged(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fixed_point_two_site_swap_not_converged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orbs = _setup_lattice((2,), distinct_offsets=False, n_orb_per_site=2)
     theta = 0.4
@@ -893,7 +1215,9 @@ def test_fixed_point_two_site_swap_not_converged(monkeypatch: pytest.MonkeyPatch
     assert res["omega_i_after"] == pytest.approx(res["omega_i_before"], abs=1e-13)
 
 
-def test_near_orthonormal_initial_spread_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_near_orthonormal_initial_spread_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=2)
     eps = 2e-7
@@ -923,7 +1247,9 @@ def test_near_orthonormal_initial_spread_contract(monkeypatch: pytest.MonkeyPatc
         assert res["changed"] is False
 
 
-def test_post_cast_final_acceptance_and_grad_honesty(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_post_cast_final_acceptance_and_grad_honesty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     # Direct deterministic coverage of every failure mode of the post-cast gate
     base = dict(
@@ -947,7 +1273,9 @@ def test_post_cast_final_acceptance_and_grad_honesty(monkeypatch: pytest.MonkeyP
     assert _post_cast_gate_ok(**{**base, "omega_after": float("nan")}) is False
 
     # End-to-end float32/complex64 verification: post-cast rollback triggered cleanly when gate fails
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(
         k_space, orbs, 3, 2, seed=211, is_complex=False, dtype=torch.float32
     )
@@ -961,13 +1289,17 @@ def test_post_cast_final_acceptance_and_grad_honesty(monkeypatch: pytest.MonkeyP
             grad_tol=1e-12,
             orthonormality_tol=1e-4,
         )
-        ext_after = float(gauge_invariant_spread(res["subspace"], transport=tspec).item())
+        ext_after = float(
+            gauge_invariant_spread(res["subspace"], transport=tspec).item()
+        )
         assert res["omega_i_after"] == pytest.approx(ext_after, abs=1e-6)
         assert res["omega_i_after"] <= res["omega_i_before"] + 1e-4
         assert res["stop_reason"] != "grad_tol" or res["final_grad_norm"] <= 1e-12
 
     # Force a post-cast gate failure end-to-end and verify full rollback contract
-    monkeypatch.setattr("qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False)
+    monkeypatch.setattr(
+        "qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False
+    )
     r_rb = disentangle_subspace(
         outer,
         initial_frame=init,
@@ -983,9 +1315,13 @@ def test_post_cast_final_acceptance_and_grad_honesty(monkeypatch: pytest.MonkeyP
     assert float((r_rb["subspace"].data - init.data).abs().amax().item()) == 0.0
 
 
-def test_grassmann_tiny_step_stalled_not_converged(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_grassmann_tiny_step_stalled_not_converged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=221)
     res = disentangle_subspace(
         outer,
@@ -1071,11 +1407,17 @@ def test_custom_stencil_validation(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_fixed_point_chunked_equivalence(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 4, 2, 1, seed=241)
     for use_frz in (None, frz):
         r_full = disentangle_subspace(
-            outer, initial_frame=init, frozen_frame=use_frz, method="fixed_point", max_iter=8
+            outer,
+            initial_frame=init,
+            frozen_frame=use_frz,
+            method="fixed_point",
+            max_iter=8,
         )
         r_chk = disentangle_subspace(
             outer,
@@ -1085,8 +1427,12 @@ def test_fixed_point_chunked_equivalence(monkeypatch: pytest.MonkeyPatch) -> Non
             max_iter=8,
             chunk_k=2,
         )
-        assert r_full["omega_i_after"] == pytest.approx(r_chk["omega_i_after"], abs=1e-12)
-        assert r_full["final_grad_norm"] == pytest.approx(r_chk["final_grad_norm"], abs=1e-12)
+        assert r_full["omega_i_after"] == pytest.approx(
+            r_chk["omega_i_after"], abs=1e-12
+        )
+        assert r_full["final_grad_norm"] == pytest.approx(
+            r_chk["final_grad_norm"], abs=1e-12
+        )
         assert _proj_diff(r_full["subspace"], r_chk["subspace"]) < 1e-12
 
 
@@ -1125,9 +1471,13 @@ def test_fixed_point_tiny_mix_not_converged(monkeypatch: pytest.MonkeyPatch) -> 
     assert res["final_grad_norm"] > 1.0
 
 
-def test_preconditioner_identity_matches_grassmann(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preconditioner_identity_matches_grassmann(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 3, 2, 1, seed=301)
     n_k, n_orb, m_outer = outer.data.shape
 
@@ -1136,16 +1486,24 @@ def test_preconditioner_identity_matches_grassmann(monkeypatch: pytest.MonkeyPat
         dims=(k_space, outer.dims[2]),
     )
     d_orb = Tensor(
-        data=torch.eye(n_orb, dtype=torch.complex128).unsqueeze(0).expand(n_k, n_orb, n_orb).clone(),
+        data=torch.eye(n_orb, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, n_orb, n_orb)
+        .clone(),
         dims=(k_space, orbs, orbs),
     )
     d_col = Tensor(
-        data=torch.eye(m_outer, dtype=torch.complex128).unsqueeze(0).expand(n_k, m_outer, m_outer).clone(),
+        data=torch.eye(m_outer, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, m_outer, m_outer)
+        .clone(),
         dims=(k_space, outer.dims[2], outer.dims[2]),
     )
 
     for use_frz in (None, frz):
-        ref = disentangle_subspace(outer, initial_frame=init, frozen_frame=use_frz, max_iter=15)
+        ref = disentangle_subspace(
+            outer, initial_frame=init, frozen_frame=use_frz, max_iter=15
+        )
         for p in (d_diag, d_orb, d_col):
             got = disentangle_subspace(
                 outer,
@@ -1154,25 +1512,41 @@ def test_preconditioner_identity_matches_grassmann(monkeypatch: pytest.MonkeyPat
                 preconditioner=p,
                 max_iter=15,
             )
-            assert got["omega_i_after"] == pytest.approx(ref["omega_i_after"], abs=1e-12)
-            assert got["final_grad_norm"] == pytest.approx(ref["final_grad_norm"], abs=1e-12)
-            assert got["preconditioned_grad_norm"] == pytest.approx(ref["final_grad_norm"], abs=1e-12)
-            assert got["directional_derivative"] == pytest.approx(-(ref["final_grad_norm"] ** 2), abs=1e-12)
-            assert got["last_accepted_step"] == pytest.approx(ref["last_accepted_step"], abs=1e-12)
+            assert got["omega_i_after"] == pytest.approx(
+                ref["omega_i_after"], abs=1e-12
+            )
+            assert got["final_grad_norm"] == pytest.approx(
+                ref["final_grad_norm"], abs=1e-12
+            )
+            assert got["preconditioned_grad_norm"] == pytest.approx(
+                ref["final_grad_norm"], abs=1e-12
+            )
+            assert got["directional_derivative"] == pytest.approx(
+                -(ref["final_grad_norm"] ** 2), abs=1e-12
+            )
+            assert got["last_accepted_step"] == pytest.approx(
+                ref["last_accepted_step"], abs=1e-12
+            )
             assert _proj_diff(got["subspace"], ref["subspace"]) < 1e-11
             assert got["preconditioner_null"] is False
 
 
-def test_preconditioner_zero_detects_null_direction(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preconditioner_zero_detects_null_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=311)
     n_k, _n_orb, m_outer = outer.data.shape
     d_zero = Tensor(
         data=torch.zeros((n_k, m_outer), dtype=torch.float64),
         dims=(k_space, outer.dims[2]),
     )
-    res = disentangle_subspace(outer, initial_frame=init, preconditioner=d_zero, max_iter=10)
+    res = disentangle_subspace(
+        outer, initial_frame=init, preconditioner=d_zero, max_iter=10
+    )
     assert res["stop_reason"] == "preconditioner_null"
     assert res["preconditioner_null"] is True
     assert res["converged"] is False
@@ -1203,7 +1577,9 @@ def test_preconditioner_rank_deficient_preserves_frozen_in_k_dependent(
         data=outer.data[:, :, :2].clone(),
         dims=(k_space, orbs, IndexSpace.linear(2)),
     )
-    res = disentangle_subspace(outer, initial_frame=init, preconditioner=d_t, max_iter=20)
+    res = disentangle_subspace(
+        outer, initial_frame=init, preconditioner=d_t, max_iter=20
+    )
     assert res["omega_i_after"] < res["omega_i_before"]
     assert res["preconditioner_null"] is False
     # Verify frozen-in kernel vectors remain strictly inside col(subspace)
@@ -1235,7 +1611,9 @@ def test_preconditioner_rank_deficient_preserves_frozen_out_k_dependent(
         data=outer.data[:, :, :2].clone(),
         dims=(k_space, orbs, IndexSpace.linear(2)),
     )
-    res = disentangle_subspace(outer, initial_frame=init, preconditioner=d_t, max_iter=20)
+    res = disentangle_subspace(
+        outer, initial_frame=init, preconditioner=d_t, max_iter=20
+    )
     assert res["omega_i_after"] < res["omega_i_before"]
     for k_idx, cols in ((0, [3]), (2, [2, 3])):
         q_k = res["subspace"].data[k_idx]
@@ -1245,7 +1623,9 @@ def test_preconditioner_rank_deficient_preserves_frozen_out_k_dependent(
             assert ov < 1e-12
 
 
-def test_preconditioner_incompatible_kernel_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preconditioner_incompatible_kernel_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=2)
     o_np = np.broadcast_to(np.eye(2, dtype=np.float64), (3, 2, 2)).copy()
@@ -1271,21 +1651,33 @@ def test_preconditioner_incompatible_kernel_rejected(monkeypatch: pytest.MonkeyP
     assert res["directional_derivative"] <= 1e-14
 
 
-def test_preconditioner_positive_scaling_equivalence(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preconditioner_positive_scaling_equivalence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=341)
     n_k, _n_orb, m_outer = outer.data.shape
     rng = np.random.default_rng(342)
-    w_raw = torch.tensor(rng.uniform(0.2, 1.5, size=(n_k, m_outer)), dtype=torch.float64)
+    w_raw = torch.tensor(
+        rng.uniform(0.2, 1.5, size=(n_k, m_outer)), dtype=torch.float64
+    )
     scale = 3.7
     d1 = Tensor(data=w_raw, dims=(k_space, outer.dims[2]))
     d2 = Tensor(data=w_raw * scale, dims=(k_space, outer.dims[2]))
 
     # Explicit step_size scaled by 1 / c^2
-    r1 = disentangle_subspace(outer, initial_frame=init, preconditioner=d1, step_size=0.5, max_iter=10)
+    r1 = disentangle_subspace(
+        outer, initial_frame=init, preconditioner=d1, step_size=0.5, max_iter=10
+    )
     r2 = disentangle_subspace(
-        outer, initial_frame=init, preconditioner=d2, step_size=0.5 / (scale * scale), max_iter=10
+        outer,
+        initial_frame=init,
+        preconditioner=d2,
+        step_size=0.5 / (scale * scale),
+        max_iter=10,
     )
     assert r1["omega_i_after"] == pytest.approx(r2["omega_i_after"], abs=1e-12)
     assert r2["preconditioned_grad_norm"] == pytest.approx(
@@ -1307,54 +1699,92 @@ def test_preconditioner_directional_derivative_vs_fd_and_contracts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=3)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=3
+    )
     outer, init, frz = _nested_frames(k_space, orbs, 5, 3, 1, seed=351)
     assert frz is not None
     n_k, n_orb, m_outer = outer.data.shape
 
     rng = np.random.default_rng(352)
-    a_orb = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(size=(n_k, n_orb, n_orb))
+    a_orb = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(
+        size=(n_k, n_orb, n_orb)
+    )
     d_orb = Tensor(
-        data=torch.tensor(np.matmul(a_orb, a_orb.conj().transpose(0, 2, 1)), dtype=torch.complex128),
+        data=torch.tensor(
+            np.matmul(a_orb, a_orb.conj().transpose(0, 2, 1)), dtype=torch.complex128
+        ),
         dims=(k_space, orbs, orbs),
     )
-    a_col = rng.normal(size=(n_k, m_outer, m_outer)) + 1j * rng.normal(size=(n_k, m_outer, m_outer))
+    a_col = rng.normal(size=(n_k, m_outer, m_outer)) + 1j * rng.normal(
+        size=(n_k, m_outer, m_outer)
+    )
     d_col = Tensor(
-        data=torch.tensor(np.matmul(a_col, a_col.conj().transpose(0, 2, 1)), dtype=torch.complex128),
+        data=torch.tensor(
+            np.matmul(a_col, a_col.conj().transpose(0, 2, 1)), dtype=torch.complex128
+        ),
         dims=(k_space, outer.dims[2], outer.dims[2]),
     )
     d_diag = Tensor(
-        data=torch.tensor(rng.uniform(0.1, 2.0, size=(n_k, m_outer)), dtype=torch.float64),
+        data=torch.tensor(
+            rng.uniform(0.1, 2.0, size=(n_k, m_outer)), dtype=torch.float64
+        ),
         dims=(k_space, outer.dims[2]),
     )
 
     # Check FD directional derivative, tangency, descent, and U(r) covariance for each form
     st = build_neighbor_stencil(outer, orbs, transport="orbital")
     b_t, eb_t = _bind_transport_and_phases(
-        outer, st, st.transport, False, device=outer.data.device, work_dtype=torch.complex128
+        outer,
+        st,
+        st.transport,
+        False,
+        device=outer.data.device,
+        work_dtype=torch.complex128,
     )
     nb_t = torch.from_numpy(np.array(st.neighbors, dtype=np.int64, copy=True))
     w_sum = float(np.sum(st.weights))
-    f_free = orthogonal_complement(
-        frz, ambient=outer, method="eigh"
-    ).data.to(torch.complex128)
-    x0 = orthogonal_complement(frz, ambient=init, method="eigh").data.to(torch.complex128)
+    f_free = orthogonal_complement(frz, ambient=outer, method="eigh").data.to(
+        torch.complex128
+    )
+    x0 = orthogonal_complement(frz, ambient=init, method="eigh").data.to(
+        torch.complex128
+    )
     y0 = _grassmann_retract_polar(torch.matmul(f_free.mH, x0), None, 0.0, None)
     assert y0 is not None
     frz_w = frz.data.to(torch.complex128)
-    e_ff = _precompute_frozen_frozen_overlap(frz_w, st.b_vectors, st.weights, nb_t, b_t, eb_t, None)
+    e_ff = _precompute_frozen_frozen_overlap(
+        frz_w, st.b_vectors, st.weights, nb_t, b_t, eb_t, None
+    )
     _om, grad, _gn = _eval_omega_and_grad(
-        y0, f_free, frz_w, e_ff, st.b_vectors, st.weights, nb_t, b_t, eb_t,
-        weight_sum=w_sum, total_rank=3, chunk_k=None,
+        y0,
+        f_free,
+        frz_w,
+        e_ff,
+        st.b_vectors,
+        st.weights,
+        nb_t,
+        b_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=3,
+        chunk_k=None,
     )
     u_gauge = _rand_unitary(n_k, 2, seed=355)
 
     for p in (d_diag, d_orb, d_col):
         df, d_is_diag, _dm = _prepare_psd_preconditioner(
-            p, outer, outer.data, f_free, y0,
-            n_frozen=1, work_dtype=torch.complex128,
-            preconditioner_tol=1e-10, orth_tol_val=1e-6,
-            check_kernel_compatibility=True, chunk_k=None,
+            p,
+            outer,
+            outer.data,
+            f_free,
+            y0,
+            n_frozen=1,
+            work_dtype=torch.complex128,
+            preconditioner_tol=1e-10,
+            orth_tol_val=1e-6,
+            check_kernel_compatibility=True,
+            chunk_k=None,
         )
         xi, p_gn, dd = _apply_psd_preconditioner(y0, grad, df, d_is_diag, None)
         # Tangency: Y^H Xi == 0
@@ -1366,8 +1796,32 @@ def test_preconditioner_directional_derivative_vs_fd_and_contracts(
         yp = _grassmann_retract_polar(y0, xi, eps, None)
         ym = _grassmann_retract_polar(y0, xi, -eps, None)
         assert yp is not None and ym is not None
-        omp = _eval_omega_only(yp, f_free, frz_w, st.b_vectors, st.weights, nb_t, b_t, eb_t, weight_sum=w_sum, total_rank=3, chunk_k=None)
-        omm = _eval_omega_only(ym, f_free, frz_w, st.b_vectors, st.weights, nb_t, b_t, eb_t, weight_sum=w_sum, total_rank=3, chunk_k=None)
+        omp = _eval_omega_only(
+            yp,
+            f_free,
+            frz_w,
+            st.b_vectors,
+            st.weights,
+            nb_t,
+            b_t,
+            eb_t,
+            weight_sum=w_sum,
+            total_rank=3,
+            chunk_k=None,
+        )
+        omm = _eval_omega_only(
+            ym,
+            f_free,
+            frz_w,
+            st.b_vectors,
+            st.weights,
+            nb_t,
+            b_t,
+            eb_t,
+            weight_sum=w_sum,
+            total_rank=3,
+            chunk_k=None,
+        )
         assert abs(dd - (omp - omm) / (2.0 * eps)) / max(abs(dd), 1.0) < 1e-9
         # Gauge covariance: Y -> Y U => Xi -> Xi U
         y_rot = torch.matmul(y0, u_gauge)
@@ -1377,35 +1831,57 @@ def test_preconditioner_directional_derivative_vs_fd_and_contracts(
 
     # Non-unitary ProjectedTransport with preconditioner works end-to-end
     child_sp = IndexSpace.linear(4)
-    w_proj = Tensor(data=_rand_iso(n_k, orbs.dim, 4, seed=361), dims=(k_space, orbs, child_sp))
+    w_proj = Tensor(
+        data=_rand_iso(n_k, orbs.dim, 4, seed=361), dims=(k_space, orbs, child_sp)
+    )
     pt = ProjectedTransport(w_proj, parent=OrbitalEmbedding.from_space(orbs))
-    c_out = Tensor(data=_rand_iso(n_k, 4, 3, seed=362), dims=(k_space, child_sp, IndexSpace.linear(3)))
+    c_out = Tensor(
+        data=_rand_iso(n_k, 4, 3, seed=362),
+        dims=(k_space, child_sp, IndexSpace.linear(3)),
+    )
     c_init = Tensor(
         data=torch.matmul(c_out.data, _rand_iso(n_k, 3, 2, seed=363)),
         dims=(k_space, child_sp, IndexSpace.linear(2)),
     )
-    c_d = Tensor(data=torch.tensor(rng.uniform(0.2, 1.5, size=(n_k, 3)), dtype=torch.float64), dims=(k_space, c_out.dims[2]))
-    r_pt = disentangle_subspace(c_out, initial_frame=c_init, transport=pt, preconditioner=c_d, max_iter=15)
+    c_d = Tensor(
+        data=torch.tensor(rng.uniform(0.2, 1.5, size=(n_k, 3)), dtype=torch.float64),
+        dims=(k_space, c_out.dims[2]),
+    )
+    r_pt = disentangle_subspace(
+        c_out, initial_frame=c_init, transport=pt, preconditioner=c_d, max_iter=15
+    )
     assert r_pt["omega_i_after"] < r_pt["omega_i_before"]
 
     # Reject non-Hermitian, indefinite, and fixed_point preconditioners
     bad_nh = d_col.data.clone()
     bad_nh[0, 0, 1] += 1.0
     with pytest.raises(ValueError, match="Hermitian"):
-        disentangle_subspace(outer, initial_frame=init, preconditioner=Tensor(data=bad_nh, dims=d_col.dims))
+        disentangle_subspace(
+            outer,
+            initial_frame=init,
+            preconditioner=Tensor(data=bad_nh, dims=d_col.dims),
+        )
     bad_indef = d_diag.data.clone()
     bad_indef[0, 0] = -0.5
     with pytest.raises(ValueError, match="nonnegative"):
-        disentangle_subspace(outer, initial_frame=init, preconditioner=Tensor(data=bad_indef, dims=d_diag.dims))
+        disentangle_subspace(
+            outer,
+            initial_frame=init,
+            preconditioner=Tensor(data=bad_indef, dims=d_diag.dims),
+        )
     with pytest.raises(ValueError, match="grassmann"):
-        disentangle_subspace(outer, initial_frame=init, method="fixed_point", preconditioner=d_diag)
+        disentangle_subspace(
+            outer, initial_frame=init, method="fixed_point", preconditioner=d_diag
+        )
 
 
 def test_preconditioner_extreme_positive_scaling_invariance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=2)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=2
+    )
     outer, init, _ = _nested_frames(k_space, orbs, 3, 2, seed=371)
     n_k, _n_orb, m_outer = outer.data.shape
     w_base = np.tile(np.array([1.0, 0.05, 0.4], dtype=np.float64), (n_k, 1))
@@ -1419,7 +1895,9 @@ def test_preconditioner_extreme_positive_scaling_invariance(
 
     for is_dense in (False, True):
         if is_dense:
-            p_ref = Tensor(data=d_base_dense, dims=(k_space, outer.dims[2], outer.dims[2]))
+            p_ref = Tensor(
+                data=d_base_dense, dims=(k_space, outer.dims[2], outer.dims[2])
+            )
         else:
             p_ref = Tensor(data=d_base_diag, dims=(k_space, outer.dims[2]))
 
@@ -1445,7 +1923,8 @@ def test_preconditioner_extreme_positive_scaling_invariance(
         for scale in scales:
             if is_dense:
                 p_s = Tensor(
-                    data=d_base_dense * scale, dims=(k_space, outer.dims[2], outer.dims[2])
+                    data=d_base_dense * scale,
+                    dims=(k_space, outer.dims[2], outer.dims[2]),
                 )
             else:
                 p_s = Tensor(data=d_base_diag * scale, dims=(k_space, outer.dims[2]))
@@ -1459,7 +1938,9 @@ def test_preconditioner_extreme_positive_scaling_invariance(
             )
             assert got_auto["stop_reason"] == ref_auto["stop_reason"]
             assert got_auto["accepted_steps"] == ref_auto["accepted_steps"]
-            assert got_auto["omega_i_after"] == pytest.approx(ref_auto["omega_i_after"], abs=1e-12)
+            assert got_auto["omega_i_after"] == pytest.approx(
+                ref_auto["omega_i_after"], abs=1e-12
+            )
             assert got_auto["omega_i_history"] == pytest.approx(
                 ref_auto["omega_i_history"], abs=1e-12
             )
@@ -1468,12 +1949,12 @@ def test_preconditioner_extreme_positive_scaling_invariance(
             assert (got_auto["last_accepted_step"] * scale) * scale == pytest.approx(
                 ref_auto["last_accepted_step"], rel=1e-11
             )
-            assert (got_auto["preconditioned_grad_norm"] / scale) / scale == pytest.approx(
-                ref_auto["preconditioned_grad_norm"], rel=1e-11
-            )
-            assert (got_auto["directional_derivative"] / scale) / scale == pytest.approx(
-                ref_auto["directional_derivative"], rel=1e-11
-            )
+            assert (
+                got_auto["preconditioned_grad_norm"] / scale
+            ) / scale == pytest.approx(ref_auto["preconditioned_grad_norm"], rel=1e-11)
+            assert (
+                got_auto["directional_derivative"] / scale
+            ) / scale == pytest.approx(ref_auto["directional_derivative"], rel=1e-11)
 
             got_exp = disentangle_subspace(
                 outer,
@@ -1483,7 +1964,9 @@ def test_preconditioner_extreme_positive_scaling_invariance(
                 step_size=(0.25 / scale) / scale,
                 max_iter=8,
             )
-            assert got_exp["omega_i_after"] == pytest.approx(ref_exp["omega_i_after"], abs=1e-12)
+            assert got_exp["omega_i_after"] == pytest.approx(
+                ref_exp["omega_i_after"], abs=1e-12
+            )
             assert _proj_diff(got_exp["subspace"], ref_exp["subspace"]) < 1e-11
             assert got_exp["last_accepted_step"] is not None
             assert (got_exp["last_accepted_step"] * scale) * scale == pytest.approx(
@@ -1500,14 +1983,27 @@ def test_preconditioner_extreme_positive_scaling_invariance(
         weights=np.array([1.0], dtype=np.float64),
         shape=(3, 2),
     )
-    d_id = Tensor(data=torch.ones((n_k, m_outer), dtype=torch.float64), dims=(k_space, outer.dims[2]))
-    d_tiny = Tensor(
-        data=torch.full((n_k, m_outer), 1e-9, dtype=torch.float64), dims=(k_space, outer.dims[2])
+    d_id = Tensor(
+        data=torch.ones((n_k, m_outer), dtype=torch.float64),
+        dims=(k_space, outer.dims[2]),
     )
-    r_id = disentangle_subspace(outer, initial_frame=init, stencil=st_unit, preconditioner=d_id, max_iter=1)
-    r_tiny = disentangle_subspace(outer, initial_frame=init, stencil=st_unit, preconditioner=d_tiny, max_iter=1)
-    assert r_id["last_accepted_step"] is not None and r_tiny["last_accepted_step"] is not None
-    assert r_tiny["last_accepted_step"] / r_id["last_accepted_step"] == pytest.approx(1e18, rel=1e-11)
+    d_tiny = Tensor(
+        data=torch.full((n_k, m_outer), 1e-9, dtype=torch.float64),
+        dims=(k_space, outer.dims[2]),
+    )
+    r_id = disentangle_subspace(
+        outer, initial_frame=init, stencil=st_unit, preconditioner=d_id, max_iter=1
+    )
+    r_tiny = disentangle_subspace(
+        outer, initial_frame=init, stencil=st_unit, preconditioner=d_tiny, max_iter=1
+    )
+    assert (
+        r_id["last_accepted_step"] is not None
+        and r_tiny["last_accepted_step"] is not None
+    )
+    assert r_tiny["last_accepted_step"] / r_id["last_accepted_step"] == pytest.approx(
+        1e18, rel=1e-11
+    )
 
     # Scale-invariant PSD rejection on tiny negative operators (diagonal and dense)
     for bad_diag in (
@@ -1525,7 +2021,9 @@ def test_preconditioner_extreme_positive_scaling_invariance(
             disentangle_subspace(
                 outer,
                 initial_frame=init,
-                preconditioner=Tensor(data=bad_dense, dims=(k_space, outer.dims[2], outer.dims[2])),
+                preconditioner=Tensor(
+                    data=bad_dense, dims=(k_space, outer.dims[2], outer.dims[2])
+                ),
             )
 
 
@@ -1553,7 +2051,9 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
     # (b) [1.0, 1e-12, 0.0] with exact 0.0 separated in the (0, 2) vs (1) test below.
     eigs_rot = torch.tensor([1.0, 1e-8, 0.0], dtype=torch.float64)
     d_dense_rot = Tensor(
-        data=torch.matmul(u_rot * eigs_rot.to(dtype=torch.complex128).view(1, 1, 3), u_rot.mH),
+        data=torch.matmul(
+            u_rot * eigs_rot.to(dtype=torch.complex128).view(1, 1, 3), u_rot.mH
+        ),
         dims=(k_space, outer.dims[2], outer.dims[2]),
     )
 
@@ -1584,7 +2084,12 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
 
     st = build_neighbor_stencil(outer, orbs, transport="orbital")
     b_t, eb_t = _bind_transport_and_phases(
-        outer, st, st.transport, False, device=outer.data.device, work_dtype=torch.complex128
+        outer,
+        st,
+        st.transport,
+        False,
+        device=outer.data.device,
+        work_dtype=torch.complex128,
     )
     nb_t = torch.from_numpy(np.array(st.neighbors, dtype=np.int64, copy=True))
     w_sum = float(np.sum(st.weights))
@@ -1609,9 +2114,9 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
         assert r_ex["omega_i_after"] <= r_ex["omega_i_before"] + 1e-12
         basis_k = outer.data if rot is None else torch.matmul(outer.data, rot)
         col2 = basis_k[:, :, 2:3]
-        assert float(torch.matmul(r_ex["subspace"].data.mH, col2).abs().amax().item()) < (
-            1e-12 if rot is None else 1e-7
-        )
+        assert float(
+            torch.matmul(r_ex["subspace"].data.mH, col2).abs().amax().item()
+        ) < (1e-12 if rot is None else 1e-7)
 
         # Direct tangent check: col-1 component of Xi is strictly nonzero in exact mode
         y_mix = torch.matmul(outer.data.mH, q_mix.data)
@@ -1643,7 +2148,9 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
             kernel_mode="exact",
             chunk_k=None,
         )
-        xi_ex, _pgn, _dd = _apply_psd_preconditioner(y_mix, grad_mix, d_ex, d_is_diag, None)
+        xi_ex, _pgn, _dd = _apply_psd_preconditioner(
+            y_mix, grad_mix, d_ex, d_is_diag, None
+        )
         e1 = torch.zeros((n_k, 3, 1), dtype=torch.complex128)
         e1[:, 1, 0] = 1.0
         if rot is not None:
@@ -1692,7 +2199,9 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
             total_rank=1,
             chunk_k=None,
         )
-        xi_th, _pgn_th, _dd_th = _apply_psd_preconditioner(y_c0, grad_c0, d_th, th_is_diag, None)
+        xi_th, _pgn_th, _dd_th = _apply_psd_preconditioner(
+            y_c0, grad_c0, d_th, th_is_diag, None
+        )
         assert float(torch.matmul(e1.mH, xi_th).abs().amax().item()) < 1e-15
 
         r_th = disentangle_subspace(
@@ -1706,12 +2215,17 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
             max_iter=20,
         )
         col1 = basis_k[:, :, 1:2]
-        assert float(torch.matmul(r_th["subspace"].data.mH, col1).abs().amax().item()) < 1e-12
+        assert (
+            float(torch.matmul(r_th["subspace"].data.mH, col1).abs().amax().item())
+            < 1e-12
+        )
 
     # Also verify rotated dense [1.0, 1e-12, 1e-12] (no exact 0.0) stays kernel-rank 0 in exact mode
     eigs_soft = torch.tensor([1.0, 1e-12, 1e-12], dtype=torch.float64)
     d_rot_soft = Tensor(
-        data=torch.matmul(u_rot * eigs_soft.to(dtype=torch.complex128).view(1, 1, 3), u_rot.mH),
+        data=torch.matmul(
+            u_rot * eigs_soft.to(dtype=torch.complex128).view(1, 1, 3), u_rot.mH
+        ),
         dims=(k_space, outer.dims[2], outer.dims[2]),
     )
     r_soft_ex = disentangle_subspace(
@@ -1739,7 +2253,9 @@ def test_preconditioner_kernel_mode_exact_vs_threshold(
 
 def test_preconditioner_basis_disambiguation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, _orbs = _setup_lattice((3, 2), distinct_offsets=False, n_orb_per_site=3)
+    _lat, k_space, _orbs = _setup_lattice(
+        (3, 2), distinct_offsets=False, n_orb_per_site=3
+    )
     sq_space = IndexSpace.linear(3)
     n_k = k_space.dim
     f_data = _rand_unitary(n_k, 3, seed=391)
@@ -1750,7 +2266,9 @@ def test_preconditioner_basis_disambiguation(monkeypatch: pytest.MonkeyPatch) ->
     )
     rng = np.random.default_rng(393)
     a_mat = rng.normal(size=(n_k, 3, 3)) + 1j * rng.normal(size=(n_k, 3, 3))
-    d_mat = torch.tensor(np.matmul(a_mat, a_mat.conj().transpose(0, 2, 1)), dtype=torch.complex128)
+    d_mat = torch.tensor(
+        np.matmul(a_mat, a_mat.conj().transpose(0, 2, 1)), dtype=torch.complex128
+    )
     d_t = Tensor(data=d_mat, dims=(k_space, sq_space, sq_space))
     d_pulled = Tensor(
         data=torch.matmul(f_data.mH, torch.matmul(d_mat, f_data)),
@@ -1758,7 +2276,9 @@ def test_preconditioner_basis_disambiguation(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     with pytest.raises(ValueError, match="ambiguous"):
-        disentangle_subspace(outer, initial_frame=init, transport="periodic", preconditioner=d_t)
+        disentangle_subspace(
+            outer, initial_frame=init, transport="periodic", preconditioner=d_t
+        )
 
     r_orb = disentangle_subspace(
         outer,
@@ -1788,7 +2308,9 @@ def test_preconditioner_basis_disambiguation(monkeypatch: pytest.MonkeyPatch) ->
     assert r_orb["omega_i_after"] == pytest.approx(r_pulled["omega_i_after"], abs=1e-12)
     assert _proj_diff(r_orb["subspace"], r_out["subspace"]) > 1e-3
 
-    d_diag = Tensor(data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, sq_space))
+    d_diag = Tensor(
+        data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, sq_space)
+    )
     with pytest.raises(ValueError, match="orbital"):
         disentangle_subspace(
             outer,
@@ -1803,16 +2325,26 @@ def test_preconditioner_validated_on_no_free_dimensions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, _orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=3)
+    _lat, k_space, _orbs = _setup_lattice(
+        (3,), distinct_offsets=False, n_orb_per_site=3
+    )
     sq_space = IndexSpace.linear(3)
     n_k = k_space.dim
     f_data = _rand_unitary(n_k, 3, seed=401)
     outer = Tensor(data=f_data, dims=(k_space, sq_space, sq_space))
-    init_full = Tensor(data=f_data.clone(), dims=(k_space, sq_space, IndexSpace.linear(3)))
-    init_sub = Tensor(data=f_data[:, :, :2].clone(), dims=(k_space, sq_space, IndexSpace.linear(2)))
-    frz_eq = Tensor(data=f_data[:, :, :2].clone(), dims=(k_space, sq_space, IndexSpace.linear(2)))
+    init_full = Tensor(
+        data=f_data.clone(), dims=(k_space, sq_space, IndexSpace.linear(3))
+    )
+    init_sub = Tensor(
+        data=f_data[:, :, :2].clone(), dims=(k_space, sq_space, IndexSpace.linear(2))
+    )
+    frz_eq = Tensor(
+        data=f_data[:, :, :2].clone(), dims=(k_space, sq_space, IndexSpace.linear(2))
+    )
 
-    good_d = Tensor(data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, sq_space))
+    good_d = Tensor(
+        data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, sq_space)
+    )
     nan_d = Tensor(
         data=torch.tensor([[float("nan"), 1.0, 1.0]] * n_k, dtype=torch.float64),
         dims=(k_space, sq_space),
@@ -1829,7 +2361,10 @@ def test_preconditioner_validated_on_no_free_dimensions(
     nh_mat[0, 0, 1] = 2.0
     nh_d = Tensor(data=nh_mat, dims=(k_space, sq_space, sq_space))
     ambig_d = Tensor(
-        data=torch.eye(3, dtype=torch.complex128).unsqueeze(0).expand(n_k, 3, 3).clone(),
+        data=torch.eye(3, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, 3, 3)
+        .clone(),
         dims=(k_space, sq_space, sq_space),
     )
 
@@ -1844,11 +2379,19 @@ def test_preconditioner_validated_on_no_free_dimensions(
         assert r_ok["stop_reason"] == "no_free_dimensions"
         with pytest.raises(ValueError, match="non-finite"):
             disentangle_subspace(
-                outer, initial_frame=init_t, frozen_frame=frz_t, transport="periodic", preconditioner=nan_d
+                outer,
+                initial_frame=init_t,
+                frozen_frame=frz_t,
+                transport="periodic",
+                preconditioner=nan_d,
             )
         with pytest.raises(ValueError, match="nonnegative"):
             disentangle_subspace(
-                outer, initial_frame=init_t, frozen_frame=frz_t, transport="periodic", preconditioner=neg_d
+                outer,
+                initial_frame=init_t,
+                frozen_frame=frz_t,
+                transport="periodic",
+                preconditioner=neg_d,
             )
         with pytest.raises(ValueError, match="cannot be aligned|match"):
             disentangle_subspace(
@@ -1904,7 +2447,12 @@ def test_preconditioner_unprojected_diagonal_rank3_exact_parity(
     )
     st = build_neighbor_stencil(outer, orbs, transport="orbital")
     b_t, eb_t = _bind_transport_and_phases(
-        outer, st, st.transport, False, device=outer.data.device, work_dtype=torch.complex128
+        outer,
+        st,
+        st.transport,
+        False,
+        device=outer.data.device,
+        work_dtype=torch.complex128,
     )
     nb_t = torch.from_numpy(np.array(st.neighbors, dtype=np.int64, copy=True))
     y_mix = torch.matmul(outer.data.mH, init.data)
@@ -1957,14 +2505,32 @@ def test_preconditioner_unprojected_diagonal_rank3_exact_parity(
     assert float((xi2 - xi3).abs().amax().item()) == 0.0
 
     r2 = disentangle_subspace(
-        outer, initial_frame=init, stencil=st, preconditioner=d_r2, kernel_mode="exact", max_iter=15
+        outer,
+        initial_frame=init,
+        stencil=st,
+        preconditioner=d_r2,
+        kernel_mode="exact",
+        max_iter=15,
     )
     r3 = disentangle_subspace(
-        outer, initial_frame=init, stencil=st, preconditioner=d_r3, kernel_mode="exact", max_iter=15
+        outer,
+        initial_frame=init,
+        stencil=st,
+        preconditioner=d_r3,
+        kernel_mode="exact",
+        max_iter=15,
     )
     assert r2["omega_i_after"] == pytest.approx(r3["omega_i_after"], abs=1e-14)
     assert _proj_diff(r2["subspace"], r3["subspace"]) < 1e-13
-    assert float(torch.matmul(r3["subspace"].data.mH, outer.data[:, :, 2:3]).abs().amax().item()) < 1e-12
+    assert (
+        float(
+            torch.matmul(r3["subspace"].data.mH, outer.data[:, :, 2:3])
+            .abs()
+            .amax()
+            .item()
+        )
+        < 1e-12
+    )
 
 
 def test_preconditioner_null_semantics_and_rollback_split(
@@ -1980,7 +2546,9 @@ def test_preconditioner_null_semantics_and_rollback_split(
     # Gradient lies purely along dim 1 where weight is 1e-12 (strictly positive, no kernel)
     angles = np.array([1e-3, -1e-3, 1e-3], dtype=np.float64)
     q_np = np.stack([np.cos(angles), np.sin(angles)], axis=-1)[:, :, None]
-    init_sup = Tensor(data=torch.tensor(q_np), dims=(k_space, orbs, IndexSpace.linear(1)))
+    init_sup = Tensor(
+        data=torch.tensor(q_np), dims=(k_space, orbs, IndexSpace.linear(1))
+    )
     d_soft = Tensor(
         data=torch.tensor([[1.0, 1e-12]] * n_k, dtype=torch.float64),
         dims=(k_space, outer.dims[2]),
@@ -2018,12 +2586,20 @@ def test_preconditioner_null_semantics_and_rollback_split(
 
     angles_big = np.array([0.4, -0.5, 0.6], dtype=np.float64)
     init_big = Tensor(
-        data=torch.tensor(np.stack([np.cos(angles_big), np.sin(angles_big)], axis=-1)[:, :, None]),
+        data=torch.tensor(
+            np.stack([np.cos(angles_big), np.sin(angles_big)], axis=-1)[:, :, None]
+        ),
         dims=(k_space, orbs, IndexSpace.linear(1)),
     )
-    d_unit = Tensor(data=torch.ones((n_k, 2), dtype=torch.float64), dims=(k_space, outer.dims[2]))
-    monkeypatch.setattr("qten.wannier.disentangle._apply_psd_preconditioner", _fake_apply)
-    monkeypatch.setattr("qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False)
+    d_unit = Tensor(
+        data=torch.ones((n_k, 2), dtype=torch.float64), dims=(k_space, outer.dims[2])
+    )
+    monkeypatch.setattr(
+        "qten.wannier.disentangle._apply_psd_preconditioner", _fake_apply
+    )
+    monkeypatch.setattr(
+        "qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False
+    )
     r_rb = disentangle_subspace(
         outer,
         initial_frame=init_big,
@@ -2037,19 +2613,31 @@ def test_preconditioner_null_semantics_and_rollback_split(
     assert r_rb["encountered_preconditioner_null"] is True
 
 
-def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_complement_vs_primal_exact_equivalence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, orbs = _setup_lattice((3, 2), distinct_offsets=True, n_orb_per_site=3)
+    _lat, k_space, orbs = _setup_lattice(
+        (3, 2), distinct_offsets=True, n_orb_per_site=3
+    )
     n_k, n_orb = k_space.dim, orbs.dim
 
     # Build non-centrosymmetric stencil with unequal weights, self-loop, and duplicate target
-    coords = np.rint(np.asarray(k_space.fractional_coords(), dtype=np.float64) * np.array([3.0, 2.0])).astype(int)
+    coords = np.rint(
+        np.asarray(k_space.fractional_coords(), dtype=np.float64) * np.array([3.0, 2.0])
+    ).astype(int)
     coords[:, 0] %= 3
     coords[:, 1] %= 2
     idx_map = {(int(r[0]), int(r[1])): i for i, r in enumerate(coords)}
-    nb_px = np.array([idx_map[((int(r[0]) + 1) % 3, int(r[1]))] for r in coords], dtype=np.int64)
-    nb_mx = np.array([idx_map[((int(r[0]) - 1) % 3, int(r[1]))] for r in coords], dtype=np.int64)
-    nb_py = np.array([idx_map[(int(r[0]), (int(r[1]) + 1) % 2)] for r in coords], dtype=np.int64)
+    nb_px = np.array(
+        [idx_map[((int(r[0]) + 1) % 3, int(r[1]))] for r in coords], dtype=np.int64
+    )
+    nb_mx = np.array(
+        [idx_map[((int(r[0]) - 1) % 3, int(r[1]))] for r in coords], dtype=np.int64
+    )
+    nb_py = np.array(
+        [idx_map[(int(r[0]), (int(r[1]) + 1) % 2)] for r in coords], dtype=np.int64
+    )
     nb_self = np.arange(n_k, dtype=np.int64)
     nb_asym = np.stack([nb_px, nb_mx, nb_py, nb_py, nb_self], axis=0)
     b_asym = np.array(
@@ -2059,11 +2647,19 @@ def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch)
     w_asym = np.array([0.31, 0.17, 0.22, 0.14, 0.16], dtype=np.float64)
     ph_asym = OrbitalEmbedding.from_space(orbs).phases_numpy(b_asym)
     st_asym = _custom_stencil(
-        k_space, orbs, neighbors=nb_asym, b_vectors=b_asym, weights=w_asym, orbital_phases=ph_asym, shape=(3, 2)
+        k_space,
+        orbs,
+        neighbors=nb_asym,
+        b_vectors=b_asym,
+        weights=w_asym,
+        orbital_phases=ph_asym,
+        shape=(3, 2),
     )
     st_orb = build_neighbor_stencil(k_space, orbs, transport="orbital")
     child_sp = IndexSpace.linear(5)
-    w_pt = Tensor(data=_rand_iso(n_k, n_orb, 5, seed=431), dims=(k_space, orbs, child_sp))
+    w_pt = Tensor(
+        data=_rand_iso(n_k, n_orb, 5, seed=431), dims=(k_space, orbs, child_sp)
+    )
     pt = ProjectedTransport(w_pt, parent=OrbitalEmbedding.from_space(orbs))
 
     # Helper to compare primal vs complement on arbitrary setup
@@ -2119,8 +2715,12 @@ def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch)
     # 1. Direct objective & gradient norm parity + single-step + multi-step (grassmann & fixed_point)
     outer, init, frz = _nested_frames(k_space, orbs, 5, 4, 1, seed=432)
     assert frz is not None
-    f_free = orthogonal_complement(frz, ambient=outer, method="eigh").data.to(torch.complex128)
-    x0 = orthogonal_complement(frz, ambient=init, method="eigh").data.to(torch.complex128)
+    f_free = orthogonal_complement(frz, ambient=outer, method="eigh").data.to(
+        torch.complex128
+    )
+    x0 = orthogonal_complement(frz, ambient=init, method="eigh").data.to(
+        torch.complex128
+    )
     y0 = _grassmann_retract_polar(torch.matmul(f_free.mH, x0), None, 0.0, None)
     assert y0 is not None
     z0 = orthogonal_complement(
@@ -2130,33 +2730,82 @@ def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch)
     ).data
     frz_w = frz.data.to(torch.complex128)
     b_t, eb_t = _bind_transport_and_phases(
-        outer, st_asym, st_asym.transport, True, device=outer.data.device, work_dtype=torch.complex128
+        outer,
+        st_asym,
+        st_asym.transport,
+        True,
+        device=outer.data.device,
+        work_dtype=torch.complex128,
     )
     nb_t = torch.from_numpy(np.array(st_asym.neighbors, dtype=np.int64, copy=True))
     w_sum = float(np.sum(st_asym.weights))
-    e_ff = _precompute_frozen_frozen_overlap(frz_w, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t, None)
+    e_ff = _precompute_frozen_frozen_overlap(
+        frz_w, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t, None
+    )
     edges = _pair_adjoint_edges(st_asym.weights, st_asym.neighbors, b_t, eb_t)
     m_bias, e_const = _precompute_complement_bias(
         f_free, frz_w, e_ff, edges, st_asym.b_vectors, nb_t, b_t, eb_t, None
     )
     om_p, _gp, gn_p = _eval_omega_and_grad(
-        y0, f_free, frz_w, e_ff, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t,
-        weight_sum=w_sum, total_rank=4, chunk_k=None,
+        y0,
+        f_free,
+        frz_w,
+        e_ff,
+        st_asym.b_vectors,
+        st_asym.weights,
+        nb_t,
+        b_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=4,
+        chunk_k=None,
     )
     om_c, _gc, gn_c = _eval_omega_and_grad_comp(
-        z0, f_free, m_bias, e_const, edges, st_asym.b_vectors, nb_t, b_t, eb_t,
-        weight_sum=w_sum, total_rank=4, chunk_k=None,
+        z0,
+        f_free,
+        m_bias,
+        e_const,
+        edges,
+        st_asym.b_vectors,
+        nb_t,
+        b_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=4,
+        chunk_k=None,
     )
     assert om_c == pytest.approx(om_p, abs=1e-13)
     assert gn_c == pytest.approx(gn_p, abs=1e-12)
-    b_frz = _precompute_frozen_operator(f_free, frz_w, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t, None)
+    b_frz = _precompute_frozen_operator(
+        f_free, frz_w, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t, None
+    )
     mt_p, om_mp, gn_mp = _eval_m_tot_and_omega(
-        y0, f_free, b_frz, e_ff, st_asym.b_vectors, st_asym.weights, nb_t, b_t, eb_t,
-        weight_sum=w_sum, total_rank=4, chunk_k=None,
+        y0,
+        f_free,
+        b_frz,
+        e_ff,
+        st_asym.b_vectors,
+        st_asym.weights,
+        nb_t,
+        b_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=4,
+        chunk_k=None,
     )
     mt_c, om_mc, gn_mc = _eval_m_tot_and_omega_comp(
-        z0, f_free, m_bias, e_const, edges, st_asym.b_vectors, nb_t, b_t, eb_t,
-        weight_sum=w_sum, total_rank=4, chunk_k=None,
+        z0,
+        f_free,
+        m_bias,
+        e_const,
+        edges,
+        st_asym.b_vectors,
+        nb_t,
+        b_t,
+        eb_t,
+        weight_sum=w_sum,
+        total_rank=4,
+        chunk_k=None,
     )
     assert om_mc == pytest.approx(om_mp, abs=1e-13)
     assert gn_mc == pytest.approx(gn_mp, abs=1e-12)
@@ -2166,27 +2815,47 @@ def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch)
     for st_case in (st_orb, st_asym):
         for frz_case in (None, frz):
             for meth in ("grassmann", "fixed_point"):
-                _compare_pair(outer, init, frz_case, stencil=st_case, method=meth, max_iter=1)
-                _compare_pair(outer, init, frz_case, stencil=st_case, method=meth, max_iter=8)
+                _compare_pair(
+                    outer, init, frz_case, stencil=st_case, method=meth, max_iter=1
+                )
+                _compare_pair(
+                    outer, init, frz_case, stencil=st_case, method=meth, max_iter=8
+                )
 
     # 3. Non-unitary ProjectedTransport (grassmann & fixed_point, with & without frozen)
-    c_out = Tensor(data=_rand_iso(n_k, 5, 5, seed=441), dims=(k_space, child_sp, IndexSpace.linear(5)))
+    c_out = Tensor(
+        data=_rand_iso(n_k, 5, 5, seed=441),
+        dims=(k_space, child_sp, IndexSpace.linear(5)),
+    )
     c_frz = Tensor(
         data=c_out.data[:, :, :1].clone(),
         dims=(k_space, child_sp, IndexSpace.linear(1)),
     )
     c_init = Tensor(
-        data=torch.cat([c_frz.data, torch.matmul(c_out.data[:, :, 1:], _rand_iso(n_k, 4, 3, seed=442))], dim=-1),
+        data=torch.cat(
+            [
+                c_frz.data,
+                torch.matmul(c_out.data[:, :, 1:], _rand_iso(n_k, 4, 3, seed=442)),
+            ],
+            dim=-1,
+        ),
         dims=(k_space, child_sp, IndexSpace.linear(4)),
     )
     for frz_case in (None, c_frz):
         for meth in ("grassmann", "fixed_point"):
-            _compare_pair(c_out, c_init, frz_case, transport=pt, method=meth, max_iter=8)
+            _compare_pair(
+                c_out, c_init, frz_case, transport=pt, method=meth, max_iter=8
+            )
 
     # 4. Rank-deficient PSD preconditioner with k-dependent frozen-in & frozen-out kernels
     _lat_s, k_s, orbs_s = _setup_lattice((4,), distinct_offsets=True, n_orb_per_site=5)
-    o_s = Tensor(data=_rand_iso(k_s.dim, orbs_s.dim, 5, seed=452), dims=(k_s, orbs_s, IndexSpace.linear(5)))
-    i_s = Tensor(data=o_s.data[:, :, :4].clone(), dims=(k_s, orbs_s, IndexSpace.linear(4)))
+    o_s = Tensor(
+        data=_rand_iso(k_s.dim, orbs_s.dim, 5, seed=452),
+        dims=(k_s, orbs_s, IndexSpace.linear(5)),
+    )
+    i_s = Tensor(
+        data=o_s.data[:, :, :4].clone(), dims=(k_s, orbs_s, IndexSpace.linear(4))
+    )
     w_k = torch.ones((k_s.dim, 5), dtype=torch.float64)
     # k=0 locks col 0 (frozen-in), k=1 locks col 4 (frozen-out), k=2 has soft 1e-12 weight
     w_k[0, 0] = 0.0
@@ -2200,33 +2869,86 @@ def test_complement_vs_primal_exact_equivalence(monkeypatch: pytest.MonkeyPatch)
     for p_s in (d_diag_s, d_dense_s):
         for km in ("exact", "threshold"):
             _rp, rc = _compare_pair(
-                o_s, i_s, None, transport="orbital", precond=p_s, kernel_mode=km, max_iter=10
+                o_s,
+                i_s,
+                None,
+                transport="orbital",
+                precond=p_s,
+                kernel_mode=km,
+                max_iter=10,
             )
             q0 = rc["subspace"].data[0]
-            assert float(torch.linalg.norm(o_s.data[0, :, :1] - q0 @ (q0.mH @ o_s.data[0, :, :1])).item()) < 1e-12
+            assert (
+                float(
+                    torch.linalg.norm(
+                        o_s.data[0, :, :1] - q0 @ (q0.mH @ o_s.data[0, :, :1])
+                    ).item()
+                )
+                < 1e-12
+            )
             q1 = rc["subspace"].data[1]
             assert float(torch.linalg.norm(q1.mH @ o_s.data[1, :, 4:5]).item()) < 1e-12
 
     # 5. Chunked vs unchunked parity in complement mode
-    _r_un, r_un_c = _compare_pair(outer, init, frz, stencil=st_asym, max_iter=8, chunk_k=None)
-    _r_ch, r_ch_c = _compare_pair(outer, init, frz, stencil=st_asym, max_iter=8, chunk_k=2)
+    _r_un, r_un_c = _compare_pair(
+        outer, init, frz, stencil=st_asym, max_iter=8, chunk_k=None
+    )
+    _r_ch, r_ch_c = _compare_pair(
+        outer, init, frz, stencil=st_asym, max_iter=8, chunk_k=2
+    )
     assert _proj_diff(r_un_c["subspace"], r_ch_c["subspace"]) < 1e-12
     assert r_un_c["omega_i_after"] == pytest.approx(r_ch_c["omega_i_after"], abs=1e-12)
 
     # 6. U(r) column-gauge covariance in complement mode (via polar alignment)
     u_g = _rand_unitary(n_k, 4, seed=461)
     init_rot = Tensor(data=torch.matmul(init.data, u_g), dims=init.dims)
-    rc_1 = disentangle_subspace(outer, initial_frame=init, stencil=st_orb, representation="complement", max_iter=8)
-    rc_2 = disentangle_subspace(outer, initial_frame=init_rot, stencil=st_orb, representation="complement", max_iter=8)
-    assert float((rc_2["subspace"].data - torch.matmul(rc_1["subspace"].data, u_g)).abs().amax().item()) < 1e-11
+    rc_1 = disentangle_subspace(
+        outer,
+        initial_frame=init,
+        stencil=st_orb,
+        representation="complement",
+        max_iter=8,
+    )
+    rc_2 = disentangle_subspace(
+        outer,
+        initial_frame=init_rot,
+        stencil=st_orb,
+        representation="complement",
+        max_iter=8,
+    )
+    assert (
+        float(
+            (rc_2["subspace"].data - torch.matmul(rc_1["subspace"].data, u_g))
+            .abs()
+            .amax()
+            .item()
+        )
+        < 1e-11
+    )
 
     # 7. Auto selection policy
-    r_auto_c = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, stencil=st_orb, representation="auto", max_iter=5)
+    r_auto_c = disentangle_subspace(
+        outer,
+        initial_frame=init,
+        frozen_frame=frz,
+        stencil=st_orb,
+        representation="auto",
+        max_iter=5,
+    )
     assert r_auto_c["representation"] == "complement"
-    r_auto_1 = disentangle_subspace(outer, initial_frame=init, frozen_frame=frz, stencil=st_orb, representation="auto", max_iter=1)
+    r_auto_1 = disentangle_subspace(
+        outer,
+        initial_frame=init,
+        frozen_frame=frz,
+        stencil=st_orb,
+        representation="auto",
+        max_iter=1,
+    )
     assert r_auto_1["representation"] == "primal"
     o_sm, i_sm, _ = _nested_frames(k_space, orbs, 5, 2, seed=462)
-    r_auto_p = disentangle_subspace(o_sm, initial_frame=i_sm, stencil=st_orb, representation="auto", max_iter=5)
+    r_auto_p = disentangle_subspace(
+        o_sm, initial_frame=i_sm, stencil=st_orb, representation="auto", max_iter=5
+    )
     assert r_auto_p["representation"] == "primal"
 
 
@@ -2250,7 +2972,10 @@ def test_complement_near_singular_and_singular_gauge_covariance(
             arr[k_i, 0, 0] = math.cos(th)
             arr[k_i, 1, 0] = math.sin(th)
             arr[k_i, 2, 1] = 1.0
-        return Tensor(data=torch.tensor(arr, dtype=torch.float64), dims=(k_space, orbs, IndexSpace.linear(2)))
+        return Tensor(
+            data=torch.tensor(arr, dtype=torch.float64),
+            dims=(k_space, orbs, IndexSpace.linear(2)),
+        )
 
     # Ill-conditioned overlap (sigma_min ~ 1.5e-6) under U(2) rotation
     init_a = _make_init((0.0, 1.4014314174806066, 1.4014314174806066))
@@ -2296,7 +3021,11 @@ def test_complement_near_singular_and_singular_gauge_covariance(
     y_til = r_a_rot["subspace"].data.clone()
     aligned = _polar_align_frame(y_til, y_ref, None)
     eye2 = torch.eye(2, dtype=torch.float64)
-    orth_e = float(torch.linalg.matrix_norm(torch.matmul(aligned.mH, aligned) - eye2, ord="fro").amax().item())
+    orth_e = float(
+        torch.linalg.matrix_norm(torch.matmul(aligned.mH, aligned) - eye2, ord="fro")
+        .amax()
+        .item()
+    )
     assert orth_e < 1e-14
 
     # Singular overlap sign-flip covariance Y_0 vs -Y_0 across all representations
@@ -2323,14 +3052,19 @@ def test_complement_near_singular_and_singular_gauge_covariance(
             step_size=None,
             max_iter=4,
         )
-        assert float((rn["subspace"].data + rp["subspace"].data).abs().amax().item()) < 1e-11
+        assert (
+            float((rn["subspace"].data + rp["subspace"].data).abs().amax().item())
+            < 1e-11
+        )
 
 
 def test_preconditioner_extreme_overflow_and_underflow_scales(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, _orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=3)
+    _lat, k_space, _orbs = _setup_lattice(
+        (3,), distinct_offsets=False, n_orb_per_site=3
+    )
     n_k = k_space.dim
     orb_sp = IndexSpace.linear(3)
     col_sp = IndexSpace.linear(3)
@@ -2341,21 +3075,29 @@ def test_preconditioner_extreme_overflow_and_underflow_scales(
         arr[k_i, 0, 0] = math.cos(th)
         arr[k_i, 1, 0] = math.sin(th)
         arr[k_i, 2, 1] = 1.0
-    init = Tensor(data=torch.tensor(arr, dtype=torch.float64), dims=(k_space, orb_sp, IndexSpace.linear(2)))
+    init = Tensor(
+        data=torch.tensor(arr, dtype=torch.float64),
+        dims=(k_space, orb_sp, IndexSpace.linear(2)),
+    )
 
     ref = disentangle_subspace(
         outer,
         initial_frame=init,
         transport="periodic",
         scheme="shortest_shell",
-        preconditioner=Tensor(data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, col_sp)),
+        preconditioner=Tensor(
+            data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, col_sp)
+        ),
         max_iter=4,
     )
     assert ref["stop_reason"] == "max_iters"
     assert ref["preconditioner_null"] is False
 
     for scale in (1e-170, 8e153):
-        p_diag = Tensor(data=torch.full((n_k, 3), scale, dtype=torch.float64), dims=(k_space, col_sp))
+        p_diag = Tensor(
+            data=torch.full((n_k, 3), scale, dtype=torch.float64),
+            dims=(k_space, col_sp),
+        )
         p_outer = Tensor(data=eye3 * scale, dims=(k_space, col_sp, col_sp))
         p_orb = Tensor(data=eye3 * scale, dims=(k_space, orb_sp, orb_sp))
         for p_t, basis in ((p_diag, "auto"), (p_outer, "outer"), (p_orb, "orbital")):
@@ -2370,7 +3112,9 @@ def test_preconditioner_extreme_overflow_and_underflow_scales(
             )
             assert got["stop_reason"] == "max_iters"
             assert got["preconditioner_null"] is False
-            assert got["omega_i_after"] == pytest.approx(ref["omega_i_after"], abs=1e-12)
+            assert got["omega_i_after"] == pytest.approx(
+                ref["omega_i_after"], abs=1e-12
+            )
             assert _proj_diff(got["subspace"], ref["subspace"]) < 1e-12
 
     # Tiny non-Hermitian matrix 1e-170 * (I + E_01) must still be rejected
@@ -2391,7 +3135,9 @@ def test_preconditioner_subnormal_complex_and_json_finite_telemetry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    _lat, k_space, _orbs = _setup_lattice((3,), distinct_offsets=False, n_orb_per_site=3)
+    _lat, k_space, _orbs = _setup_lattice(
+        (3,), distinct_offsets=False, n_orb_per_site=3
+    )
     n_k = k_space.dim
     orb_sp = IndexSpace.linear(3)
     col_sp = IndexSpace.linear(3)
@@ -2412,7 +3158,9 @@ def test_preconditioner_subnormal_complex_and_json_finite_telemetry(
         initial_frame=init,
         transport="periodic",
         scheme="shortest_shell",
-        preconditioner=Tensor(data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, col_sp)),
+        preconditioner=Tensor(
+            data=torch.ones((n_k, 3), dtype=torch.float64), dims=(k_space, col_sp)
+        ),
         max_iter=4,
     )
     json.dumps({k: v for k, v in ref.items() if k != "subspace"}, allow_nan=False)
@@ -2435,10 +3183,14 @@ def test_preconditioner_subnormal_complex_and_json_finite_telemetry(
                 preconditioner_basis=basis,
                 max_iter=4,
             )
-            json.dumps({k: v for k, v in got.items() if k != "subspace"}, allow_nan=False)
+            json.dumps(
+                {k: v for k, v in got.items() if k != "subspace"}, allow_nan=False
+            )
             assert got["stop_reason"] == "max_iters"
             assert got["preconditioner_null"] is False
-            assert got["omega_i_after"] == pytest.approx(ref["omega_i_after"], abs=1e-12)
+            assert got["omega_i_after"] == pytest.approx(
+                ref["omega_i_after"], abs=1e-12
+            )
             assert _proj_diff(got["subspace"], ref["subspace"]) < 1e-12
             assert got["normalized_last_accepted_step"] == pytest.approx(
                 ref["normalized_last_accepted_step"], rel=1e-11
@@ -2480,7 +3232,9 @@ def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
     assert pg_mesh_rows is sym_mesh_rows
 
     _lat, k_space, orbs = _setup_lattice((4, 4), n_orb_per_site=2)
-    stencil = build_neighbor_stencil(k_space, orbs, scheme="shortest_shell", transport="periodic")
+    stencil = build_neighbor_stencil(
+        k_space, orbs, scheme="shortest_shell", transport="periodic"
+    )
     # Legacy pickle compatibility for NeighborStencil exposed via qten.wannier
     rt_stencil = pickle.loads(pickle.dumps(stencil))
     assert np.array_equal(rt_stencil.neighbors, stencil.neighbors)
@@ -2489,7 +3243,9 @@ def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
     n_k = len(k_space)
     n_orb = len(orbs)
     rng = np.random.default_rng(202605)
-    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(size=(n_k, n_orb, n_orb))
+    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(
+        size=(n_k, n_orb, n_orb)
+    )
     q_full, _ = np.linalg.qr(raw)
     outer = Tensor(
         data=torch.tensor(q_full[:, :, :3], dtype=torch.complex128),
@@ -2535,7 +3291,9 @@ def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
             )
             assert all(ev.method == method for ev in events_scalar)
             assert all(ev.representation == rep for ev in events_scalar)
-            assert all(ev.subspace is None and ev.reduced_state is None for ev in events_scalar)
+            assert all(
+                ev.subspace is None and ev.reduced_state is None for ev in events_scalar
+            )
             if method == "grassmann":
                 assert all(
                     ev.step_size is not None
@@ -2561,7 +3319,9 @@ def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
             # 2. snapshot_frame="reduced" gives detached clone; caller mutation cannot corrupt solver
             events_red: list[DisentangleStep] = []
 
-            def _obs_red(ev: DisentangleStep, _buf: list[DisentangleStep] = events_red) -> None:
+            def _obs_red(
+                ev: DisentangleStep, _buf: list[DisentangleStep] = events_red
+            ) -> None:
                 assert ev.subspace is None
                 assert isinstance(ev.reduced_state, Tensor)
                 ev.reduced_state.data.zero_()
@@ -2584,7 +3344,9 @@ def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
             # 3. snapshot_frame=True ("full") gives orthonormal full subspace + reduced detached clones
             events_full: list[DisentangleStep] = []
 
-            def _obs_full(ev: DisentangleStep, _buf: list[DisentangleStep] = events_full) -> None:
+            def _obs_full(
+                ev: DisentangleStep, _buf: list[DisentangleStep] = events_full
+            ) -> None:
                 assert isinstance(ev.reduced_state, Tensor)
                 assert isinstance(ev.subspace, Tensor)
                 assert ev.subspace.shape == init_f.shape
@@ -2680,7 +3442,9 @@ def test_disentangle_symmetric_on_step_and_shared_core() -> None:
     # Build a smooth k-dependent C2-equivariant 2-band initial frame inside the 4-band orbital space
     n_k = len(k_space)
     k_frac = mesh_fractional_rows(k_space)
-    theta = 0.6 * np.cos(2.0 * np.pi * k_frac[:, 0]) + 0.4 * np.cos(2.0 * np.pi * k_frac[:, 1])
+    theta = 0.6 * np.cos(2.0 * np.pi * k_frac[:, 0]) + 0.4 * np.cos(
+        2.0 * np.pi * k_frac[:, 1]
+    )
     phi = 0.5 * np.cos(2.0 * np.pi * (k_frac[:, 0] + k_frac[:, 1]))
     init_arr = np.zeros((n_k, 4, 2), dtype=np.complex128)
     init_arr[:, 0, 0] = np.cos(theta)
@@ -2689,7 +3453,10 @@ def test_disentangle_symmetric_on_step_and_shared_core() -> None:
     init_arr[:, 3, 1] = np.sin(phi)
 
     outer = Tensor(
-        data=torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(n_k, 4, 4).clone(),
+        data=torch.eye(4, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, 4, 4)
+        .clone(),
         dims=(k_space, orbs, IndexSpace.linear(4)),
     )
     init = Tensor(

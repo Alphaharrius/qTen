@@ -70,7 +70,10 @@ def test_tensor_introspection_mh_and_to_numpy() -> None:
     assert t_c.mH.equal(t_c.h(-2, -1))
     assert t_c.mH.dims == (s1, s0)
 
-    t_r = Tensor(data=torch.zeros((0, 3), dtype=torch.float32), dims=(IndexSpace.linear(0), IndexSpace.linear(3)))
+    t_r = Tensor(
+        data=torch.zeros((0, 3), dtype=torch.float32),
+        dims=(IndexSpace.linear(0), IndexSpace.linear(3)),
+    )
     assert t_r.shape == (0, 3)
     assert t_r.dtype == torch.float32
     assert t_r.numel() == 0
@@ -106,7 +109,9 @@ def test_tensor_introspection_mh_and_to_numpy() -> None:
         np.array([0, 2], dtype=np.int64),
         np.array([1, 3], dtype=np.int64),
     )
-    mb_t = MomentumBlockTensor(data=_rand_iso(2, 2, 2, seed=7), dims=(mb_space, orb, orb))
+    mb_t = MomentumBlockTensor(
+        data=_rand_iso(2, 2, 2, seed=7), dims=(mb_space, orb, orb)
+    )
     mb_mh = mb_t.mH
     assert isinstance(mb_mh, MomentumBlockTensor)
     assert mb_mh.equal(mb_t.h(-2, -1))
@@ -174,18 +179,29 @@ def test_matrix_norm_and_slogdet(monkeypatch: pytest.MonkeyPatch) -> None:
     assert np.allclose(res_perm.logabsdet.to_numpy(), res.logabsdet.to_numpy())
 
     # Singular + integer + 0x0
-    sing_t = Tensor(data=torch.zeros((2, 2), dtype=torch.float64), dims=(IndexSpace.linear(2), IndexSpace.linear(2)))
+    sing_t = Tensor(
+        data=torch.zeros((2, 2), dtype=torch.float64),
+        dims=(IndexSpace.linear(2), IndexSpace.linear(2)),
+    )
     assert math.isinf(float(slogdet(sing_t).logabsdet.item()))
-    int_t = Tensor(data=torch.tensor([[2, 0], [0, 3]], dtype=torch.int64), dims=(IndexSpace.linear(2), IndexSpace.linear(2)))
+    int_t = Tensor(
+        data=torch.tensor([[2, 0], [0, 3]], dtype=torch.int64),
+        dims=(IndexSpace.linear(2), IndexSpace.linear(2)),
+    )
     int_res = slogdet(int_t)
     assert float(int_res.sign.item()) == pytest.approx(1.0)
     assert float(int_res.logabsdet.item()) == pytest.approx(math.log(6.0))
-    empty_t = Tensor(data=torch.empty((0, 0), dtype=torch.float64), dims=(IndexSpace.linear(0), IndexSpace.linear(0)))
+    empty_t = Tensor(
+        data=torch.empty((0, 0), dtype=torch.float64),
+        dims=(IndexSpace.linear(0), IndexSpace.linear(0)),
+    )
     assert float(slogdet(empty_t).sign.item()) == 1.0
     assert float(slogdet(empty_t).logabsdet.item()) == 0.0
 
 
-def test_projector_distance_and_overlap_svdvals(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_projector_distance_and_overlap_svdvals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     k_space, orb = _make_mesh((2, 3), 5)
     n_k = k_space.dim  # type: ignore[attr-defined]
@@ -195,7 +211,9 @@ def test_projector_distance_and_overlap_svdvals(monkeypatch: pytest.MonkeyPatch)
     b_t = Tensor(data=b_raw, dims=(k_space, orb, IndexSpace.linear(2)))  # type: ignore[arg-type]
 
     # Exact parity against explicit P_A - P_B and gauge invariance
-    p_diff_ref = torch.linalg.matrix_norm(a_raw @ a_raw.mH - b_raw @ b_raw.mH, ord="fro")
+    p_diff_ref = torch.linalg.matrix_norm(
+        a_raw @ a_raw.mH - b_raw @ b_raw.mH, ord="fro"
+    )
     d_none = projector_distance(a_t, b_t, reduction="none")
     assert isinstance(d_none, Tensor)
     assert d_none.dims == (k_space,)
@@ -276,7 +294,9 @@ def test_projector_distance_metric_axioms_and_polar_correction(
 
     # Exact near-orthonormal counterexample within default orthonormality_tol=1e-6:
     # A = [1, 0]^T, B = [1 - 2e-7, 0]^T span the exact same 1D subspace.
-    t_a = Tensor(data=torch.tensor([[1.0], [0.0]], dtype=torch.float64), dims=(s_row, s_col))
+    t_a = Tensor(
+        data=torch.tensor([[1.0], [0.0]], dtype=torch.float64), dims=(s_row, s_col)
+    )
     t_b = Tensor(
         data=torch.tensor([[1.0 - 2e-7], [0.0]], dtype=torch.float64),
         dims=(s_row, s_col),
@@ -329,10 +349,13 @@ def test_projector_distance_metric_axioms_and_polar_correction(
     fa32 = Tensor(data=q_a.to(torch.complex64), dims=fa.dims)
     fb32 = Tensor(data=q_b.to(torch.complex64), dims=fb.dims)
     assert projector_distance(fa32, fa32, reduction="max") < 1e-14
-    assert abs(
-        projector_distance(fa32, fb32, reduction="max")
-        - projector_distance(fb32, fa32, reduction="max")
-    ) < 1e-14
+    assert (
+        abs(
+            projector_distance(fa32, fb32, reduction="max")
+            - projector_distance(fb32, fa32, reduction="max")
+        )
+        < 1e-14
+    )
 
     # Large orthonormality_tol triggers eigh fallback; rank-deficient frames are rejected
     scaled_a = Tensor(data=1.8 * q_a, dims=fa.dims)
@@ -368,7 +391,9 @@ def test_projector_distance_metric_axioms_and_polar_correction(
     tb_d = Tensor(data=b_grad.detach(), dims=tb_g.dims)
     fd = (
         float(projector_distance(ta_p, tb_d, reduction="max", orthonormality_tol=1e-4))
-        - float(projector_distance(ta_m, tb_d, reduction="max", orthonormality_tol=1e-4))
+        - float(
+            projector_distance(ta_m, tb_d, reduction="max", orthonormality_tol=1e-4)
+        )
     ) / (2.0 * eps_fd)
     # Wirtinger derivative for real scalar loss: dL = Re(<grad, dA>) (PyTorch grad = 2 dL/dA*)
     ad = float((a_grad.grad.conj() * probe_dir).real.sum().item())
@@ -409,7 +434,9 @@ def test_projector_distance_metric_axioms_and_polar_correction(
     r4 = IndexSpace.linear(4)
     c2 = IndexSpace.linear(2)
     eye2_f = torch.eye(2, dtype=torch.float64)
-    a_blk = Tensor(data=torch.cat([eye2_f, torch.zeros_like(eye2_f)], dim=0), dims=(r4, c2))
+    a_blk = Tensor(
+        data=torch.cat([eye2_f, torch.zeros_like(eye2_f)], dim=0), dims=(r4, c2)
+    )
     b_blk_base = torch.cat([0.6 * eye2_f, 0.8 * eye2_f], dim=0)
     for s_val in (1.0, 1.25):
         s_p = torch.tensor(s_val, dtype=torch.float64, requires_grad=True)
@@ -455,7 +482,9 @@ def test_projector_distance_metric_axioms_and_polar_correction(
             )
         )
     ) / (2.0 * eps_fd)
-    assert float((b_deg.grad * dir_b).sum().item()) == pytest.approx(fd_deg, rel=1e-6, abs=1e-8)
+    assert float((b_deg.grad * dir_b).sum().item()) == pytest.approx(
+        fd_deg, rel=1e-6, abs=1e-8
+    )
 
     # Double backward through SVD polar fallback raises NotImplementedError.
     b_dbl = (1.25 * b_blk_base).clone().detach().requires_grad_(True)
@@ -497,7 +526,11 @@ def test_stable_polar_orthonormalize_contracts() -> None:
     s_mix = torch.diag(torch.tensor([2.0, 2.0, 0.5], dtype=torch.complex128))
     x_mix = (u0 @ s_mix @ v0.mH).unsqueeze(0).detach().requires_grad_(True)
     assert torch.autograd.gradcheck(
-        lambda t: stable_polar_orthonormalize(t), (x_mix,), eps=1e-6, atol=1e-6, rtol=1e-5
+        lambda t: stable_polar_orthonormalize(t),
+        (x_mix,),
+        eps=1e-6,
+        atol=1e-6,
+        rtol=1e-5,
     )
 
     # Wide matrix rejected even on an empty batch.

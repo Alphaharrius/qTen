@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+
 def _normalize_basis_scale(
     mat: np.ndarray,
 ) -> tuple[np.ndarray, float, float]:
@@ -37,7 +38,9 @@ def _normalize_basis_scale(
 
 
 def _validate_nonneg_radius(value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+    if isinstance(value, bool) or not isinstance(
+        value, (int, float, np.integer, np.floating)
+    ):
         raise TypeError(f"{name} must be a finite real number >= 0, got {value!r}.")
     out = float(value)
     if not math.isfinite(out) or out < 0.0:

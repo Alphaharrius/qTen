@@ -390,7 +390,12 @@ def test_matrix_exp_symbolic_covariance_identities_and_validation():
 
     # Identity: exp(A) @ exp(-A) == I under permuted symbolic bases
     neg_a_p = Tensor(data=-a_p.data, dims=a_p.dims)
-    prod = (matrix_exp(a_p) @ matrix_exp(neg_a_p)).align(0, batch).align(-2, orb4).align(-1, orb4)
+    prod = (
+        (matrix_exp(a_p) @ matrix_exp(neg_a_p))
+        .align(0, batch)
+        .align(-2, orb4)
+        .align(-1, orb4)
+    )
     eye4 = torch.eye(4, dtype=torch.float64).expand(5, 4, 4)
     assert torch.allclose(prod.data, eye4, atol=1e-13, rtol=1e-13)
 

@@ -60,7 +60,9 @@ def _as_square_matrix_tensor(
             )
         require_finite_tensor(obj, label)
         return obj, IndexSpace.linear(int(obj.shape[0]))
-    raise TypeError(f"{label} must be Tensor or torch.Tensor, got {type(obj).__name__}.")
+    raise TypeError(
+        f"{label} must be Tensor or torch.Tensor, got {type(obj).__name__}."
+    )
 
 
 def _normalize_rep_list(
@@ -90,8 +92,12 @@ def _complex_dtype(dtype: torch.dtype) -> torch.dtype:
     return torch.complex128
 
 
-def _align_bloch_frame(frame: Tensor[Any], action: BoundMagneticAction, label: str) -> Tensor[Any]:
-    return _align_bloch_frame_spaces(frame, action.momentum_space, action.orbital_space, label)
+def _align_bloch_frame(
+    frame: Tensor[Any], action: BoundMagneticAction, label: str
+) -> Tensor[Any]:
+    return _align_bloch_frame_spaces(
+        frame, action.momentum_space, action.orbital_space, label
+    )
 
 
 def _align_bloch_operator(
@@ -102,7 +108,10 @@ def _align_bloch_operator(
             f"{label} must be rank-3 (k, orb, orb), got rank {operator.rank()}."
         )
     out = operator
-    if out.dims[0] is not action.momentum_space and out.dims[0] != action.momentum_space:
+    if (
+        out.dims[0] is not action.momentum_space
+        and out.dims[0] != action.momentum_space
+    ):
         out = out.align(0, action.momentum_space)
     if out.dims[1] is not action.orbital_space and out.dims[1] != action.orbital_space:
         out = out.align(1, action.orbital_space)
@@ -154,9 +163,7 @@ def irrep_projector(
                 raise ValueError(f"irrep_dim must be positive, got {irrep_dim}.")
 
     if len(chars) != order:
-        raise ValueError(
-            f"target_irrep has {len(chars)} characters, expected {order}."
-        )
+        raise ValueError(f"target_irrep has {len(chars)} characters, expected {order}.")
 
     out_dtype = _complex_dtype(mats[0].dtype)
     device = mats[0].device
@@ -253,7 +260,9 @@ def isotypic_decomposition(
 
     eye_n = torch.eye(n_dim, dtype=torch.complex128, device=device)
     scale = math.sqrt(float(max(n_dim, 1)))
-    comp_res = float(torch.linalg.matrix_norm(proj_sum - eye_n, ord="fro").item()) / scale
+    comp_res = (
+        float(torch.linalg.matrix_norm(proj_sum - eye_n, ord="fro").item()) / scale
+    )
 
     orth_res = 0.0
     for i, bi in enumerate(bases_work):
@@ -318,11 +327,7 @@ def classify_frobenius_schur_structure(
         if little_group is not None and little_group.has_antiunitary:
             c_info = herring_wigner_indicator(little_group, target, tol=tol_f)
             return classify_frobenius_schur_structure(c_info, tol=tol_f)
-        mt = (
-            little_group.unitary_mul_table
-            if little_group is not None
-            else mul_table
-        )
+        mt = little_group.unitary_mul_table if little_group is not None else mul_table
         if mt is None:
             raise ValueError(
                 "Classifying a unitary ProjectiveIrrep without antiunitary little_group "
@@ -339,9 +344,13 @@ def classify_frobenius_schur_structure(
                 for h in range(n_u):
                     gh = int(mt[g, h])
                     prod = mats_c[g] @ mats_c[h]
-                    om_gh = complex((mats_c[gh].conj() * prod).sum().item()) / float(d_irr)
+                    om_gh = complex((mats_c[gh].conj() * prod).sum().item()) / float(
+                        d_irr
+                    )
                     err_gh = float(
-                        torch.linalg.matrix_norm(prod - om_gh * mats_c[gh], ord="fro").item()
+                        torch.linalg.matrix_norm(
+                            prod - om_gh * mats_c[gh], ord="fro"
+                        ).item()
                     ) / math.sqrt(float(max(d_irr, 1)))
                     if err_gh > max(tol_f, 1e-6):
                         raise ValueError(
@@ -363,13 +372,10 @@ def classify_frobenius_schur_structure(
                 "use a real cocycle section or supply an antiunitary little_group "
                 "for Herring-Wigner classification."
             )
-        fs = (
-            sum(
-                complex(om_tbl[h, h].real) * complex(target.characters[int(mt[h, h])])
-                for h in range(n_u)
-            )
-            / float(n_u)
-        )
+        fs = sum(
+            complex(om_tbl[h, h].real) * complex(target.characters[int(mt[h, h])])
+            for h in range(n_u)
+        ) / float(n_u)
         if abs(fs - 1.0) <= max(tol_f, 1e-4):
             return "real"
         if abs(fs + 1.0) <= max(tol_f, 1e-4):
@@ -437,7 +443,9 @@ def symmetry_adapted_basis(
             else subspace_at_k.align(0, orb_space)
         )
 
-    u_mats = little_group.subspace_representation(frame, unitary_only=True, tol=max(tol_f, 1e-6))
+    u_mats = little_group.subspace_representation(
+        frame, unitary_only=True, tol=max(tol_f, 1e-6)
+    )
     irreps = little_group.unitary_irreps(tol=min(tol_f, 1e-8))
     decomp = isotypic_decomposition(u_mats, irreps, tol=max(tol_f, 1e-5))
 
@@ -465,34 +473,47 @@ def symmetry_adapted_basis(
                 data=q_blk_amb,
                 dims=(orb_space, IndexSpace.linear(blk.subspace_dim)),
             )
-            m_blk = q_blk_amb.mH @ u_a0.data.to(dtype=torch.complex128) @ q_blk_amb.conj()
+            m_blk = (
+                q_blk_amb.mH @ u_a0.data.to(dtype=torch.complex128) @ q_blk_amb.conj()
+            )
             m_info = classify_antiunitary_matrix(
                 Tensor(
                     data=m_blk,
-                    dims=(IndexSpace.linear(blk.subspace_dim), IndexSpace.linear(blk.subspace_dim)),
+                    dims=(
+                        IndexSpace.linear(blk.subspace_dim),
+                        IndexSpace.linear(blk.subspace_dim),
+                    ),
                 ),
                 tol=max(tol_f, 1e-5),
             )
             if m_info.classification == "real":
-                q_blk_amb = antiunitary_real_basis(q_t, u_a0, tol=max(tol_f, 1e-5)).data.to(
-                    dtype=torch.complex128
-                )
+                q_blk_amb = antiunitary_real_basis(
+                    q_t, u_a0, tol=max(tol_f, 1e-5)
+                ).data.to(dtype=torch.complex128)
             elif m_info.classification == "kramers":
-                q_blk_amb = kramers_canonical_basis(q_t, u_a0, tol=max(tol_f, 1e-5)).data.to(
-                    dtype=torch.complex128
-                )
+                q_blk_amb = kramers_canonical_basis(
+                    q_t, u_a0, tol=max(tol_f, 1e-5)
+                ).data.to(dtype=torch.complex128)
         cols.append(q_blk_amb)
-        slices.append((blk.irrep.label, slice(cursor, cursor + blk.subspace_dim), fs_type))
+        slices.append(
+            (blk.irrep.label, slice(cursor, cursor + blk.subspace_dim), fs_type)
+        )
         cursor += blk.subspace_dim
 
     if cols:
         full_basis = torch.cat(cols, dim=1)
     else:
-        full_basis = torch.empty((orb_space.dim, 0), dtype=torch.complex128, device=device)
+        full_basis = torch.empty(
+            (orb_space.dim, 0), dtype=torch.complex128, device=device
+        )
 
     eye_r = torch.eye(cursor, dtype=torch.complex128, device=device)
     orth_err = (
-        float(torch.linalg.matrix_norm(full_basis.mH @ full_basis - eye_r, ord="fro").item())
+        float(
+            torch.linalg.matrix_norm(
+                full_basis.mH @ full_basis - eye_r, ord="fro"
+            ).item()
+        )
         if cursor > 0
         else 0.0
     )
@@ -540,7 +561,9 @@ def unitary_intertwiner(
         raise ValueError(
             f"Representation dimensions differ: {d} vs {int(right_mats[0].shape[0])}."
         )
-    out_dtype = _complex_dtype(torch.promote_types(left_mats[0].dtype, right_mats[0].dtype))
+    out_dtype = _complex_dtype(
+        torch.promote_types(left_mats[0].dtype, right_mats[0].dtype)
+    )
     device = left_mats[0].device
 
     left_c = [m.to(dtype=torch.complex128, device=device) for m in left_mats]
@@ -568,7 +591,8 @@ def unitary_intertwiner(
             continue
         u_cand = stable_polar_orthonormalize(m_avg, min_sv=1e-12, label="intertwiner")
         err = max(
-            float(torch.linalg.matrix_norm(rr @ u_cand - u_cand @ rl, ord="fro").item()) / scale
+            float(torch.linalg.matrix_norm(rr @ u_cand - u_cand @ rl, ord="fro").item())
+            / scale
             for rl, rr in zip(left_c, right_c, strict=True)
         )
         if err < best_err:
@@ -606,7 +630,9 @@ def antiunitary_intertwiner(
     tr_raw, right_dim = _as_square_matrix_tensor(t_right, "t_right")
     d = int(tl_raw.shape[0])
     if int(tr_raw.shape[0]) != d:
-        raise ValueError(f"Dimension mismatch: t_left is {d}x{d}, t_right is {tr_raw.shape[0]}x{tr_raw.shape[1]}.")
+        raise ValueError(
+            f"Dimension mismatch: t_left is {d}x{d}, t_right is {tr_raw.shape[0]}x{tr_raw.shape[1]}."
+        )
 
     out_dtype = _complex_dtype(torch.promote_types(tl_raw.dtype, tr_raw.dtype))
     device = tl_raw.device
@@ -619,13 +645,18 @@ def antiunitary_intertwiner(
         ov = complex((tl.conj() * tr).sum().item()) / float(d)
         if abs(abs(ov) - 1.0) <= tol_f:
             phase_full = ov / abs(ov)
-            err_prop = float(torch.linalg.matrix_norm(tr - phase_full * tl, ord="fro").item()) / scale
+            err_prop = (
+                float(torch.linalg.matrix_norm(tr - phase_full * tl, ord="fro").item())
+                / scale
+            )
             if err_prop <= tol_f:
                 half_angle = 0.5 * math.atan2(phase_full.imag, phase_full.real)
-                u_phase = complex(math.cos(half_angle), math.sin(half_angle)) * torch.eye(
-                    d, dtype=torch.complex128, device=device
+                u_phase = complex(
+                    math.cos(half_angle), math.sin(half_angle)
+                ) * torch.eye(d, dtype=torch.complex128, device=device)
+                return Tensor(
+                    data=u_phase.to(dtype=out_dtype), dims=(right_dim, left_dim)
                 )
-                return Tensor(data=u_phase.to(dtype=out_dtype), dims=(right_dim, left_dim))
 
     from ..pointgroups.magnetic import (
         antiunitary_real_basis,
@@ -635,8 +666,12 @@ def antiunitary_intertwiner(
 
     # General real (+I) or Kramers (-I) canonical intertwining.
     sp = IndexSpace.linear(d)
-    info_l = classify_antiunitary_matrix(Tensor(data=tl, dims=(sp, sp)), tol=max(tol_f, 1e-6))
-    info_r = classify_antiunitary_matrix(Tensor(data=tr, dims=(sp, sp)), tol=max(tol_f, 1e-6))
+    info_l = classify_antiunitary_matrix(
+        Tensor(data=tl, dims=(sp, sp)), tol=max(tol_f, 1e-6)
+    )
+    info_r = classify_antiunitary_matrix(
+        Tensor(data=tr, dims=(sp, sp)), tol=max(tol_f, 1e-6)
+    )
     if info_l.classification != info_r.classification or info_l.classification not in (
         "real",
         "kramers",
@@ -646,20 +681,33 @@ def antiunitary_intertwiner(
             f"(got {info_l.classification!r} and {info_r.classification!r})."
         )
 
-    eye_t = Tensor(data=torch.eye(d, dtype=torch.complex128, device=device), dims=(sp, sp))
+    eye_t = Tensor(
+        data=torch.eye(d, dtype=torch.complex128, device=device), dims=(sp, sp)
+    )
     tl_t = Tensor(data=tl, dims=(sp, sp))
     tr_t = Tensor(data=tr, dims=(sp, sp))
     if info_l.classification == "real":
         # Note: antiunitary_real_basis returns V such that V^H T V* = I => T = V V^T.
-        v_l = antiunitary_real_basis(eye_t, tl_t, tol=max(tol_f, 1e-6)).data.to(dtype=torch.complex128)
-        v_r = antiunitary_real_basis(eye_t, tr_t, tol=max(tol_f, 1e-6)).data.to(dtype=torch.complex128)
+        v_l = antiunitary_real_basis(eye_t, tl_t, tol=max(tol_f, 1e-6)).data.to(
+            dtype=torch.complex128
+        )
+        v_r = antiunitary_real_basis(eye_t, tr_t, tol=max(tol_f, 1e-6)).data.to(
+            dtype=torch.complex128
+        )
     else:
         # kramers_canonical_basis returns V such that V^H T V* = J => T = V J V^T.
-        v_l = kramers_canonical_basis(eye_t, tl_t, tol=max(tol_f, 1e-6)).data.to(dtype=torch.complex128)
-        v_r = kramers_canonical_basis(eye_t, tr_t, tol=max(tol_f, 1e-6)).data.to(dtype=torch.complex128)
+        v_l = kramers_canonical_basis(eye_t, tl_t, tol=max(tol_f, 1e-6)).data.to(
+            dtype=torch.complex128
+        )
+        v_r = kramers_canonical_basis(eye_t, tr_t, tol=max(tol_f, 1e-6)).data.to(
+            dtype=torch.complex128
+        )
 
     u_mat = v_r @ v_l.mH
-    err = float(torch.linalg.matrix_norm(u_mat @ tl @ u_mat.T - tr, ord="fro").item()) / scale
+    err = (
+        float(torch.linalg.matrix_norm(u_mat @ tl @ u_mat.T - tr, ord="fro").item())
+        / scale
+    )
     if err > max(tol_f, 1e-6):
         raise ValueError(
             f"Constructed antiunitary intertwiner failed verification (residual={err:.3e})."
@@ -689,7 +737,9 @@ def align_representation_basis(
     """
     tol_f = validate_nonneg_finite(tol, "tol")
     if reference_basis.rank() != 2 or target_basis.rank() != 2:
-        raise ValueError("reference_basis and target_basis must be rank-2 Tensors (ambient, r).")
+        raise ValueError(
+            "reference_basis and target_basis must be rank-2 Tensors (ambient, r)."
+        )
     v1_t = reference_basis
     v2_t = (
         target_basis
@@ -749,7 +799,9 @@ def align_representation_basis(
             eye_r = np.eye(r, dtype=np.complex128)
             rows_real: list[np.ndarray] = []
 
-            def _append_complex_eq(m_r: np.ndarray, m_rconj: np.ndarray | None = None) -> None:
+            def _append_complex_eq(
+                m_r: np.ndarray, m_rconj: np.ndarray | None = None
+            ) -> None:
                 # For eq: m_r @ vec(R) + m_rconj @ vec(R^*) = 0 with R = A + i B:
                 # Re: (Re(m_r) + Re(m_rc)) a + (-Im(m_r) + Im(m_rc)) b = 0
                 # Im: (Im(m_r) + Im(m_rc)) a + ( Re(m_r) - Re(m_rc)) b = 0
@@ -777,7 +829,9 @@ def align_representation_basis(
 
             sys_mat = np.vstack(rows_real)
             _u_s, s_vals, vh_s = np.linalg.svd(sys_mat, full_matrices=True)
-            null_tol = max(1e-10, tol_f * 1e-2) * (float(s_vals[0]) if s_vals.size > 0 else 1.0)
+            null_tol = max(1e-10, tol_f * 1e-2) * (
+                float(s_vals[0]) if s_vals.size > 0 else 1.0
+            )
             n_rank = int(np.sum(s_vals > null_tol))
             null_basis = vh_s[n_rank:, :]  # (k_null, 2 * r^2)
             if null_basis.shape[0] == 0:
@@ -789,7 +843,9 @@ def align_representation_basis(
                 a_blk = row_vec[: r * r].reshape(r, r)
                 b_blk = row_vec[r * r :].reshape(r, r)
                 basis_mats.append(
-                    torch.from_numpy(a_blk + 1j * b_blk).to(device=device, dtype=torch.complex128)
+                    torch.from_numpy(a_blk + 1j * b_blk).to(
+                        device=device, dtype=torch.complex128
+                    )
                 )
 
             rng = np.random.default_rng(seed)
@@ -806,7 +862,9 @@ def align_representation_basis(
                 s_x = batched_cpu_linalg(torch.linalg.svdvals, x_cand)
                 if float(s_x[-1].item()) <= 1e-8 * max(1.0, float(s_x[0].item())):
                     continue
-                r_cand = stable_polar_orthonormalize(x_cand, min_sv=1e-12, label="joint_intertwiner")
+                r_cand = stable_polar_orthonormalize(
+                    x_cand, min_sv=1e-12, label="joint_intertwiner"
+                )
                 u_err = max(
                     float(
                         torch.linalg.matrix_norm(
@@ -843,7 +901,9 @@ def align_representation_basis(
             )
             v2_aligned = v2 @ u_anti.mH
             t2_post = v2_aligned.mH @ u_tr @ v2_aligned.conj()
-            tr_err = float(torch.linalg.matrix_norm(t2_post - t1, ord="fro").item()) / scale
+            tr_err = (
+                float(torch.linalg.matrix_norm(t2_post - t1, ord="fro").item()) / scale
+            )
             if tr_err > tol_f:
                 raise ValueError(
                     f"Antiunitary alignment failed verification (residual={tr_err:.3e} > tol={tol_f:.3e})."
@@ -899,7 +959,9 @@ def _symmetrize_bloch_frame_data(
     r = int(a_work.shape[2])
     if r == 0 or int(a_work.shape[0]) == 0:
         return a_work, frame_al.dims[2], orig_dtype
-    q_init = stable_polar_orthonormalize(a_work, min_sv=max(min_sv, 1e-12), label="frame")
+    q_init = stable_polar_orthonormalize(
+        a_work, min_sv=max(min_sv, 1e-12), label="frame"
+    )
     q_init_t = Tensor(data=q_init, dims=frame_al.dims)
     q_sym_t = action.average_subspace(
         q_init_t, min_gap=min_gap, check_orthonormal=False
@@ -949,7 +1011,9 @@ def symmetry_preserving_polar(
         frame, action, sewings, symmetrize=symmetrize, min_gap=min_gap
     )
     out_dtype = _complex_dtype(orig_dtype)
-    q_work = stable_polar_orthonormalize(a_work, min_sv=1e-12, label="symmetry_preserving_polar")
+    q_work = stable_polar_orthonormalize(
+        a_work, min_sv=1e-12, label="symmetry_preserving_polar"
+    )
     q_t = Tensor(
         data=q_work.to(dtype=out_dtype),
         dims=(action.momentum_space, action.orbital_space, band_dim),
@@ -1019,11 +1083,15 @@ def symmetry_preserving_qr(
         frame, action, sewings, symmetrize=symmetrize, min_gap=min_gap
     )
     out_dtype = _complex_dtype(orig_dtype)
-    q_raw, r_raw = batched_cpu_linalg(lambda x: torch.linalg.qr(x, mode="reduced"), a_work)
+    q_raw, r_raw = batched_cpu_linalg(
+        lambda x: torch.linalg.qr(x, mode="reduced"), a_work
+    )
     # Canonicalize diagonal of R to positive real numbers so QR is unique on full-rank frames.
     diag_r = torch.diagonal(r_raw, dim1=-2, dim2=-1)
     abs_diag = torch.abs(diag_r)
-    safe_diag = torch.where(abs_diag > 1e-14, diag_r / abs_diag.clamp_min(1e-14), torch.ones_like(diag_r))
+    safe_diag = torch.where(
+        abs_diag > 1e-14, diag_r / abs_diag.clamp_min(1e-14), torch.ones_like(diag_r)
+    )
     q_can = q_raw * safe_diag.unsqueeze(-2)
     r_can = safe_diag.conj().unsqueeze(-1) * r_raw
     r_dim = IndexSpace.linear(int(q_can.shape[-1]))
@@ -1084,7 +1152,9 @@ def symmetry_preserving_svd(
     if is_square_op:
         op_al = _align_bloch_operator(tensor, action, "tensor")
         work = (
-            action.average_operator(op_al, hermitize=False).data.to(dtype=torch.complex128)
+            action.average_operator(op_al, hermitize=False).data.to(
+                dtype=torch.complex128
+            )
             if symmetrize
             else op_al.data.to(dtype=torch.complex128)
         )
@@ -1102,7 +1172,12 @@ def symmetry_preserving_svd(
         data=u_raw.to(dtype=out_dtype),
         dims=(action.momentum_space, action.orbital_space, sv_dim),
     )
-    if symmetrize and not is_square_op and int(u_raw.shape[0]) > 0 and int(u_raw.shape[2]) > 0:
+    if (
+        symmetrize
+        and not is_square_op
+        and int(u_raw.shape[0]) > 0
+        and int(u_raw.shape[2]) > 0
+    ):
         with torch.no_grad():
             res_sub = _scalar_residual(action.subspace_residual(u_t))
         if not math.isfinite(res_sub) or res_sub > tol_sym:
@@ -1154,7 +1229,9 @@ def symmetry_preserving_complement(
         )
 
     sub_work = stable_polar_orthonormalize(
-        sub_al.data.to(device=device, dtype=torch.complex128), min_sv=1e-12, label="subspace"
+        sub_al.data.to(device=device, dtype=torch.complex128),
+        min_sv=1e-12,
+        label="subspace",
     )
     p_sub = torch.matmul(sub_work, sub_work.mH)
 
@@ -1167,16 +1244,17 @@ def symmetry_preserving_complement(
             )
         r_outer = int(outer_al.data.shape[2])
         if r_sub > r_outer:
-            raise ValueError(
-                f"subspace rank {r_sub} exceeds outer rank {r_outer}."
-            )
+            raise ValueError(f"subspace rank {r_sub} exceeds outer rank {r_outer}.")
         outer_work = stable_polar_orthonormalize(
-            outer_al.data.to(device=device, dtype=torch.complex128), min_sv=1e-12, label="outer"
+            outer_al.data.to(device=device, dtype=torch.complex128),
+            min_sv=1e-12,
+            label="outer",
         )
         # Verify subspace is contained in outer.
         leak = float(
             torch.linalg.matrix_norm(
-                sub_work - torch.matmul(outer_work, torch.matmul(outer_work.mH, sub_work)),
+                sub_work
+                - torch.matmul(outer_work, torch.matmul(outer_work.mH, sub_work)),
                 ord="fro",
             )
             .amax()
@@ -1206,7 +1284,9 @@ def symmetry_preserving_complement(
         data=p_outer - p_sub,
         dims=(action.momentum_space, action.orbital_space, action.orbital_space),
     )
-    p_comp = action.average_operator(p_comp_raw, hermitize=True).data.to(dtype=torch.complex128)
+    p_comp = action.average_operator(p_comp_raw, hermitize=True).data.to(
+        dtype=torch.complex128
+    )
 
     step = n_k if chunk_size is None else max(1, int(chunk_size))
     comp_out = torch.empty((n_k, n_orb, r_comp), dtype=torch.complex128, device=device)
@@ -1287,11 +1367,11 @@ def symmetrize_grassmann_tangent(
         r_out = int(f.shape[-1])
         r_w = int(w.shape[-1])
         if r_out < r_w:
-            raise ValueError(
-                f"outer rank ({r_out}) must be >= frame rank ({r_w})."
-            )
+            raise ValueError(f"outer rank ({r_out}) must be >= frame rank ({r_w}).")
         if r_out > 0 and int(f.shape[0]) > 0:
-            eye_f = torch.eye(r_out, dtype=torch.complex128, device=f.device).unsqueeze(0)
+            eye_f = torch.eye(r_out, dtype=torch.complex128, device=f.device).unsqueeze(
+                0
+            )
             f_orth_err = float(
                 torch.linalg.matrix_norm(f.mH @ f - eye_f, ord="fro").amax().item()
             )
@@ -1309,7 +1389,9 @@ def symmetrize_grassmann_tangent(
         else [action.induced_sewing(w_al, g) for g in range(action.order)]
     )
     z_t = Tensor(data=z_gr, dims=w_al.dims)
-    z_sym = action.average_frame(z_t, eff_sewings, orthonormalize=False, check_rank=False)
+    z_sym = action.average_frame(
+        z_t, eff_sewings, orthonormalize=False, check_rank=False
+    )
     # Re-project horizontally to cancel 1e-16 numerical drift along W.
     z_sym_d = z_sym.data.to(dtype=torch.complex128)
     z_sym_d = z_sym_d - torch.matmul(w, torch.matmul(w.mH, z_sym_d))
@@ -1340,7 +1422,9 @@ def _eval_loss_and_egrad(
     val = objective(w_t)
     loss_t = val.data if isinstance(val, Tensor) else val
     if loss_t.numel() != 1:
-        raise ValueError(f"objective must return a scalar loss, got shape {tuple(loss_t.shape)}.")
+        raise ValueError(
+            f"objective must return a scalar loss, got shape {tuple(loss_t.shape)}."
+        )
     if loss_t.is_complex():
         loss_t = loss_t.real
     grad_w = torch.autograd.grad(loss_t, w_param)[0]
@@ -1370,8 +1454,14 @@ def optimize_stiefel_symmetric(
     """
     if isinstance(max_iter, bool) or not isinstance(max_iter, int) or max_iter < 0:
         raise ValueError(f"max_iter must be a non-negative integer, got {max_iter!r}.")
-    if isinstance(max_backtrack, bool) or not isinstance(max_backtrack, int) or max_backtrack < 1:
-        raise ValueError(f"max_backtrack must be a positive integer, got {max_backtrack!r}.")
+    if (
+        isinstance(max_backtrack, bool)
+        or not isinstance(max_backtrack, int)
+        or max_backtrack < 1
+    ):
+        raise ValueError(
+            f"max_backtrack must be a positive integer, got {max_backtrack!r}."
+        )
     step_f = validate_pos_finite(step_size, "step_size")
     grad_tol_f = validate_nonneg_finite(grad_tol, "grad_tol")
     armijo_f = validate_pos_finite(armijo_c, "armijo_c")
@@ -1412,7 +1502,9 @@ def optimize_stiefel_symmetric(
             sewings,
         )
         z = z_t.data.to(dtype=torch.complex128)
-        grad_norm = math.sqrt(float((z.conj() * z).real.sum().item()) / float(max(n_k, 1)))
+        grad_norm = math.sqrt(
+            float((z.conj() * z).real.sum().item()) / float(max(n_k, 1))
+        )
         if grad_norm <= grad_tol_f:
             converged = True
             break
@@ -1429,7 +1521,10 @@ def optimize_stiefel_symmetric(
                 val_try = objective(Tensor(data=w_try, dims=dims))
                 l_try = val_try.data if isinstance(val_try, Tensor) else val_try
                 loss_try = float((l_try.real if l_try.is_complex() else l_try).item())
-            if math.isfinite(loss_try) and loss_try <= loss_cur - armijo_f * cur_alpha * gn_sq_raw:
+            if (
+                math.isfinite(loss_try)
+                and loss_try <= loss_cur - armijo_f * cur_alpha * gn_sq_raw
+            ):
                 w_data = w_try
                 loss_cur = loss_try
                 history.append(loss_cur)
@@ -1453,11 +1548,17 @@ def optimize_stiefel_symmetric(
         action,
         sewings,
     ).data.to(dtype=torch.complex128)
-    grad_norm = math.sqrt(float((z_fin.conj() * z_fin).real.sum().item()) / float(max(n_k, 1)))
+    grad_norm = math.sqrt(
+        float((z_fin.conj() * z_fin).real.sum().item()) / float(max(n_k, 1))
+    )
     converged = math.isfinite(grad_norm) and grad_norm <= grad_tol_f
 
-    eye_r = torch.eye(int(w_eval.shape[-1]), dtype=torch.complex128, device=w_eval.device).unsqueeze(0)
-    orth_err = float(torch.linalg.matrix_norm(w_eval.mH @ w_eval - eye_r, ord="fro").amax().item())
+    eye_r = torch.eye(
+        int(w_eval.shape[-1]), dtype=torch.complex128, device=w_eval.device
+    ).unsqueeze(0)
+    orth_err = float(
+        torch.linalg.matrix_norm(w_eval.mH @ w_eval - eye_r, ord="fro").amax().item()
+    )
     sym_res = action.frame_residual(out_frame, sewings)
     return {
         "frame": out_frame,
@@ -1492,8 +1593,14 @@ def optimize_grassmann_symmetric(
     """
     if isinstance(max_iter, bool) or not isinstance(max_iter, int) or max_iter < 0:
         raise ValueError(f"max_iter must be a non-negative integer, got {max_iter!r}.")
-    if isinstance(max_backtrack, bool) or not isinstance(max_backtrack, int) or max_backtrack < 1:
-        raise ValueError(f"max_backtrack must be a positive integer, got {max_backtrack!r}.")
+    if (
+        isinstance(max_backtrack, bool)
+        or not isinstance(max_backtrack, int)
+        or max_backtrack < 1
+    ):
+        raise ValueError(
+            f"max_backtrack must be a positive integer, got {max_backtrack!r}."
+        )
     step_f = validate_pos_finite(step_size, "step_size")
     grad_tol_f = validate_nonneg_finite(grad_tol, "grad_tol")
     armijo_f = validate_pos_finite(armijo_c, "armijo_c")
@@ -1515,9 +1622,13 @@ def optimize_grassmann_symmetric(
         r_out = int(f_d.shape[-1])
         r_w = int(w_al.data.shape[-1])
         if r_out < r_w:
-            raise ValueError(f"outer rank ({r_out}) must be >= initial_frame rank ({r_w}).")
+            raise ValueError(
+                f"outer rank ({r_out}) must be >= initial_frame rank ({r_w})."
+            )
         if r_out > 0 and n_k > 0:
-            eye_f = torch.eye(r_out, dtype=torch.complex128, device=f_d.device).unsqueeze(0)
+            eye_f = torch.eye(
+                r_out, dtype=torch.complex128, device=f_d.device
+            ).unsqueeze(0)
             f_orth_err = float(
                 torch.linalg.matrix_norm(f_d.mH @ f_d - eye_f, ord="fro").amax().item()
             )
@@ -1546,7 +1657,9 @@ def optimize_grassmann_symmetric(
                 f"initial_frame is not contained in outer subspace (max leakage={outer_leak:.3e})."
             )
         w_data = stable_polar_orthonormalize(w_in, min_sv=1e-12, label="grassmann_init")
-    init_res = _scalar_residual(action.subspace_residual(Tensor(data=w_data, dims=dims)))
+    init_res = _scalar_residual(
+        action.subspace_residual(Tensor(data=w_data, dims=dims))
+    )
     if not math.isfinite(init_res) or init_res > sym_tol_f:
         raise ValueError(
             f"Projected initial_frame failed subspace equivariance check (residual={init_res:.3e} > sym_tol={sym_tol_f:.3e})."
@@ -1568,7 +1681,9 @@ def optimize_grassmann_symmetric(
             outer=outer_al,
         )
         z = z_t.data.to(dtype=torch.complex128)
-        grad_norm = math.sqrt(float((z.conj() * z).real.sum().item()) / float(max(n_k, 1)))
+        grad_norm = math.sqrt(
+            float((z.conj() * z).real.sum().item()) / float(max(n_k, 1))
+        )
         if grad_norm <= grad_tol_f:
             converged = True
             break
@@ -1584,7 +1699,10 @@ def optimize_grassmann_symmetric(
                 val_try = objective(Tensor(data=w_try, dims=dims))
                 l_try = val_try.data if isinstance(val_try, Tensor) else val_try
                 loss_try = float((l_try.real if l_try.is_complex() else l_try).item())
-            if math.isfinite(loss_try) and loss_try <= loss_cur - armijo_f * cur_alpha * gn_sq_raw:
+            if (
+                math.isfinite(loss_try)
+                and loss_try <= loss_cur - armijo_f * cur_alpha * gn_sq_raw
+            ):
                 w_data = w_try
                 loss_cur = loss_try
                 history.append(loss_cur)
@@ -1608,11 +1726,17 @@ def optimize_grassmann_symmetric(
         action,
         outer=outer_al,
     ).data.to(dtype=torch.complex128)
-    grad_norm = math.sqrt(float((z_fin.conj() * z_fin).real.sum().item()) / float(max(n_k, 1)))
+    grad_norm = math.sqrt(
+        float((z_fin.conj() * z_fin).real.sum().item()) / float(max(n_k, 1))
+    )
     converged = math.isfinite(grad_norm) and grad_norm <= grad_tol_f
 
-    eye_r = torch.eye(int(w_eval.shape[-1]), dtype=torch.complex128, device=w_eval.device).unsqueeze(0)
-    orth_err = float(torch.linalg.matrix_norm(w_eval.mH @ w_eval - eye_r, ord="fro").amax().item())
+    eye_r = torch.eye(
+        int(w_eval.shape[-1]), dtype=torch.complex128, device=w_eval.device
+    ).unsqueeze(0)
+    orth_err = float(
+        torch.linalg.matrix_norm(w_eval.mH @ w_eval - eye_r, ord="fro").amax().item()
+    )
     sym_res = _scalar_residual(action.subspace_residual(out_frame))
     return {
         "frame": out_frame,

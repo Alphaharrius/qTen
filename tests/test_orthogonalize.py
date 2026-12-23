@@ -222,9 +222,7 @@ def test_lowdin_join_fast_paths_mixed_chunks_and_momentum_guard(
 
     # 7. Real float64 rank-2 support & disjoint HilbertSpace labels preserved under MomentumSpace
     q_real, _ = torch.linalg.qr(torch.randn((8, 6), dtype=torch.float64, generator=gen))
-    left_r = Tensor(
-        data=q_real[:, :2], dims=(_space("rows", 8), _space("left_c", 2))
-    )
+    left_r = Tensor(data=q_real[:, :2], dims=(_space("rows", 8), _space("left_c", 2)))
     right_r = Tensor(
         data=q_real[:, 2:4], dims=(_space("rows", 8), _space("right_c", 2))
     )
@@ -282,13 +280,18 @@ def test_lowdin_join_enforces_rank_tolerance_and_validated_fast_path_limits():
     st_ok: dict[str, Any] = {}
     w_ok = lowdin_join(a_t, _b_vec(0.02), rank_tolerance=0.97, stats=st_ok)
     assert st_ok["fast"] == 1 and st_ok["fallback"] == 0
-    assert float(torch.linalg.matrix_norm(w_ok.data.mH @ w_ok.data - eye2).item()) < 1e-14
+    assert (
+        float(torch.linalg.matrix_norm(w_ok.data.mH @ w_ok.data - eye2).item()) < 1e-14
+    )
 
     # 2. Permissive block_tol=0.6 does not allow c=0.5 onto inaccurate binomial path.
     st_mid: dict[str, Any] = {}
     w_mid = lowdin_join(a_t, _b_vec(0.5), block_tol=0.6, stats=st_mid)
     assert st_mid["fast"] == 0 and st_mid["fallback"] == 1
-    assert float(torch.linalg.matrix_norm(w_mid.data.mH @ w_mid.data - eye2).item()) < 1e-14
+    assert (
+        float(torch.linalg.matrix_norm(w_mid.data.mH @ w_mid.data - eye2).item())
+        < 1e-14
+    )
 
     # 3. Identical unit vectors with block_tol=1.1 must still reject as rank-deficient.
     with pytest.raises(RuntimeError, match="linearly dependent columns"):
@@ -299,7 +302,8 @@ def test_lowdin_join_enforces_rank_tolerance_and_validated_fast_path_limits():
     w_diag = lowdin_join(a_t, _b_vec(0.02, scale=1.1), diag_tol=0.5, stats=st_diag)
     assert st_diag["fast"] == 0 and st_diag["fallback"] == 1
     assert (
-        float(torch.linalg.matrix_norm(w_diag.data.mH @ w_diag.data - eye2).item()) < 1e-14
+        float(torch.linalg.matrix_norm(w_diag.data.mH @ w_diag.data - eye2).item())
+        < 1e-14
     )
 
 
@@ -311,7 +315,9 @@ def test_lowdin_validation_zero_matrix_and_extreme_scales():
     eye2 = torch.eye(2, dtype=torch.float64)
 
     # 1. Zero matrix rejected on svd, eigh, and lowdin_join (even with rank_tolerance=0)
-    zero_t = Tensor(data=torch.zeros((2, 2), dtype=torch.float64), dims=(row_sp, col_sp))
+    zero_t = Tensor(
+        data=torch.zeros((2, 2), dtype=torch.float64), dims=(row_sp, col_sp)
+    )
     for method in ("svd", "eigh"):
         with pytest.raises(RuntimeError, match="linearly dependent columns"):
             lowdin_orthonormalize(zero_t, rank_tolerance=0.0, method=method)
@@ -391,7 +397,9 @@ def test_lowdin_validation_zero_matrix_and_extreme_scales():
         for method in ("svd", "eigh"):
             with pytest.raises(RuntimeError, match="linearly dependent columns"):
                 lowdin_orthonormalize(tiny_t, rank_tolerance=1e-12, method=method)
-            got_huge = lowdin_orthonormalize(huge_t, rank_tolerance=1e-12, method=method)
+            got_huge = lowdin_orthonormalize(
+                huge_t, rank_tolerance=1e-12, method=method
+            )
             assert torch.allclose(got_huge.data, eye_d, atol=1e-14)
         with pytest.raises(RuntimeError, match="linearly dependent columns"):
             lowdin_join(

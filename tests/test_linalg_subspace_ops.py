@@ -18,14 +18,23 @@ from qten.pointgroups import (
     point_group_subspace_error,
     pointgroup,
 )
-from qten.symbolics import HilbertSpace, IndexSpace, MomentumSpace, U1Basis, brillouin_zone
+from qten.symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumSpace,
+    U1Basis,
+    brillouin_zone,
+)
 
 
 def _chain_spaces(n_k: int = 4, n_orb: int = 4):
     lat = Lattice(
         basis=sy.ImmutableDenseMatrix([[1]]),
         shape=(n_k,),
-        unit_cell={f"o{i}": sy.ImmutableDenseMatrix([[sy.Rational(i, n_orb)]]) for i in range(n_orb)},
+        unit_cell={
+            f"o{i}": sy.ImmutableDenseMatrix([[sy.Rational(i, n_orb)]])
+            for i in range(n_orb)
+        },
     )
     kspace = brillouin_zone(lat.dual)
     orbitals = [U1Basis.new(lat.at(f"o{i}")) for i in range(n_orb)]
@@ -46,7 +55,9 @@ def test_concat_frames_aligns_permuted_orbitals_and_momenta():
         ],
         dtype=torch.complex128,
     )
-    H = qten.Tensor(data=H_mat.unsqueeze(0).expand(n_k, 4, 4).clone(), dims=(kspace, hspace, hspace))
+    H = qten.Tensor(
+        data=H_mat.unsqueeze(0).expand(n_k, 4, 4).clone(), dims=(kspace, hspace, hspace)
+    )
 
     # Build 3 frozen single-column frames; permute BOTH orbital and momentum basis on frame 2.
     f0 = L.orbital_basis_frame(H, (0,))
@@ -98,10 +109,17 @@ def test_verify_sector_decomposition_nan_partial_and_chunked_parity():
 
     # Complete decomposition with chunk_k=2 matches full evaluation
     rep_full = L.verify_sector_decomposition([f0, f1, f23], require_complete=True)
-    rep_chunk = L.verify_sector_decomposition([f0, f1, f23], require_complete=True, chunk_k=2)
+    rep_chunk = L.verify_sector_decomposition(
+        [f0, f1, f23], require_complete=True, chunk_k=2
+    )
     assert rep_full["orthogonality_err"] < 1e-12
-    assert rep_full["completeness_err"] is not None and rep_full["completeness_err"] < 1e-12
-    assert math.isclose(rep_chunk["completeness_err"], rep_full["completeness_err"], abs_tol=1e-12)
+    assert (
+        rep_full["completeness_err"] is not None
+        and rep_full["completeness_err"] < 1e-12
+    )
+    assert math.isclose(
+        rep_chunk["completeness_err"], rep_full["completeness_err"], abs_tol=1e-12
+    )
     assert rep_full["total_rank"] == 4
 
     # Partial decomposition allowed with require_complete=False, rejected with require_complete=True
@@ -121,10 +139,17 @@ def test_verify_sector_decomposition_nan_partial_and_chunked_parity():
     # Permuted orbital basis still passes orthogonality and completeness
     perm = [3, 2, 1, 0]
     h_perm = HilbertSpace.new([orbitals[i] for i in perm])
-    f1_perm = qten.Tensor(data=f1.data[:, perm, :].clone(), dims=(kspace, h_perm, f1.dims[2]))
-    rep_perm = L.verify_sector_decomposition([f0, f1_perm, f23], require_complete=True, chunk_k=2)
+    f1_perm = qten.Tensor(
+        data=f1.data[:, perm, :].clone(), dims=(kspace, h_perm, f1.dims[2])
+    )
+    rep_perm = L.verify_sector_decomposition(
+        [f0, f1_perm, f23], require_complete=True, chunk_k=2
+    )
     assert rep_perm["orthogonality_err"] < 1e-12
-    assert rep_perm["completeness_err"] is not None and rep_perm["completeness_err"] < 1e-12
+    assert (
+        rep_perm["completeness_err"] is not None
+        and rep_perm["completeness_err"] < 1e-12
+    )
 
 
 def test_select_spectral_subspace_strict_nearest_and_duplicates():
@@ -132,19 +157,31 @@ def test_select_spectral_subspace_strict_nearest_and_duplicates():
     _lat, kspace, hspace, _orbs = _chain_spaces(n_k=4, n_orb=2)
     evals = torch.tensor([-2.0, 2.0], dtype=torch.float64)
     H_mat = torch.diag(evals.to(torch.complex128))
-    H = qten.Tensor(data=H_mat.unsqueeze(0).expand(4, 2, 2).clone(), dims=(kspace, hspace, hspace))
+    H = qten.Tensor(
+        data=H_mat.unsqueeze(0).expand(4, 2, 2).clone(), dims=(kspace, hspace, hspace)
+    )
 
     # Strict mode rejects empty windows & cutoffs with no bands
     with pytest.raises(ValueError, match="energy_window"):
         L.select_spectral_subspace(
-            H, mode="energy_window", energy_window=(8.0, 9.0), rank=1, selection="strict"
+            H,
+            mode="energy_window",
+            energy_window=(8.0, 9.0),
+            rank=1,
+            selection="strict",
         )
     with pytest.raises(ValueError, match="outer_high"):
-        L.select_spectral_subspace(H, mode="outer_high", cutoff=10.0, selection="strict")
+        L.select_spectral_subspace(
+            H, mode="outer_high", cutoff=10.0, selection="strict"
+        )
 
     # Explicit nearest_rank selects the closest band to window center
     frame_nr, info_nr = L.select_spectral_subspace(
-        H, mode="energy_window", energy_window=(8.0, 9.0), rank=1, selection="nearest_rank"
+        H,
+        mode="energy_window",
+        energy_window=(8.0, 9.0),
+        rank=1,
+        selection="nearest_rank",
     )
     assert frame_nr.data.shape[-1] == 1
     assert info_nr["selection"] == "nearest_rank"
@@ -154,7 +191,9 @@ def test_select_spectral_subspace_strict_nearest_and_duplicates():
         L.select_spectral_subspace(H, mode="band_indices", band_indices=(0, -2))
 
     # Valid distinct indices succeed
-    frame_ok, info_ok = L.select_spectral_subspace(H, mode="band_indices", band_indices=(0, -1))
+    frame_ok, info_ok = L.select_spectral_subspace(
+        H, mode="band_indices", band_indices=(0, -1)
+    )
     assert frame_ok.data.shape[-1] == 2
     assert info_ok["outer_rank"] == 2
 
@@ -195,17 +234,29 @@ def test_bind_symmetry_and_subspace_error_analytical_normalization():
     action_type_i = bind_symmetry(
         MagneticPointGroup.type_i(group).fixpoint_at(origin), kspace, hspace
     )
-    assert abs(action_direct.subspace_residual(f_sym) - action_type_i.subspace_residual(f_sym)) < 1e-14
+    assert (
+        abs(
+            action_direct.subspace_residual(f_sym)
+            - action_type_i.subspace_residual(f_sym)
+        )
+        < 1e-14
+    )
     assert point_group_subspace_error(f_sym, group, fixpoint=origin) < 1e-13
     assert point_group_subspace_error(f_sym, group) < 1e-13  # default origin = 0
 
     # Analytical check for rank-1: A = (0.8, 0.6), C2 A = (0.6, 0.8), |<A, B>| = 0.96
     # Normalized distance: sqrt(1 - 0.96^2) = 0.28; unnormalized: 0.28 * sqrt(2).
-    err_norm = point_group_subspace_error(f_asym, group, fixpoint=origin, normalized=True)
-    err_unnorm = point_group_subspace_error(f_asym, group, fixpoint=origin, normalized=False)
+    err_norm = point_group_subspace_error(
+        f_asym, group, fixpoint=origin, normalized=True
+    )
+    err_unnorm = point_group_subspace_error(
+        f_asym, group, fixpoint=origin, normalized=False
+    )
     assert math.isclose(err_norm, 0.28, rel_tol=0.0, abs_tol=1e-14)
     assert math.isclose(err_unnorm, 0.28 * math.sqrt(2.0), rel_tol=0.0, abs_tol=1e-14)
-    assert math.isclose(err_unnorm, float(action_direct.subspace_residual(f_asym)), abs_tol=1e-14)
+    assert math.isclose(
+        err_unnorm, float(action_direct.subspace_residual(f_asym)), abs_tol=1e-14
+    )
 
     # Orbital permutation invariance on non-zero residual
     hspace_perm = HilbertSpace.new([orbs[1], orbs[0]])
@@ -213,7 +264,9 @@ def test_bind_symmetry_and_subspace_error_analytical_normalization():
         data=f_asym.data[:, [1, 0], :].clone(),
         dims=(kspace, hspace_perm, IndexSpace.linear(1)),
     )
-    err_perm = point_group_subspace_error(f_asym_perm, group, fixpoint=origin, normalized=True)
+    err_perm = point_group_subspace_error(
+        f_asym_perm, group, fixpoint=origin, normalized=True
+    )
     assert math.isclose(err_perm, 0.28, rel_tol=0.0, abs_tol=1e-14)
 
     # Rank-2 analytical check on 4-orbital C2 model with two independent blocks (angles alpha, beta)
@@ -340,9 +393,9 @@ def test_momentum_block_space_lattice_inference_ops_zero_materialization(
 
     n_k = int(k_parent.dim)
     rng = torch.Generator().manual_seed(7)
-    raw_h = torch.randn((n_k, 4, 4), generator=rng, dtype=torch.float64) + 1j * torch.randn(
+    raw_h = torch.randn(
         (n_k, 4, 4), generator=rng, dtype=torch.float64
-    )
+    ) + 1j * torch.randn((n_k, 4, 4), generator=rng, dtype=torch.float64)
     raw_h = 0.5 * (raw_h + raw_h.mH)
     h_op = qten.Tensor(data=raw_h, dims=(k_parent, orb_parent, orb_parent))
 
@@ -454,7 +507,9 @@ def test_spinless_tr_non_diagonal_boundary_and_missing_partner(
     assert float(polished.data.abs().max().item()) < 1e-14
 
     # Constant H(k) = sigma_x is TR-symmetric, residual MUST be 0.0
-    sigma_x = torch.tensor([[0.0, 1.0 + 0.0j], [1.0 + 0.0j, 0.0]], dtype=torch.complex128)
+    sigma_x = torch.tensor(
+        [[0.0, 1.0 + 0.0j], [1.0 + 0.0j, 0.0]], dtype=torch.complex128
+    )
     h_sx = qten.Tensor(
         data=sigma_x.unsqueeze(0).expand(n_k, 2, 2).clone(),
         dims=(k_space, orb_space, orb_space),
@@ -515,7 +570,9 @@ def test_spinless_time_reversal_extreme_scales_and_pointgroups_exports(
     n_k = int(k_space.dim)
 
     sigma_y = torch.tensor([[0.0, -1.0j], [1.0j, 0.0]], dtype=torch.complex128)
-    sigma_x = torch.tensor([[0.0, 1.0 + 0.0j], [1.0 + 0.0j, 0.0]], dtype=torch.complex128)
+    sigma_x = torch.tensor(
+        [[0.0, 1.0 + 0.0j], [1.0 + 0.0j, 0.0]], dtype=torch.complex128
+    )
 
     for scale in (1.0, 1e-200, 1e200):
         h_sy = qten.Tensor(
@@ -615,7 +672,9 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
     assert pol_swapped.dims == h_swapped.dims
     pol_aligned = pol_swapped.align(-1, row_sp)
     evals = torch.linalg.eigvalsh(pol_aligned.data[0]).real
-    assert torch.allclose(evals, torch.tensor([-1.0, 3.0], dtype=torch.float64), atol=1e-13)
+    assert torch.allclose(
+        evals, torch.tensor([-1.0, 3.0], dtype=torch.float64), atol=1e-13
+    )
     assert float((pol_aligned.data - h_ref.data).abs().max().item()) < 1e-14
     # Strict idempotency
     pol_twice = polish_spinless_time_reversal(pol_swapped)
@@ -629,7 +688,10 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
     assert p_swapped.dims == (k_sp, row_sp, row_sp)
     assert float((p_swapped.data - p_ref.data).abs().max().item()) < 1e-14
     assert float((p_swapped.data - p_swapped.data.mH).abs().max().item()) < 1e-14
-    assert float((p_swapped.data @ p_swapped.data - p_swapped.data).abs().max().item()) < 1e-14
+    assert (
+        float((p_swapped.data @ p_swapped.data - p_swapped.data).abs().max().item())
+        < 1e-14
+    )
     for n_occ in (0, 1, 2):
         pn_ref = L.spectral_projector(h_ref, n_occ=n_occ)
         pn_sw = L.spectral_projector(h_swapped, n_occ=n_occ)
@@ -643,7 +705,10 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
         with pytest.raises((ValueError, TypeError)):
             assert_pure(p_ref, threshold=bad_tol)  # type: ignore[arg-type]
     mixed = qten.Tensor(
-        data=(0.5 * torch.eye(2, dtype=torch.complex128)).unsqueeze(0).expand(n_k, 2, 2).clone(),
+        data=(0.5 * torch.eye(2, dtype=torch.complex128))
+        .unsqueeze(0)
+        .expand(n_k, 2, 2)
+        .clone(),
         dims=(k_sp, row_sp, row_sp),
     )
     with pytest.raises(ValueError):
@@ -672,7 +737,9 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
         for row in k4_fracs
     ]
     perm_k_idx = [2, 0, 3, 1]
-    k4_perm = MomentumSpace(OrderedDict((k4_elems[i], idx) for idx, i in enumerate(perm_k_idx)))
+    k4_perm = MomentumSpace(
+        OrderedDict((k4_elems[i], idx) for idx, i in enumerate(perm_k_idx))
+    )
     orb4 = tuple(U1Basis.new(site) for site in lat4.unit_cell.values())
     row4 = HilbertSpace.new(orb4)
 
@@ -710,16 +777,26 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
             assert float((p_rc.data - p_rc.data.mH).abs().max().item()) < 1e-12
             assert float((p_rc.data @ p_rc.data - p_rc.data).abs().max().item()) < 1e-12
             p_rc_back = p_rc.align(-2, row4).align(-1, row4)
-            assert float((p_rc_back.data - p_base_fermi.data).abs().max().item()) < 1e-12
+            assert (
+                float((p_rc_back.data - p_base_fermi.data).abs().max().item()) < 1e-12
+            )
 
             for n_occ in range(5):
                 pn_ref = L.spectral_projector(h_base, n_occ=n_occ)
-                pn_rc = L.spectral_projector(h_rc, n_occ=n_occ).align(-2, row4).align(-1, row4)
+                pn_rc = (
+                    L.spectral_projector(h_rc, n_occ=n_occ)
+                    .align(-2, row4)
+                    .align(-1, row4)
+                )
                 assert float((pn_rc.data - pn_ref.data).abs().max().item()) < 1e-12
 
             # Check TR error & polish covariance under both orbital and momentum permutations
-            assert spinless_time_reversal_error(h_rc) == pytest.approx(tr_err_base, abs=1e-12)
-            assert spinless_time_reversal_error(h_rc_k) == pytest.approx(tr_err_base, abs=1e-12)
+            assert spinless_time_reversal_error(h_rc) == pytest.approx(
+                tr_err_base, abs=1e-12
+            )
+            assert spinless_time_reversal_error(h_rc_k) == pytest.approx(
+                tr_err_base, abs=1e-12
+            )
             pol_rc = polish_spinless_time_reversal(h_rc)
             assert pol_rc.dims == h_rc.dims
             pol_rc_back = pol_rc.align(-2, row4).align(-1, row4)
@@ -765,7 +842,9 @@ def test_spectral_projector_and_residuals_symbolic_covariance_properties(
         )
         assert pol_s.dims == hs_scaled.dims
         pol_s_aligned = pol_s.align(-1, s_row)
-        rel_err = float((pol_s_aligned.data - h_spin_base.data * scale).abs().max().item() / scale)
+        rel_err = float(
+            (pol_s_aligned.data - h_spin_base.data * scale).abs().max().item() / scale
+        )
         assert rel_err < 1e-13
         assert rep_s["herm"] < 1e-14
         assert rep_s["tr"] < 1e-14

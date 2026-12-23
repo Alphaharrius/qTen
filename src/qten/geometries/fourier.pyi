@@ -48,6 +48,7 @@ class FourierApplyPlan:
         dtype: torch.dtype | None = None,
         chunk_k: int = 1024,
     ) -> Tensor: ...
+
 def prepare_fourier_apply(
     k_space: MomentumSpace,
     bloch_space: HilbertSpace,

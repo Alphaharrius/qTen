@@ -114,7 +114,9 @@ def _is_exact_integer(expr: sy.Expr, *, float_tol: float = 1e-10) -> bool:
             num = complex(sy.N(val, 30))
         except (TypeError, ValueError):
             return False
-        return abs(num.imag) <= float_tol and abs(num.real - round(num.real)) <= float_tol
+        return (
+            abs(num.imag) <= float_tol and abs(num.real - round(num.real)) <= float_tol
+        )
     if val.is_integer is True:
         return True
     if val.is_integer is False:
@@ -152,7 +154,11 @@ def _is_exact_zero(expr: sy.Expr, *, float_tol: float = 1e-10) -> bool:
 
 
 def _is_exact_zero_matrix(mat: sy.MatrixBase, *, float_tol: float = 1e-10) -> bool:
-    return all(_is_exact_zero(mat[i, j], float_tol=float_tol) for i in range(mat.rows) for j in range(mat.cols))
+    return all(
+        _is_exact_zero(mat[i, j], float_tol=float_tol)
+        for i in range(mat.rows)
+        for j in range(mat.cols)
+    )
 
 
 def _is_integer_matrix(mat: sy.MatrixBase, *, float_tol: float = 1e-10) -> bool:
@@ -174,7 +180,9 @@ def _split_cell_and_frac(
     for i in range(vec.rows):
         val = sy.simplify(vec[i, 0])
         if val.free_symbols:
-            raise ValueError(f"Symbolic free variables are not supported in coordinate {val}.")
+            raise ValueError(
+                f"Symbolic free variables are not supported in coordinate {val}."
+            )
         if val.atoms(sy.Float):
             num = complex(sy.N(val, 30))
             if abs(num.imag) > float_tol:
@@ -251,7 +259,9 @@ def _resolve_real_space(space: AffineSpace | ReciprocalLattice) -> AffineSpace:
     return space
 
 
-def _offset_rep_in_frame(offset: Offset[Any], frame: AffineSpace) -> sy.ImmutableDenseMatrix:
+def _offset_rep_in_frame(
+    offset: Offset[Any], frame: AffineSpace
+) -> sy.ImmutableDenseMatrix:
     """Return ``offset`` coordinates in ``frame`` without supercell wrapping."""
     if offset.space == frame or offset.space.basis == frame.basis:
         return sy.ImmutableDenseMatrix(offset.rep)
@@ -260,7 +270,9 @@ def _offset_rep_in_frame(offset: Offset[Any], frame: AffineSpace) -> sy.Immutabl
     return sy.ImmutableDenseMatrix(sy.simplify(b_new.inv() @ b_old @ offset.rep))
 
 
-def _resolve_device(device: Device | None, fallback: torch.device | None = None) -> torch.device:
+def _resolve_device(
+    device: Device | None, fallback: torch.device | None = None
+) -> torch.device:
     if device is not None:
         return device.torch_device()
     if fallback is not None:
@@ -284,7 +296,9 @@ def _maybe_polar_orthonormalize_frames(
         return data
     with torch.no_grad():
         eye_r = torch.eye(r, dtype=data.dtype, device=data.device).unsqueeze(0)
-        err = float(torch.linalg.matrix_norm(data.mH @ data - eye_r, ord="fro").amax().item())
+        err = float(
+            torch.linalg.matrix_norm(data.mH @ data - eye_r, ord="fro").amax().item()
+        )
     if not math.isfinite(err) or err > tol_f:
         raise ValueError(
             f"{label} failed orthonormality check (max ||W^H W - I||_F = {err:.3e} > tol={tol_f:.3e})."
@@ -414,7 +428,9 @@ class MagneticOpr:
 
     def __post_init__(self) -> None:
         if not isinstance(self.opr, PointGroupOpr):
-            raise TypeError(f"opr must be a PointGroupOpr, got {type(self.opr).__name__}.")
+            raise TypeError(
+                f"opr must be a PointGroupOpr, got {type(self.opr).__name__}."
+            )
         if not isinstance(self.antiunitary, bool):
             raise TypeError(
                 f"antiunitary must be a bool, got {type(self.antiunitary).__name__}."
@@ -461,7 +477,9 @@ class MagneticOpr:
         self, space: AffineSpace | ReciprocalLattice
     ) -> sy.ImmutableDenseMatrix:
         real = _resolve_real_space(space)
-        return sy.ImmutableDenseMatrix(self.rebase(AffineSpace(basis=real.basis)).opr.g.irrep)
+        return sy.ImmutableDenseMatrix(
+            self.rebase(AffineSpace(basis=real.basis)).opr.g.irrep
+        )
 
     def reciprocal_fractional_matrix(
         self, space: AffineSpace | ReciprocalLattice
@@ -486,7 +504,9 @@ class MagneticOpr:
         """Return the abstract Cartesian :class:`MagneticPointElement`."""
         cart_space = AffineSpace(basis=sy.ImmutableDenseMatrix.eye(self.dim))
         cart_opr = self.rebase(cart_space)
-        return MagneticPointElement(element=cart_opr.opr.g, antiunitary=self.antiunitary)
+        return MagneticPointElement(
+            element=cart_opr.opr.g, antiunitary=self.antiunitary
+        )
 
 
 def _extract_unitary_elements(
@@ -563,7 +583,9 @@ def _close_magnetic_generators(
         ),
         antiunitary=False,
     )
-    seen: dict[tuple[tuple[float, ...], tuple[float, ...] | None, bool], MagneticPointElement] = {}
+    seen: dict[
+        tuple[tuple[float, ...], tuple[float, ...] | None, bool], MagneticPointElement
+    ] = {}
     queue: deque[MagneticPointElement] = deque()
 
     def _add(cand: MagneticPointElement) -> None:
@@ -605,7 +627,9 @@ class MagneticPointGroup:
         if not self.elements:
             raise ValueError("MagneticPointGroup requires at least one element.")
         if self.spin not in {"electron", "trivial"}:
-            raise ValueError(f"spin must be 'electron' or 'trivial', got {self.spin!r}.")
+            raise ValueError(
+                f"spin must be 'electron' or 'trivial', got {self.spin!r}."
+            )
         dim = len(self.axes)
         any_rot3 = any(elem.element.rotation3 is not None for elem in self.elements)
         all_rot3 = all(elem.element.rotation3 is not None for elem in self.elements)
@@ -629,7 +653,8 @@ class MagneticPointGroup:
                 )
         has_rot3 = any_rot3
         seen: dict[
-            tuple[tuple[float, ...], tuple[float, ...] | None, bool], MagneticPointElement
+            tuple[tuple[float, ...], tuple[float, ...] | None, bool],
+            MagneticPointElement,
         ] = {}
         for elem in self.elements:
             if not isinstance(elem, MagneticPointElement):
@@ -658,13 +683,17 @@ class MagneticPointGroup:
             antiunitary=False,
         )
         if _mag_elem_key(ident) not in seen:
-            raise ValueError("MagneticPointGroup must contain the unitary identity element.")
+            raise ValueError(
+                "MagneticPointGroup must contain the unitary identity element."
+            )
         for left in self.elements:
             if _mag_elem_key(left.inv()) not in seen:
                 raise ValueError("MagneticPointGroup is not closed under inverses.")
             for right in self.elements:
                 if _mag_elem_key(left @ right) not in seen:
-                    raise ValueError("MagneticPointGroup is not closed under composition.")
+                    raise ValueError(
+                        "MagneticPointGroup is not closed under composition."
+                    )
 
         n_u = sum(1 for e in self.elements if not e.antiunitary)
         n_a = len(self.elements) - n_u
@@ -703,9 +732,7 @@ class MagneticPointGroup:
     def unitary_point_group(self) -> FinitePointGroup:
         """Return the unitary subgroup :math:`H` as a :class:`FinitePointGroup`."""
         members = self.unitary_subgroup
-        gens = tuple(
-            e.element for e in members if not is_identity_element(e.element)
-        )
+        gens = tuple(e.element for e in members if not is_identity_element(e.element))
         if not gens:
             gens = (members[0].element,)
         return FinitePointGroup(
@@ -727,9 +754,13 @@ class MagneticPointGroup:
         max_order: int = 512,
     ) -> MagneticPointGroup:
         if not generators:
-            raise ValueError("MagneticPointGroup.from_generators requires at least one generator.")
+            raise ValueError(
+                "MagneticPointGroup.from_generators requires at least one generator."
+            )
         converted = tuple(
-            g if isinstance(g, MagneticPointElement) else MagneticPointElement(g, antiunitary=False)
+            g
+            if isinstance(g, MagneticPointElement)
+            else MagneticPointElement(g, antiunitary=False)
             for g in generators
         )
         closed = _close_magnetic_generators(converted, max_order=max_order)
@@ -764,7 +795,9 @@ class MagneticPointGroup:
         elems = _extract_unitary_elements(group)
         first = elems[0]
         dim = len(first.axes)
-        ident_rot3 = sy.ImmutableDenseMatrix.eye(3) if first.rotation3 is not None else None
+        ident_rot3 = (
+            sy.ImmutableDenseMatrix.eye(3) if first.rotation3 is not None else None
+        )
         tr_elem = MagneticPointElement(
             element=PointGroupElement(
                 irrep=sy.ImmutableDenseMatrix.eye(dim),
@@ -776,7 +809,9 @@ class MagneticPointGroup:
         )
         mg = cls.from_generators((*elems, tr_elem), symbol=symbol, max_order=max_order)
         if mg.group_type != "II":
-            raise ValueError(f"Expected Type II magnetic point group, got {mg.group_type!r}.")
+            raise ValueError(
+                f"Expected Type II magnetic point group, got {mg.group_type!r}."
+            )
         return mg
 
     @classmethod
@@ -888,11 +923,15 @@ class PlacedMagneticPointGroup:
         if len(operations) > max_order:
             raise ValueError(f"Number of operations exceeds max_order={max_order}.")
 
-        lat = lattice if lattice is not None else (
-            center.space if isinstance(center.space, Lattice) else None
+        lat = (
+            lattice
+            if lattice is not None
+            else (center.space if isinstance(center.space, Lattice) else None)
         )
-        frame = AffineSpace(basis=lat.basis) if lat is not None else AffineSpace(
-            basis=center.space.basis
+        frame = (
+            AffineSpace(basis=lat.basis)
+            if lat is not None
+            else AffineSpace(basis=center.space.basis)
         )
         c_rep = _offset_rep_in_frame(center, frame)
         c_frame = Offset(rep=c_rep, space=frame)
@@ -967,7 +1006,9 @@ class PlacedMagneticPointGroup:
         if canonicalize:
             ordered_ops = tuple(elem.fixpoint_at(c_frame) for elem in group.elements)
         else:
-            ordered_ops = tuple(by_key[_mag_elem_key(elem)][1] for elem in group.elements)
+            ordered_ops = tuple(
+                by_key[_mag_elem_key(elem)][1] for elem in group.elements
+            )
 
         return cls(
             group=group,
@@ -1127,7 +1168,9 @@ class AntiunitarySquareInfo:
 
 def _align_rank2_square_matrix(matrix: Tensor[Any], fn_name: str) -> Tensor[Any]:
     if matrix.rank() != 2:
-        raise ValueError(f"{fn_name} requires a rank-2 square matrix, got rank {matrix.rank()}.")
+        raise ValueError(
+            f"{fn_name} requires a rank-2 square matrix, got rank {matrix.rank()}."
+        )
     if matrix.data.shape[0] != matrix.data.shape[1]:
         raise ValueError(
             f"{fn_name} requires a square matrix, got shape {tuple(matrix.data.shape)}."
@@ -1185,7 +1228,10 @@ def classify_antiunitary_matrix(
     m = mat.data.to(dtype=torch.complex128)
     require_finite_tensor(m, "classify_antiunitary_matrix")
     if n == 0:
-        sq = Tensor(data=torch.empty((0, 0), dtype=torch.complex128, device=m.device), dims=mat.dims)
+        sq = Tensor(
+            data=torch.empty((0, 0), dtype=torch.complex128, device=m.device),
+            dims=mat.dims,
+        )
         return AntiunitarySquareInfo(
             classification="real", sign=1, residual=0.0, square_matrix=sq
         )
@@ -1201,7 +1247,9 @@ def classify_antiunitary_matrix(
     res_plus = float(torch.linalg.matrix_norm(sq_raw - eye, ord="fro").item()) / scale
     res_minus = float(torch.linalg.matrix_norm(sq_raw + eye, ord="fro").item()) / scale
     if not math.isfinite(res_plus) or not math.isfinite(res_minus):
-        raise ValueError("classify_antiunitary_matrix encountered non-finite residuals.")
+        raise ValueError(
+            "classify_antiunitary_matrix encountered non-finite residuals."
+        )
     sq_t = Tensor(data=sq_raw, dims=mat.dims)
     if res_plus <= tol_f:
         return AntiunitarySquareInfo("real", 1, res_plus, sq_t)
@@ -1223,7 +1271,9 @@ def _prepare_subspace_antiunitary(
         else None
     )
     if cols.rank() != 2:
-        raise ValueError(f"{fn_name} requires a rank-2 column frame, got rank {cols.rank()}.")
+        raise ValueError(
+            f"{fn_name} requires a rank-2 column frame, got rank {cols.rank()}."
+        )
     mat = _align_rank2_square_matrix(matrix, fn_name)
     cols_al = cols.align(0, mat.dims[0]) if cols.dims[0] != mat.dims[0] else cols
     require_finite_tensor(cols_al.data, f"{fn_name} cols")
@@ -1254,10 +1304,9 @@ def _prepare_subspace_antiunitary(
         return w, s, cols_al.dims, info
 
     eye_n = torch.eye(n_orb, dtype=torch.complex128, device=w.device)
-    unit_err = (
-        float(torch.linalg.matrix_norm(m.mH @ m - eye_n, ord="fro").item())
-        / math.sqrt(float(n_orb))
-    )
+    unit_err = float(
+        torch.linalg.matrix_norm(m.mH @ m - eye_n, ord="fro").item()
+    ) / math.sqrt(float(n_orb))
     if not math.isfinite(unit_err) or unit_err > unit_tol_f:
         raise ValueError(
             f"{fn_name} requires a unitary matrix M "
@@ -1265,7 +1314,9 @@ def _prepare_subspace_antiunitary(
         )
     mw_conj = m @ w.conj()
     s = w.mH @ mw_conj
-    leak = float(torch.linalg.matrix_norm(mw_conj - w @ s, ord="fro").item()) / math.sqrt(float(r))
+    leak = float(
+        torch.linalg.matrix_norm(mw_conj - w @ s, ord="fro").item()
+    ) / math.sqrt(float(r))
     if not math.isfinite(leak) or leak > tol_f:
         raise ValueError(
             f"{fn_name} requires cols to span an invariant subspace of M K "
@@ -1314,7 +1365,9 @@ def _takagi_real_symmetric_unitary(
     o_mat_c = o_mat.to(dtype=torch.complex128)
     diag_mat = o_mat_c.T @ sym @ o_mat_c
     off_diag = float(
-        torch.linalg.matrix_norm(diag_mat - torch.diag(torch.diagonal(diag_mat)), ord="fro").item()
+        torch.linalg.matrix_norm(
+            diag_mat - torch.diag(torch.diagonal(diag_mat)), ord="fro"
+        ).item()
     )
     if _allow_rotate and off_diag > 1e-11 * math.sqrt(float(r)):
         rot_back = complex(np.exp(-0.7j))
@@ -1406,7 +1459,9 @@ def kramers_canonical_basis(
                 best_norm = nrm
                 best_vec = cand
         if best_vec is None or best_norm <= 1e-12:
-            raise ValueError("Failed to extract a linearly independent Kramers pair vector.")
+            raise ValueError(
+                "Failed to extract a linearly independent Kramers pair vector."
+            )
         u_m = best_vec / best_norm
         v_raw = s_skew @ u_m.conj()
         v_orth = _cgs2_orth(v_raw, [*chosen, u_m])

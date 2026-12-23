@@ -461,7 +461,9 @@ def gauge_invariant_spread(
         raise ValueError(
             "Pass either 'transport' or 'include_orbital_phase', not both."
         )
-    if include_orbital_phase is not None and not isinstance(include_orbital_phase, bool):
+    if include_orbital_phase is not None and not isinstance(
+        include_orbital_phase, bool
+    ):
         raise TypeError(
             f"include_orbital_phase must be a bool or None, got {include_orbital_phase!r}"
         )
@@ -470,15 +472,17 @@ def gauge_invariant_spread(
             "Cannot specify 'include_orbital_phase' together with a prebuilt 'stencil'."
         )
     if not isinstance(check_orthonormal, bool):
-        raise TypeError(
-            f"check_orthonormal must be a bool, got {check_orthonormal!r}"
-        )
+        raise TypeError(f"check_orthonormal must be a bool, got {check_orthonormal!r}")
     if chunk_k is not None:
         if isinstance(chunk_k, bool) or not isinstance(chunk_k, int) or chunk_k < 1:
-            raise ValueError(f"chunk_k must be a positive int or None, got {chunk_k!r}.")
+            raise ValueError(
+                f"chunk_k must be a positive int or None, got {chunk_k!r}."
+            )
     if n_bands is not None:
         if isinstance(n_bands, bool) or not isinstance(n_bands, int) or n_bands < 1:
-            raise ValueError(f"n_bands must be a positive int or None, got {n_bands!r}.")
+            raise ValueError(
+                f"n_bands must be a positive int or None, got {n_bands!r}."
+            )
 
     work_tensor = (
         _align_square_operator(target, "gauge_invariant_spread")
@@ -723,7 +727,11 @@ def gauge_invariant_spread(
                 )
             else:
                 if eb is not None:
-                    nbr = nbr * eb.unsqueeze(0).unsqueeze(-1) * eb.conj().unsqueeze(0).unsqueeze(-2)
+                    nbr = (
+                        nbr
+                        * eb.unsqueeze(0).unsqueeze(-1)
+                        * eb.conj().unsqueeze(0).unsqueeze(-2)
+                    )
                 frob = (loc.conj() * nbr).real.sum()
             ov_total = ov_total + w_b * frob
 

@@ -47,8 +47,12 @@ def test_momentum_space_raw_path_coordinates_preserve_bijection() -> None:
     assert ms_neg != ms_pos
     assert not same_rays(ms_neg, ms_pos)
 
-    ms_path = MomentumSpace(structure=OrderedDict([(k_neg, 0), (k_zero, 1), (k_pos, 2)]))
-    ms_reordered = MomentumSpace(structure=OrderedDict([(k_zero, 0), (k_pos, 1), (k_neg, 2)]))
+    ms_path = MomentumSpace(
+        structure=OrderedDict([(k_neg, 0), (k_zero, 1), (k_pos, 2)])
+    )
+    ms_reordered = MomentumSpace(
+        structure=OrderedDict([(k_zero, 0), (k_pos, 1), (k_neg, 2)])
+    )
     assert permutation_order(ms_path, ms_path) == (0, 1, 2)
     assert permutation_order(ms_path, ms_reordered) == (1, 2, 0)
     assert permutation_order(ms_reordered, ms_path) == (2, 0, 1)
@@ -69,7 +73,9 @@ def test_momentum_space_raw_path_coordinates_preserve_bijection() -> None:
 def test_momentum_space_rational_grid_duplicates_and_large_coprime_combine() -> None:
     recip = _recip_1d(4)
     with pytest.raises(ValueError, match="Duplicate"):
-        MomentumSpace.from_rational_grid(recip, np.array([[0], [4]], dtype=np.int64), (4,))
+        MomentumSpace.from_rational_grid(
+            recip, np.array([[0], [4]], dtype=np.int64), (4,)
+        )
 
     d1, d2 = 46341, 46342
     ms1 = MomentumSpace.from_rational_grid(
@@ -107,7 +113,10 @@ def test_state_space_permutation_group_axioms() -> None:
 
     spaces: list[tuple[object, object]] = [
         (k_bz, k_bz[[2, 0, 3, 1]]),
-        (orb, HilbertSpace.new([orb_elems[2], orb_elems[0], orb_elems[3], orb_elems[1]])),
+        (
+            orb,
+            HilbertSpace.new([orb_elems[2], orb_elems[0], orb_elems[3], orb_elems[1]]),
+        ),
         (idx, IndexSpace(OrderedDict([(2, 0), (0, 1), (3, 2), (1, 3)]))),
     ]
     for s_space, t_space in spaces:

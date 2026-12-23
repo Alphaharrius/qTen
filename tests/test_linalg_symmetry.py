@@ -78,7 +78,9 @@ def _find_k(q_mesh: np.ndarray, target: tuple[float, ...]) -> int:
 
 def _rand_hermitian(n_k: int, n_orb: int, seed: int) -> torch.Tensor:
     rng = np.random.default_rng(seed)
-    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(size=(n_k, n_orb, n_orb))
+    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(
+        size=(n_k, n_orb, n_orb)
+    )
     h = 0.5 * (raw + np.swapaxes(raw.conj(), -1, -2))
     return torch.tensor(h, dtype=torch.complex128)
 
@@ -105,7 +107,9 @@ def _build_square_c4v_action(
             ]
         )
     else:
-        orb = HilbertSpace.new([U1Basis.new(lat.at(name)) for name in ("A", "B", "C", "D")])
+        orb = HilbertSpace.new(
+            [U1Basis.new(lat.at(name)) for name in ("A", "B", "C", "D")]
+        )
 
     if group_type == "II":
         c4v = pointgroup("C4v", plane="xy")
@@ -113,12 +117,16 @@ def _build_square_c4v_action(
             lat, [_seitz(g, (0, 0), lat) for g in c4v.generators]
         )
     elif group_type == "IV":
-        c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+        c4 = next(
+            e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+        )
         sg = MagneticSpaceGroup.type_iv(
             lat, [_seitz(c4, (0, 0), lat)], (Rational(1, 2), Rational(1, 2))
         )
     else:
-        c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+        c4 = next(
+            e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+        )
         sg = MagneticSpaceGroup.type_i(lat, [_seitz(c4, (0, 0), lat)])
 
     return lat, k_space, orb, sg, sg.bind(k_space, orb)
@@ -154,7 +162,9 @@ def test_isotypic_decomposition_frobenius_schur_and_symmetry_adapted_basis(
     assert sum(b.subspace_dim for b in decomp.blocks) == orb.dim
 
     # Frobenius-Schur classification across CorepInfo, Tensor, and ProjectiveIrrep.
-    tr_mat = lg_g.sewing(lg_g.n_unitary)  # pure TR on spinful space -> Kramers (-I) -> quaternionic
+    tr_mat = lg_g.sewing(
+        lg_g.n_unitary
+    )  # pure TR on spinful space -> Kramers (-I) -> quaternionic
     assert classify_frobenius_schur_structure(tr_mat) == "quaternionic"
     real_mat = Tensor(
         data=torch.eye(4, dtype=torch.complex128),
@@ -200,7 +210,10 @@ def test_unitary_antiunitary_intertwiners_and_basis_alignment(
     # Construct two independent copies of the same 2D irrep inside blk (with arbitrary gauge + phase!).
     # Split blk into two invariant 2D subspaces using a random symmetric Hermitian operator.
     h_sym = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=31), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=31),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     q_blk = blk.basis.data  # (8, sub_dim)
@@ -238,14 +251,19 @@ def test_unitary_antiunitary_intertwiners_and_basis_alignment(
     rho2 = [v2_t.data.mH @ op_t.data @ v2_t.data for op_t in u_mats]
     u_int = unitary_intertwiner(rho1, rho2)
     for r1, r2 in zip(rho1, rho2, strict=True):
-        assert float(torch.linalg.matrix_norm(r2 @ u_int.data - u_int.data @ r1).item()) < 1e-12
+        assert (
+            float(torch.linalg.matrix_norm(r2 @ u_int.data - u_int.data @ r1).item())
+            < 1e-12
+        )
 
     # Non-proportional antiunitary intertwiner test on random Kramers matrices.
     j2 = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.complex128)
     u_rand = torch.tensor(q_scram, dtype=torch.complex128)
     t_b = u_rand @ j2 @ u_rand.T
     u_a = antiunitary_intertwiner(j2, t_b)
-    assert float(torch.linalg.matrix_norm(u_a.data @ j2 @ u_a.data.T - t_b).item()) < 1e-12
+    assert (
+        float(torch.linalg.matrix_norm(u_a.data @ j2 @ u_a.data.T - t_b).item()) < 1e-12
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +280,10 @@ def test_symmetry_preserving_polar_qr_svd_and_complement(
         shape=(2, 2), spinful=True, group_type=group_type
     )
     h_sym = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=41), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=41),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     _ev, evec = torch.linalg.eigh(h_sym.data)
@@ -284,20 +305,39 @@ def test_symmetry_preserving_polar_qr_svd_and_complement(
     # Polar (with sewings -> exact frame equivariance!).
     q_pol, h_pol = symmetry_preserving_polar(noisy, bound, sew_in, return_factor=True)
     assert bound.frame_residual(q_pol, sew_in) < 1e-12
-    assert float(torch.linalg.matrix_norm(h_pol.data - h_pol.data.mH).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(h_pol.data - h_pol.data.mH).amax().item())
+        < 1e-13
+    )
 
     # QR (mode="qr" preserves subspace equivariance; mode="polar" preserves frame equivariance).
     q_qr, r_qr = symmetry_preserving_qr(noisy, bound, sew_in, mode="qr")
     assert bound.subspace_residual(q_qr) < 1e-12
     avg_noisy = bound.average_frame(noisy, sew_in, orthonormalize=False)
-    assert float(torch.linalg.matrix_norm(q_qr.data @ r_qr.data - avg_noisy.data).amax().item()) < 1e-12
+    assert (
+        float(
+            torch.linalg.matrix_norm(q_qr.data @ r_qr.data - avg_noisy.data)
+            .amax()
+            .item()
+        )
+        < 1e-12
+    )
 
     q_pqr, r_pqr = symmetry_preserving_qr(noisy, bound, sew_in, mode="polar")
     assert bound.frame_residual(q_pqr, sew_in) < 1e-12
-    assert float(torch.linalg.matrix_norm(q_pqr.data @ r_pqr.data - avg_noisy.data).amax().item()) < 1e-12
+    assert (
+        float(
+            torch.linalg.matrix_norm(q_pqr.data @ r_pqr.data - avg_noisy.data)
+            .amax()
+            .item()
+        )
+        < 1e-12
+    )
 
     # SVD on noisy square Bloch operator -> G-orbit-invariant singular values!
-    raw_op = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=43), dims=(k_space, orb, orb))
+    raw_op = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=43), dims=(k_space, orb, orb)
+    )
     u_s, s_s, vh_s = symmetry_preserving_svd(raw_op, bound)
     op_sym = bound.average_operator(raw_op, hermitize=False)
     recon = (u_s.data * s_s.data.unsqueeze(-2)) @ vh_s.data
@@ -310,14 +350,22 @@ def test_symmetry_preserving_polar_qr_svd_and_complement(
     comp_in_outer = symmetry_preserving_complement(inner, bound, outer=outer)
     assert comp_in_outer.data.shape == (k_space.dim, orb.dim, 2)
     assert bound.subspace_residual(comp_in_outer) < 1e-12
-    assert float(torch.linalg.matrix_norm(inner.data.mH @ comp_in_outer.data).amax().item()) < 1e-12
+    assert (
+        float(
+            torch.linalg.matrix_norm(inner.data.mH @ comp_in_outer.data).amax().item()
+        )
+        < 1e-12
+    )
     leak = comp_in_outer.data - outer.data @ (outer.data.mH @ comp_in_outer.data)
     assert float(torch.linalg.matrix_norm(leak).amax().item()) < 1e-12
 
     comp_full = symmetry_preserving_complement(inner, bound)
     assert comp_full.data.shape == (k_space.dim, orb.dim, orb.dim - 2)
     assert bound.subspace_residual(comp_full) < 1e-12
-    assert float(torch.linalg.matrix_norm(inner.data.mH @ comp_full.data).amax().item()) < 1e-12
+    assert (
+        float(torch.linalg.matrix_norm(inner.data.mH @ comp_full.data).amax().item())
+        < 1e-12
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -334,11 +382,17 @@ def test_symmetry_constrained_stiefel_grassmann_and_smv(
     )
     # Build two distinct G-invariant Hermitian Hamiltonians H_init and H_target.
     h_init = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=61), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=61),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     h_target = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=62), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=62),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     _ev0, vec0 = torch.linalg.eigh(h_init.data)
@@ -349,16 +403,22 @@ def test_symmetry_constrained_stiefel_grassmann_and_smv(
 
     # 4a. Stiefel optimization minimizing Tr(W^H H_target W) + linear alignment -Re Tr(A^H W).
     a_sym = bound.average_frame(
-        Tensor(data=vec0[:, :, :4] * 0.3, dims=init_sub.dims), sew_init, orthonormalize=False
+        Tensor(data=vec0[:, :, :4] * 0.3, dims=init_sub.dims),
+        sew_init,
+        orthonormalize=False,
     )
 
     def stiefel_obj(w: Tensor) -> torch.Tensor:
-        e_quad = torch.einsum("kia,kij,kja->", w.data.conj(), h_target.data, w.data).real
+        e_quad = torch.einsum(
+            "kia,kij,kja->", w.data.conj(), h_target.data, w.data
+        ).real
         e_lin = -torch.einsum("kia,kia->", a_sym.data.conj(), w.data).real
         return (e_quad + e_lin) / float(k_space.dim)
 
     # Tangent projection sanity check.
-    fake_grad = Tensor(data=torch.matmul(h_target.data, init_sub.data), dims=init_sub.dims)
+    fake_grad = Tensor(
+        data=torch.matmul(h_target.data, init_sub.data), dims=init_sub.dims
+    )
     z_st = symmetrize_stiefel_tangent(init_sub, fake_grad, bound, sew_init)
     w_z = init_sub.data.mH @ z_st.data
     assert float(torch.linalg.matrix_norm(w_z + w_z.mH).amax().item()) < 1e-12
@@ -373,12 +433,15 @@ def test_symmetry_constrained_stiefel_grassmann_and_smv(
 
     # 4b. Grassmann optimization inside outer minimizing Tr(P H_target).
     z_gr = symmetrize_grassmann_tangent(init_sub, fake_grad, bound, outer=outer)
-    assert float(torch.linalg.matrix_norm(init_sub.data.mH @ z_gr.data).amax().item()) < 1e-12
+    assert (
+        float(torch.linalg.matrix_norm(init_sub.data.mH @ z_gr.data).amax().item())
+        < 1e-12
+    )
 
     def grassmann_obj(w: Tensor) -> torch.Tensor:
-        return torch.einsum("kia,kij,kja->", w.data.conj(), h_target.data, w.data).real / float(
-            k_space.dim
-        )
+        return torch.einsum(
+            "kia,kij,kja->", w.data.conj(), h_target.data, w.data
+        ).real / float(k_space.dim)
 
     res_gr = optimize_grassmann_symmetric(
         init_sub, bound, grassmann_obj, outer=outer, max_iter=30, grad_tol=1e-6
@@ -420,7 +483,9 @@ def _build_spinless_c2_swapped_orbitals():
     )
     k_space = brillouin_zone(lat.dual)
     orb = HilbertSpace.new([U1Basis.new(lat.at("A")), U1Basis.new(lat.at("B"))])
-    c2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 2)
+    c2 = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 2
+    )
     sg = MagneticSpaceGroup.type_i(lat, [_seitz(c2, (0, 0), lat)])
     bound = sg.bind(k_space, orb)
     return lat, k_space, orb, sg, bound
@@ -435,7 +500,12 @@ def test_p0_1_subspace_symmetric_qr_polar_svd_exact_spectral_projection(
     n_k = k_space.dim
     # Counterexample: A = (0.8, 0.6)^T gives P_bar = [[0.5, 0.48], [0.48, 0.5]]
     # with eigenvalues 0.98, 0.02 (spectral gap 0.96).
-    a_vec = torch.tensor([[0.8], [0.6]], dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone()
+    a_vec = (
+        torch.tensor([[0.8], [0.6]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone()
+    )
     a_t = Tensor(data=a_vec, dims=(k_space, orb, IndexSpace.linear(1)))
 
     q_qr, r_qr = symmetry_preserving_qr(a_t, bound, sewings=None)
@@ -450,7 +520,12 @@ def test_p0_1_subspace_symmetric_qr_polar_svd_exact_spectral_projection(
     assert s_svd.data.shape == (n_k, 1) and vh_svd.data.shape == (n_k, 1, 1)
 
     # Gapless averaged projector A = (1, 0)^T -> P_bar = 0.5 * I_2 must be rejected cleanly.
-    gapless = torch.tensor([[1.0], [0.0]], dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone()
+    gapless = (
+        torch.tensor([[1.0], [0.0]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone()
+    )
     gapless_t = Tensor(data=gapless, dims=(k_space, orb, IndexSpace.linear(1)))
     with pytest.raises(ValueError, match="gap"):
         symmetry_preserving_polar(gapless_t, bound, sewings=None)
@@ -479,7 +554,10 @@ def test_p0_2_symmetric_smv_strict_inclusion_and_real_telemetry(
         dims=(k_space, orb, IndexSpace.linear(1)),
     )
     eye_2 = Tensor(
-        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
         dims=(k_space, orb, IndexSpace.linear(2)),
     )
     assert bound.subspace_residual(v_plus) < 1e-14
@@ -533,7 +611,10 @@ def test_symmetric_smv_complex64_post_cast_gradient_consistency(
         shape=(4, 4), spinful=True, group_type="II"
     )
     h_init = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=71), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=71),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     _ev0, vec0 = torch.linalg.eigh(h_init.data)
@@ -610,7 +691,9 @@ def test_projective_frobenius_schur_real_vs_complex_cocycle() -> None:
         characters=tuple(complex(torch.trace(m).item()) for m in d2_mats),
         unitary_group_indices=(0, 1, 2, 3),
     )
-    assert classify_frobenius_schur_structure(irr_d2, mul_table=mul_d2) == "quaternionic"
+    assert (
+        classify_frobenius_schur_structure(irr_d2, mul_table=mul_d2) == "quaternionic"
+    )
 
     # 3. Non-real complex factor system (Omega(g, g) = i) must be rejected as gauge-dependent
     phase_4 = np.exp(1j * np.pi / 4.0)
@@ -655,7 +738,9 @@ def test_symmetry_preserving_svd_square_operator_column_permutation(
 
 def test_align_representation_basis_joint_unitary_and_antiunitary() -> None:
     torch.manual_seed(13)
-    raw = torch.randn(4, 4, dtype=torch.complex128) + 1j * torch.randn(4, 4, dtype=torch.complex128)
+    raw = torch.randn(4, 4, dtype=torch.complex128) + 1j * torch.randn(
+        4, 4, dtype=torch.complex128
+    )
     u_rot, _ = torch.linalg.qr(raw)
 
     eye4 = torch.eye(4, dtype=torch.complex128)
@@ -675,9 +760,15 @@ def test_align_representation_basis_joint_unitary_and_antiunitary() -> None:
         v1, v2, [eye4, o_rot], tr_operator=t_rot, seed=0, tol=1e-10
     )
     va = aligned.data
-    u_res = float(torch.linalg.matrix_norm(va.mH @ o_rot @ va - v1.data.mH @ o_rot @ v1.data).item())
+    u_res = float(
+        torch.linalg.matrix_norm(
+            va.mH @ o_rot @ va - v1.data.mH @ o_rot @ v1.data
+        ).item()
+    )
     tr_res = float(
-        torch.linalg.matrix_norm(va.mH @ t_rot @ va.conj() - v1.data.mH @ t_rot @ v1.data.conj()).item()
+        torch.linalg.matrix_norm(
+            va.mH @ t_rot @ va.conj() - v1.data.mH @ t_rot @ v1.data.conj()
+        ).item()
     )
     assert u_res < 1e-12
     assert tr_res < 1e-12
@@ -707,7 +798,10 @@ def test_manifold_optimizers_validation_outer_contract_and_complex64_telemetry(
         dims=(k_space, orb, IndexSpace.linear(1)),
     )
     eye2 = Tensor(
-        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
         dims=(k_space, orb, IndexSpace.linear(2)),
     )
     sew = [bound.induced_sewing(v_plus, g) for g in range(bound.order)]
@@ -743,7 +837,9 @@ def test_manifold_optimizers_validation_outer_contract_and_complex64_telemetry(
     assert res_gr["frame"].data.dtype == torch.complex64
     w_ret = res_gr["frame"].data.to(torch.complex128)
     eye1 = torch.eye(1, dtype=torch.complex128).unsqueeze(0)
-    actual_orth = float(torch.linalg.matrix_norm(w_ret.mH @ w_ret - eye1, ord="fro").amax().item())
+    actual_orth = float(
+        torch.linalg.matrix_norm(w_ret.mH @ w_ret - eye1, ord="fro").amax().item()
+    )
     assert abs(res_gr["max_orth_error"] - actual_orth) < 1e-13
     assert res_gr["converged"] is (res_gr["final_grad_norm"] <= 1e-7)
 
@@ -752,6 +848,8 @@ def test_manifold_optimizers_validation_outer_contract_and_complex64_telemetry(
     )
     assert res_st["frame"].data.dtype == torch.complex64
     w_st = res_st["frame"].data.to(torch.complex128)
-    actual_orth_st = float(torch.linalg.matrix_norm(w_st.mH @ w_st - eye1, ord="fro").amax().item())
+    actual_orth_st = float(
+        torch.linalg.matrix_norm(w_st.mH @ w_st - eye1, ord="fro").amax().item()
+    )
     assert abs(res_st["max_orth_error"] - actual_orth_st) < 1e-13
     assert res_st["converged"] is (res_st["final_grad_norm"] <= 1e-7)

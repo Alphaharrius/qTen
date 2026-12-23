@@ -178,9 +178,7 @@ def _is_strict_zero(expr: sy.Expr) -> bool:
 
 def _is_strict_zero_matrix(mat: sy.MatrixBase) -> bool:
     return all(
-        _is_strict_zero(mat[i, j])
-        for i in range(mat.rows)
-        for j in range(mat.cols)
+        _is_strict_zero(mat[i, j]) for i in range(mat.rows) for j in range(mat.cols)
     )
 
 
@@ -214,15 +212,12 @@ def _strict_is_integer_vector(vec: sy.MatrixBase) -> tuple[bool, tuple[int, ...]
     return True, tuple(out)
 
 
-def _strict_int_matrix(
-    mat: sy.MatrixBase, label: str
-) -> tuple[tuple[int, ...], ...]:
+def _strict_int_matrix(mat: sy.MatrixBase, label: str) -> tuple[tuple[int, ...], ...]:
     """Convert an exact matrix to integer row tuples, raising if any entry is non-integer."""
     rows: list[tuple[int, ...]] = []
     for i in range(mat.rows):
         row = tuple(
-            _strict_int_value(mat[i, j], f"{label}[{i},{j}]")
-            for j in range(mat.cols)
+            _strict_int_value(mat[i, j], f"{label}[{i},{j}]") for j in range(mat.cols)
         )
         rows.append(row)
     return tuple(rows)
@@ -260,7 +255,10 @@ def _strict_split_cell_and_frac(
             elif _is_strict_zero(f):
                 f = sy.Integer(0)
             else:
-                if sy.simplify(f > 0) is not sy.true or sy.simplify(f < 1) is not sy.true:
+                if (
+                    sy.simplify(f > 0) is not sy.true
+                    or sy.simplify(f < 1) is not sy.true
+                ):
                     raise ValueError(
                         f"Failed exact [0, 1) reduction for coordinate {val!r} (got frac={f!r})."
                     )
@@ -277,7 +275,9 @@ def _int_matrix_det(rows: tuple[tuple[int, ...], ...]) -> int:
 
 def _require_exact_direct_space(
     space: Lattice | AffineSpace,
-) -> tuple[AffineSpace, Lattice | None, sy.ImmutableDenseMatrix, sy.ImmutableDenseMatrix]:
+) -> tuple[
+    AffineSpace, Lattice | None, sy.ImmutableDenseMatrix, sy.ImmutableDenseMatrix
+]:
     """Validate direct lattice/affine space and return ``(frame, lattice, basis, metric)``."""
     if isinstance(space, ReciprocalLattice):
         raise TypeError(
@@ -290,7 +290,9 @@ def _require_exact_direct_space(
         )
     basis = _require_exact_matrix(space.basis, "lattice.basis")
     if basis.rows != basis.cols:
-        raise ValueError(f"lattice.basis must be square, got shape {tuple(basis.shape)}.")
+        raise ValueError(
+            f"lattice.basis must be square, got shape {tuple(basis.shape)}."
+        )
     if _is_strict_zero(sy.simplify(basis.det())):
         raise ValueError("lattice.basis must be invertible.")
     frame = AffineSpace(basis=basis)
@@ -344,9 +346,7 @@ def _resolve_exact_embedding(
     ``dim == 3`` (identity) or distinct standard axes from ``("x", "y", "z")``.
     """
     if dim > 3:
-        raise ValueError(
-            f"rotation3 requires spatial dimension d <= 3, got d={dim}."
-        )
+        raise ValueError(f"rotation3 requires spatial dimension d <= 3, got d={dim}.")
     if embedding is not None:
         emb = _require_exact_matrix(embedding, label)
         if emb.shape != (3, dim):
@@ -751,7 +751,9 @@ def _extract_unitary_seitz(
     frame: AffineSpace,
 ) -> tuple[MagneticOpr, ...]:
     if isinstance(unitary_generators, SpaceGroup):
-        ops = tuple(MagneticOpr(opr=op, antiunitary=False) for op in unitary_generators.elements)
+        ops = tuple(
+            MagneticOpr(opr=op, antiunitary=False) for op in unitary_generators.elements
+        )
     elif isinstance(unitary_generators, MagneticSpaceGroup):
         if unitary_generators.group_type != "I":
             raise ValueError(
@@ -800,7 +802,9 @@ def _parse_exact_vector_in_frame(
     dim = frame.dim
     if isinstance(vec, Offset):
         if isinstance(vec.space, ReciprocalLattice):
-            raise TypeError(f"{label} must be a direct-space Offset, got ReciprocalLattice.")
+            raise TypeError(
+                f"{label} must be a direct-space Offset, got ReciprocalLattice."
+            )
         if vec.dim != dim:
             raise ValueError(
                 f"{label} dimension {vec.dim} does not match lattice dimension {dim}."
@@ -815,14 +819,20 @@ def _parse_exact_vector_in_frame(
         if col.shape == (1, dim):
             col = sy.ImmutableDenseMatrix(col.T)
         elif col.shape != (dim, 1):
-            raise ValueError(f"{label} must have shape {(dim, 1)}, got {tuple(col.shape)}.")
+            raise ValueError(
+                f"{label} must have shape {(dim, 1)}, got {tuple(col.shape)}."
+            )
         return col
     if isinstance(vec, (str, bytes)):
-        raise TypeError(f"{label} must be an Offset or coordinate sequence, got {type(vec).__name__}.")
+        raise TypeError(
+            f"{label} must be an Offset or coordinate sequence, got {type(vec).__name__}."
+        )
     items = tuple(vec)
     if len(items) != dim:
         raise ValueError(f"{label} must have length {dim}, got {len(items)}.")
-    return sy.ImmutableDenseMatrix([_require_exact_real(v, f"{label}[{i}]") for i, v in enumerate(items)])
+    return sy.ImmutableDenseMatrix(
+        [_require_exact_real(v, f"{label}[{i}]") for i, v in enumerate(items)]
+    )
 
 
 def _close_exact_generators(
@@ -833,7 +843,9 @@ def _close_exact_generators(
 ) -> tuple[_NormalizedOp, ...]:
     """Close normalized exact generators modulo Z^d, forbidding non-primitive unitary translations."""
     if not norm_gens:
-        raise ValueError("MagneticSpaceGroup.from_generators requires at least one generator.")
+        raise ValueError(
+            "MagneticSpaceGroup.from_generators requires at least one generator."
+        )
     if isinstance(max_order, bool) or not isinstance(max_order, int) or max_order < 1:
         raise ValueError(f"max_order must be a positive integer, got {max_order!r}.")
 
@@ -843,9 +855,13 @@ def _close_exact_generators(
     has_rot3 = first.rot3 is not None
     for idx, gen in enumerate(norm_gens[1:], start=1):
         if gen.opr.opr.g.axes != axes:
-            raise ValueError(f"Generator #{idx} axes {gen.opr.opr.g.axes} do not match {axes}.")
+            raise ValueError(
+                f"Generator #{idx} axes {gen.opr.opr.g.axes} do not match {axes}."
+            )
         if gen.opr.opr.g.spin != spin:
-            raise ValueError(f"Generator #{idx} spin policy {gen.opr.opr.g.spin!r} does not match {spin!r}.")
+            raise ValueError(
+                f"Generator #{idx} spin policy {gen.opr.opr.g.spin!r} does not match {spin!r}."
+            )
         if (gen.rot3 is not None) != has_rot3:
             raise ValueError("All generators must store rotation3, or none of them.")
 
@@ -938,7 +954,9 @@ class MagneticSpaceGroup:
 
     _group_type: MagneticSpaceGroupType = field(init=False, repr=False, compare=False)
     _identity_index: int = field(init=False, repr=False, compare=False)
-    _identity_translation: tuple[int, ...] = field(init=False, repr=False, compare=False)
+    _identity_translation: tuple[int, ...] = field(
+        init=False, repr=False, compare=False
+    )
     _is_canonical: bool = field(init=False, repr=False, compare=False)
     _time_reversal_index: int | None = field(init=False, repr=False, compare=False)
     _anti_translation_index: int | None = field(init=False, repr=False, compare=False)
@@ -948,7 +966,9 @@ class MagneticSpaceGroup:
     _unitary_indices: tuple[int, ...] = field(init=False, repr=False, compare=False)
     _antiunitary_indices: tuple[int, ...] = field(init=False, repr=False, compare=False)
     _r_mats_np: np.ndarray = field(init=False, repr=False, compare=False)
-    _direct_matrices: tuple[np.ndarray, ...] = field(init=False, repr=False, compare=False)
+    _direct_matrices: tuple[np.ndarray, ...] = field(
+        init=False, repr=False, compare=False
+    )
     _translations_exact: tuple[sy.ImmutableDenseMatrix, ...] = field(
         init=False, repr=False, compare=False
     )
@@ -961,7 +981,9 @@ class MagneticSpaceGroup:
     def __post_init__(self) -> None:
         if not self.operations:
             raise ValueError("MagneticSpaceGroup requires at least one operation.")
-        if isinstance(self.frame, ReciprocalLattice) or not isinstance(self.frame, AffineSpace):
+        if isinstance(self.frame, ReciprocalLattice) or not isinstance(
+            self.frame, AffineSpace
+        ):
             raise TypeError(
                 f"frame must be a direct AffineSpace, got {type(self.frame).__name__}."
             )
@@ -974,7 +996,9 @@ class MagneticSpaceGroup:
                     f"lattice must be Lattice or None, got {type(self.lattice).__name__}."
                 )
             lat_basis = _require_exact_matrix(self.lattice.basis, "lattice.basis")
-            if lat_basis.shape != basis.shape or not _is_strict_zero_matrix(lat_basis - basis):
+            if lat_basis.shape != basis.shape or not _is_strict_zero_matrix(
+                lat_basis - basis
+            ):
                 raise ValueError("lattice.basis must match frame.basis exactly.")
 
         clean_frame = AffineSpace(basis=basis)
@@ -1013,14 +1037,22 @@ class MagneticSpaceGroup:
                 spin = norm.opr.opr.g.spin
                 has_rot3 = norm.rot3 is not None
                 if spin not in {"electron", "trivial"}:
-                    raise ValueError(f"spin must be 'electron' or 'trivial', got {spin!r}.")
+                    raise ValueError(
+                        f"spin must be 'electron' or 'trivial', got {spin!r}."
+                    )
             else:
                 if norm.opr.opr.g.axes != axes:
-                    raise ValueError("All operations in MagneticSpaceGroup must share axes.")
+                    raise ValueError(
+                        "All operations in MagneticSpaceGroup must share axes."
+                    )
                 if norm.opr.opr.g.spin != spin:
-                    raise ValueError("All operations in MagneticSpaceGroup must share spin policy.")
+                    raise ValueError(
+                        "All operations in MagneticSpaceGroup must share spin policy."
+                    )
                 if (norm.rot3 is not None) != has_rot3:
-                    raise ValueError("All operations must store rotation3, or none of them.")
+                    raise ValueError(
+                        "All operations must store rotation3, or none of them."
+                    )
 
             if not norm.antiunitary and _is_linear_identity(norm.r_int, norm.rot3):
                 is_int, _ = _strict_is_integer_vector(norm.tau_exact)
@@ -1123,7 +1155,9 @@ class MagneticSpaceGroup:
             )
 
         anti_lin_ids = [
-            i for i in a_indices if _is_linear_identity(norm_tuple[i].r_int, norm_tuple[i].rot3)
+            i
+            for i in a_indices
+            if _is_linear_identity(norm_tuple[i].r_int, norm_tuple[i].rot3)
         ]
         if len(anti_lin_ids) > 1:
             raise ValueError("Multiple linear-identity antiunitary elements detected.")
@@ -1143,14 +1177,18 @@ class MagneticSpaceGroup:
                 tr_idx = idx0
             else:
                 # Verify 2 t_0 in Z^d and (R_h - I) t_0 in Z^d for all unitary h.
-                two_ok, _ = _strict_is_integer_vector(sy.ImmutableDenseMatrix(sy.simplify(2 * tau0)))
+                two_ok, _ = _strict_is_integer_vector(
+                    sy.ImmutableDenseMatrix(sy.simplify(2 * tau0))
+                )
                 if not two_ok:
                     raise ValueError(
                         f"Type-IV anti-translation {tau0.T.tolist()[0]} does not satisfy 2 t_0 in Z^{dim}."
                     )
                 for h_i in u_indices:
                     r_h = norm_tuple[h_i].opr.opr.g.irrep
-                    comm_t = sy.ImmutableDenseMatrix(sy.simplify((r_h - sy.eye(dim)) @ tau0))
+                    comm_t = sy.ImmutableDenseMatrix(
+                        sy.simplify((r_h - sy.eye(dim)) @ tau0)
+                    )
                     c_ok, _ = _strict_is_integer_vector(comm_t)
                     if not c_ok:
                         raise ValueError(
@@ -1186,11 +1224,17 @@ class MagneticSpaceGroup:
         defects.setflags(write=False)
 
         # Exhaustively verify integer associativity L(g,h) + L(gh,l) == R_g L(h,l) + L(g,hl).
-        _verify_integer_associativity(mul_table, inverse_table, defects, r_mats_np, ident_idx)
+        _verify_integer_associativity(
+            mul_table, inverse_table, defects, r_mats_np, ident_idx
+        )
 
-        ok_id_tau, id_tau_ints = _strict_is_integer_vector(norm_tuple[ident_idx].tau_exact)
+        ok_id_tau, id_tau_ints = _strict_is_integer_vector(
+            norm_tuple[ident_idx].tau_exact
+        )
         if not ok_id_tau:
-            raise ValueError("Identity representative translation must be an exact integer vector.")
+            raise ValueError(
+                "Identity representative translation must be an exact integer vector."
+            )
         is_can = all(
             all(c == 0 for c in _strict_split_cell_and_frac(n.tau_exact)[0])
             for n in norm_tuple
@@ -1211,7 +1255,9 @@ class MagneticSpaceGroup:
         object.__setattr__(self, "_antiunitary_indices", a_indices)
         object.__setattr__(self, "_r_mats_np", r_mats_np)
         object.__setattr__(self, "_direct_matrices", tuple(direct_list))
-        object.__setattr__(self, "_translations_exact", tuple(n.tau_exact for n in norm_tuple))
+        object.__setattr__(
+            self, "_translations_exact", tuple(n.tau_exact for n in norm_tuple)
+        )
         object.__setattr__(self, "_mul_table", mul_table)
         object.__setattr__(self, "_inverse_table", inverse_table)
         object.__setattr__(self, "_translation_defects", defects)
@@ -1360,7 +1406,9 @@ class MagneticSpaceGroup:
         """Return ``(g_inv, L_inv)`` such that ``s(g)^{-1} = T_{L_inv} s(g_inv)``."""
         gi = self._validate_index(g, "g")
         g_inv = int(self._inverse_table[gi])
-        ok_e, tau_e = _strict_is_integer_vector(self._translations_exact[self._identity_index])
+        ok_e, tau_e = _strict_is_integer_vector(
+            self._translations_exact[self._identity_index]
+        )
         if not ok_e:
             raise ValueError("Internal error: identity translation is not integer.")
         l_g_ginv = self._translation_defects[gi, g_inv]
@@ -1385,10 +1433,14 @@ class MagneticSpaceGroup:
             op, self.frame, basis, metric, embedding=self.embedding, label="op"
         )
         if norm.opr.opr.g.axes != self.axes or norm.opr.opr.g.spin != self.spin:
-            raise KeyError("Operation axes or spin policy do not match this MagneticSpaceGroup.")
+            raise KeyError(
+                "Operation axes or spin policy do not match this MagneticSpaceGroup."
+            )
         idx = self._sig_index.get(norm.r_int, norm.rot3, norm.antiunitary)
         if idx is None:
-            raise KeyError(f"Operation {op} does not belong to this MagneticSpaceGroup.")
+            raise KeyError(
+                f"Operation {op} does not belong to this MagneticSpaceGroup."
+            )
         diff = sy.ImmutableDenseMatrix(
             sy.simplify(norm.tau_exact - self._translations_exact[idx])
         )
@@ -1443,7 +1495,9 @@ class MagneticSpaceGroup:
         shifted_ops: list[MagneticOpr] = []
         for n in self._norm_ops:
             r_sy = n.opr.opr.g.irrep
-            tau_new = sy.ImmutableDenseMatrix(sy.simplify(n.tau_exact + (r_sy - eye) @ s_vec))
+            tau_new = sy.ImmutableDenseMatrix(
+                sy.simplify(n.tau_exact + (r_sy - eye) @ s_vec)
+            )
             if canonicalize:
                 _, tau_new = _strict_split_cell_and_frac(tau_new)
             opr = _make_opr(n.opr.opr.g, Offset(rep=tau_new, space=self.frame))
@@ -1466,7 +1520,9 @@ class MagneticSpaceGroup:
         eye = sy.eye(self.dim)
         for n in self._norm_ops:
             r_sy = n.opr.opr.g.irrep
-            delta = sy.ImmutableDenseMatrix(sy.simplify(n.tau_exact - (eye - r_sy) @ c_vec))
+            delta = sy.ImmutableDenseMatrix(
+                sy.simplify(n.tau_exact - (eye - r_sy) @ c_vec)
+            )
             ok, _ = _strict_is_integer_vector(delta)
             if not ok:
                 return False
@@ -1487,7 +1543,9 @@ class MagneticSpaceGroup:
                 "(contains glides, screws, anti-translations, or incompatible centers)."
             )
         # Validate exactness of center before delegating.
-        _parse_exact_vector_in_frame(center, self.frame, self.frame.basis, label="center")
+        _parse_exact_vector_in_frame(
+            center, self.frame, self.frame.basis, label="center"
+        )
         if self.lattice is not None:
             return PlacedMagneticPointGroup.from_seitz(
                 self.operations,
@@ -1498,7 +1556,9 @@ class MagneticSpaceGroup:
                 max_order=max(512, self.order),
             )
         # Without a Lattice, PlacedMagneticPointGroup enforces exact tau == (I - R) c.
-        c_vec = _parse_exact_vector_in_frame(center, self.frame, self.frame.basis, label="center")
+        c_vec = _parse_exact_vector_in_frame(
+            center, self.frame, self.frame.basis, label="center"
+        )
         c_frame = Offset(rep=c_vec, space=self.frame)
         pg = self.magnetic_point_group()
         if canonicalize:
@@ -1541,7 +1601,9 @@ class MagneticSpaceGroup:
                 rotation3=n.rot3,
                 spin=self.spin,
             )
-            elems.append(MagneticPointElement(element=pg_elem, antiunitary=n.antiunitary))
+            elems.append(
+                MagneticPointElement(element=pg_elem, antiunitary=n.antiunitary)
+            )
         return MagneticPointGroup(
             elements=tuple(elems),
             axes=self.axes,
@@ -1628,7 +1690,9 @@ class MagneticSpaceGroup:
         )
         gen_seq = tuple(generators)
         if not gen_seq:
-            raise ValueError("MagneticSpaceGroup.from_generators requires at least one generator.")
+            raise ValueError(
+                "MagneticSpaceGroup.from_generators requires at least one generator."
+            )
         norm_gens = tuple(
             _normalize_exact_operation(
                 g, frame, basis, metric, embedding=clean_emb, label=f"generators[{i}]"
@@ -1669,7 +1733,9 @@ class MagneticSpaceGroup:
         )
         op_seq = tuple(operations)
         if not op_seq:
-            raise ValueError("MagneticSpaceGroup.from_operations requires at least one operation.")
+            raise ValueError(
+                "MagneticSpaceGroup.from_operations requires at least one operation."
+            )
         norm_ops = [
             _normalize_exact_operation(
                 op, frame, basis, metric, embedding=clean_emb, label=f"operations[{i}]"
@@ -1748,13 +1814,19 @@ class MagneticSpaceGroup:
         eff_emb = (
             embedding
             if embedding is not None
-            else (generators.embedding if isinstance(generators, MagneticSpaceGroup) else None)
+            else (
+                generators.embedding
+                if isinstance(generators, MagneticSpaceGroup)
+                else None
+            )
         )
         mg = cls.from_generators(
             lattice, unitary_ops, symbol=symbol, max_order=max_order, embedding=eff_emb
         )
         if mg.group_type != "I":
-            raise ValueError(f"Expected Type-I magnetic space group, got Type {mg.group_type!r}.")
+            raise ValueError(
+                f"Expected Type-I magnetic space group, got Type {mg.group_type!r}."
+            )
         return mg
 
     @classmethod
@@ -1884,7 +1956,9 @@ class MagneticSpaceGroup:
                 f"anti_translation {t0_vec.T.tolist()[0]} is an integer lattice vector; "
                 "use MagneticSpaceGroup.type_ii for pure time reversal."
             )
-        two_ok, _ = _strict_is_integer_vector(sy.ImmutableDenseMatrix(sy.simplify(2 * t0_vec)))
+        two_ok, _ = _strict_is_integer_vector(
+            sy.ImmutableDenseMatrix(sy.simplify(2 * t0_vec))
+        )
         if not two_ok:
             raise ValueError(
                 f"anti_translation {t0_vec.T.tolist()[0]} violates 2 t_0 in Z^{frame.dim}; "
@@ -1929,10 +2003,7 @@ class MagneticSpaceGroup:
         cls,
         lattice: Lattice | AffineSpace,
         operations: Sequence[
-            MagneticOpr
-            | PointGroupOpr
-            | tuple[Any, Any]
-            | tuple[Any, Any, bool]
+            MagneticOpr | PointGroupOpr | tuple[Any, Any] | tuple[Any, Any, bool]
         ],
         *,
         coordinate_system: Literal["direct", "cartesian"] = "direct",
@@ -2011,7 +2082,11 @@ class MagneticSpaceGroup:
         mat_tol_f = validate_nonneg_finite(matrix_tol, "matrix_tol")
         tau_tol_f = validate_nonneg_finite(translation_tol, "translation_tol")
         orth_tol_f = validate_nonneg_finite(orthogonality_tol, "orthogonality_tol")
-        if isinstance(max_denominator, bool) or not isinstance(max_denominator, int) or max_denominator < 1:
+        if (
+            isinstance(max_denominator, bool)
+            or not isinstance(max_denominator, int)
+            or max_denominator < 1
+        ):
             raise ValueError(
                 f"max_denominator must be a positive integer, got {max_denominator!r}."
             )
@@ -2033,7 +2108,9 @@ class MagneticSpaceGroup:
 
         default_axes = _default_axes_for_dim(dim) if axes is None else tuple(axes)
         if len(default_axes) != dim:
-            raise ValueError(f"axes length {len(default_axes)} does not match lattice dimension {dim}.")
+            raise ValueError(
+                f"axes length {len(default_axes)} does not match lattice dimension {dim}."
+            )
 
         max_mat_err = 0.0
         max_tau_err = 0.0
@@ -2065,14 +2142,18 @@ class MagneticSpaceGroup:
             r_int_np = r_rounded.astype(np.int64)
             if cart_for_err is not None:
                 r_cart_snapped = b_num @ r_int_np.astype(np.float64) @ b_inv_num
-                mat_err = max(mat_err, float(np.max(np.abs(cart_for_err - r_cart_snapped))))
+                mat_err = max(
+                    mat_err, float(np.max(np.abs(cart_for_err - r_cart_snapped)))
+                )
             if not math.isfinite(mat_err) or mat_err > mat_tol_f:
                 raise ValueError(
                     f"operations[{idx}] linear matrix deviates from integer direct matrix by "
                     f"{mat_err:.3e} > matrix_tol={mat_tol_f:.3e}."
                 )
 
-            r_int_rows = tuple(tuple(int(r_int_np[i, j]) for j in range(dim)) for i in range(dim))
+            r_int_rows = tuple(
+                tuple(int(r_int_np[i, j]) for j in range(dim)) for i in range(dim)
+            )
             det_r = _int_matrix_det(r_int_rows)
             if abs(det_r) != 1:
                 raise ValueError(
@@ -2092,7 +2173,9 @@ class MagneticSpaceGroup:
             for ax in range(dim):
                 t_val = float(tau_dir_num[ax])
                 if not math.isfinite(t_val):
-                    raise ValueError(f"operations[{idx}] translation[{ax}] is non-finite ({t_val!r}).")
+                    raise ValueError(
+                        f"operations[{idx}] translation[{ax}] is non-finite ({t_val!r})."
+                    )
                 fl = math.floor(t_val)
                 frac = Fraction(t_val - fl).limit_denominator(max_denominator)
                 t_exact = sy.Integer(fl) + sy.Rational(frac.numerator, frac.denominator)
@@ -2106,8 +2189,12 @@ class MagneticSpaceGroup:
                 max_tau_err = max(max_tau_err, t_err)
                 tau_exact_entries.append(t_exact)
 
-            r_int_sy = sy.ImmutableDenseMatrix([[sy.Integer(v) for v in row] for row in r_int_rows])
-            r_cart_exact = sy.ImmutableDenseMatrix(sy.simplify(basis @ r_int_sy @ basis.inv()))
+            r_int_sy = sy.ImmutableDenseMatrix(
+                [[sy.Integer(v) for v in row] for row in r_int_rows]
+            )
+            r_cart_exact = sy.ImmutableDenseMatrix(
+                sy.simplify(basis @ r_int_sy @ basis.inv())
+            )
             rot3_exact, rot3_err = _resolve_numeric_rot3(
                 raw_rot3,
                 dim=dim,
@@ -2179,28 +2266,47 @@ def _exact_mat_to_np_float(mat: sy.MatrixBase, label: str) -> np.ndarray:
     for i in range(mat.rows):
         for j in range(mat.cols):
             val = complex(sy.N(mat[i, j], 30))
-            if not (math.isfinite(val.real) and math.isfinite(val.imag)) or abs(val.imag) > 1e-12:
-                raise ValueError(f"{label}[{i},{j}] must be finite real, got {mat[i, j]!r}.")
+            if (
+                not (math.isfinite(val.real) and math.isfinite(val.imag))
+                or abs(val.imag) > 1e-12
+            ):
+                raise ValueError(
+                    f"{label}[{i},{j}] must be finite real, got {mat[i, j]!r}."
+                )
             arr[i, j] = float(val.real)
     return arr
 
 
-def _array_to_real_np(raw: Any, expected_shape: tuple[int, ...], label: str) -> np.ndarray:
+def _array_to_real_np(
+    raw: Any, expected_shape: tuple[int, ...], label: str
+) -> np.ndarray:
     if isinstance(raw, sy.MatrixBase):
         arr = _exact_mat_to_np_float(raw, label)
-        if len(expected_shape) == 1 and arr.shape in ((expected_shape[0], 1), (1, expected_shape[0])):
+        if len(expected_shape) == 1 and arr.shape in (
+            (expected_shape[0], 1),
+            (1, expected_shape[0]),
+        ):
             return arr.reshape(expected_shape)
         if arr.shape != expected_shape:
-            raise ValueError(f"{label} must have shape {expected_shape}, got {arr.shape}.")
+            raise ValueError(
+                f"{label} must have shape {expected_shape}, got {arr.shape}."
+            )
         return arr
     arr_raw = np.asarray(raw)
     if arr_raw.dtype == np.bool_ or np.iscomplexobj(arr_raw):
-        raise ValueError(f"{label} must contain real numbers, got dtype {arr_raw.dtype}.")
+        raise ValueError(
+            f"{label} must contain real numbers, got dtype {arr_raw.dtype}."
+        )
     try:
         arr = arr_raw.astype(np.float64)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{label} could not be converted to a real float array.") from exc
-    if len(expected_shape) == 1 and arr.shape in ((expected_shape[0], 1), (1, expected_shape[0])):
+        raise ValueError(
+            f"{label} could not be converted to a real float array."
+        ) from exc
+    if len(expected_shape) == 1 and arr.shape in (
+        (expected_shape[0], 1),
+        (1, expected_shape[0]),
+    ):
         arr = arr.reshape(expected_shape)
     if arr.shape != expected_shape:
         raise ValueError(f"{label} must have shape {expected_shape}, got {arr.shape}.")
@@ -2230,14 +2336,22 @@ def _unpack_numeric_op(
     np.ndarray | None,
 ]:
     if isinstance(raw, (MagneticOpr, PointGroupOpr)):
-        mag = raw if isinstance(raw, MagneticOpr) else MagneticOpr(opr=raw, antiunitary=False)
+        mag = (
+            raw
+            if isinstance(raw, MagneticOpr)
+            else MagneticOpr(opr=raw, antiunitary=False)
+        )
         if mag.opr.offset.dim != dim:
             raise ValueError(
                 f"operations[{idx}] dimension {mag.opr.offset.dim} does not match lattice dimension {dim}."
             )
-        src_b = _exact_mat_to_np_float(mag.opr.offset.space.basis, f"operations[{idx}].space.basis")
+        src_b = _exact_mat_to_np_float(
+            mag.opr.offset.space.basis, f"operations[{idx}].space.basis"
+        )
         src_r = _exact_mat_to_np_float(mag.opr.g.irrep, f"operations[{idx}].irrep")
-        src_t = _exact_mat_to_np_float(mag.opr.offset.rep, f"operations[{idx}].offset").reshape(-1)
+        src_t = _exact_mat_to_np_float(
+            mag.opr.offset.rep, f"operations[{idx}].offset"
+        ).reshape(-1)
         change = b_inv_num @ src_b
         change_inv = np.linalg.inv(src_b) @ b_num
         r_dir_num = change @ src_r @ change_inv
@@ -2296,7 +2410,9 @@ def _resolve_numeric_rot3(
     ):
         exact = _require_exact_matrix(raw_rot3, label)
         if exact.shape != (3, 3):
-            raise ValueError(f"{label} must have shape (3, 3), got {tuple(exact.shape)}.")
+            raise ValueError(
+                f"{label} must have shape (3, 3), got {tuple(exact.shape)}."
+            )
         return exact, 0.0
 
     rot_num = _array_to_real_np(raw_rot3, (3, 3), label)
@@ -2372,7 +2488,9 @@ def shift_orbital_space(
     for psi in elements:
         offs = [rep for rep in psi.base if type(rep) is Offset]
         if len(offs) > 1:
-            raise ValueError(f"Orbital basis state {psi} carries multiple Offset labels.")
+            raise ValueError(
+                f"Orbital basis state {psi} carries multiple Offset labels."
+            )
         if offs:
             saw_off = True
             if first_off_space is None:
@@ -2424,7 +2542,9 @@ def shift_orbital_space(
 
     shifted_space = HilbertSpace.new(shifted_states)
     if shifted_space.dim != orbital_space.dim:
-        raise ValueError("Origin shift caused distinct orbital basis states to collide.")
+        raise ValueError(
+            "Origin shift caused distinct orbital basis states to collide."
+        )
     return shifted_space
 
 

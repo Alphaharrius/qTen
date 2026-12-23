@@ -101,7 +101,9 @@ def _validate_chunk_k(chunk_k: int | None) -> int | None:
     if chunk_k is None:
         return None
     if isinstance(chunk_k, bool) or not isinstance(chunk_k, int):
-        raise TypeError(f"chunk_k must be an int or None, got {type(chunk_k).__name__}.")
+        raise TypeError(
+            f"chunk_k must be an int or None, got {type(chunk_k).__name__}."
+        )
     if chunk_k < 1:
         raise ValueError(f"chunk_k must be >= 1, got {chunk_k}.")
     return int(chunk_k)
@@ -132,7 +134,9 @@ def _match_momentum_perm_and_wrap(
     for idx, row in enumerate(q_ref_keys):
         key = tuple(int(v) for v in row)
         if key in lookup:
-            raise ValueError("Momentum space contains duplicate wrapped momentum points.")
+            raise ValueError(
+                "Momentum space contains duplicate wrapped momentum points."
+            )
         lookup[key] = idx
 
     q_unwrapped = q_mesh @ m_k.T
@@ -169,8 +173,14 @@ def _validate_k_indices(
     if k_indices is None:
         return np.arange(n_k, dtype=np.int64)
     if isinstance(k_indices, torch.Tensor):
-        if k_indices.dtype == torch.bool or k_indices.is_floating_point() or k_indices.is_complex():
-            raise TypeError(f"k_indices must be integer indices, got {k_indices.dtype}.")
+        if (
+            k_indices.dtype == torch.bool
+            or k_indices.is_floating_point()
+            or k_indices.is_complex()
+        ):
+            raise TypeError(
+                f"k_indices must be integer indices, got {k_indices.dtype}."
+            )
         arr = k_indices.detach().cpu().numpy().astype(np.int64, copy=False).reshape(-1)
     else:
         raw = np.asarray(k_indices)
@@ -194,7 +204,9 @@ def _lattice_phase_modulus(
             b_mat[i, j] == 0 for i in range(dim) for j in range(dim) if i != j
         )
         if is_diag:
-            periods = np.array([abs(int(b_mat[i, i])) for i in range(dim)], dtype=np.int64)
+            periods = np.array(
+                [abs(int(b_mat[i, i])) for i in range(dim)], dtype=np.int64
+            )
         else:
             det_val = abs(int(b_mat.det()))
             periods = np.full((dim,), det_val, dtype=np.int64)
@@ -219,7 +231,9 @@ def _reduce_int_shifts_for_phase(
 
 
 def _index_space_for_k(k_indices: np.ndarray, n_k: int, full_space: Any) -> Any:
-    if k_indices.size == n_k and np.array_equal(k_indices, np.arange(n_k, dtype=np.int64)):
+    if k_indices.size == n_k and np.array_equal(
+        k_indices, np.arange(n_k, dtype=np.int64)
+    ):
         return full_space
     return IndexSpace.linear(int(k_indices.size))
 
@@ -239,7 +253,9 @@ def _check_orthonormal_frames(
         return
     with torch.no_grad():
         eye_r = torch.eye(r, dtype=data.dtype, device=data.device).unsqueeze(0)
-        err = float(torch.linalg.matrix_norm(data.mH @ data - eye_r, ord="fro").amax().item())
+        err = float(
+            torch.linalg.matrix_norm(data.mH @ data - eye_r, ord="fro").amax().item()
+        )
     if not math.isfinite(err) or err > tol_f:
         raise ValueError(
             f"{label} failed orthonormality check (max ||W^H W - I||_F = {err:.3e} > tol={tol_f:.3e})."
@@ -356,7 +372,9 @@ class BoundMagneticAction:
                 )
             self._placed: PlacedMagneticPointGroup | None = None
             raw_sg = placed_group
-            use_canonical = True if canonicalize_section is None else bool(canonicalize_section)
+            use_canonical = (
+                True if canonicalize_section is None else bool(canonicalize_section)
+            )
         else:
             self._placed = placed_group
             if placed_group.group.axes and len(placed_group.group.axes) != self._dim:
@@ -376,7 +394,9 @@ class BoundMagneticAction:
                         f"R_dir is not integer ({r_dir.tolist()})."
                     )
                 tau_dir = sy.ImmutableDenseMatrix(op_f.opr.offset.rep)
-                delta = sy.ImmutableDenseMatrix(sy.simplify(tau_dir - (eye_d - r_dir) @ c_rep))
+                delta = sy.ImmutableDenseMatrix(
+                    sy.simplify(tau_dir - (eye_d - r_dir) @ c_rep)
+                )
                 if not all(_is_exact_integer(delta[i, 0]) for i in range(self._dim)):
                     raise ValueError(
                         f"Operation #{idx} violates common fixpoint congruence on the bound lattice "
@@ -389,7 +409,9 @@ class BoundMagneticAction:
                 lattice=self._direct_lat,
                 symbol=placed_group.group.symbol,
             )
-            use_canonical = False if canonicalize_section is None else bool(canonicalize_section)
+            use_canonical = (
+                False if canonicalize_section is None else bool(canonicalize_section)
+            )
 
         canon_sg = raw_sg if raw_sg.is_canonical else raw_sg.canonicalize()
         active_sg = canon_sg if use_canonical else raw_sg
@@ -410,7 +432,8 @@ class BoundMagneticAction:
         for g_idx in range(order):
             diff_tau = sy.ImmutableDenseMatrix(
                 sy.simplify(
-                    raw_sg.translations_exact[g_idx] - canon_sg.translations_exact[g_idx]
+                    raw_sg.translations_exact[g_idx]
+                    - canon_sg.translations_exact[g_idx]
                 )
             )
             ok_g, n_ints = _strict_is_integer_vector(diff_tau)
@@ -442,9 +465,9 @@ class BoundMagneticAction:
         self._r_dir_int = tuple(r_dir_np_list)
         self._tau_dir_float = tuple(tau_dir_np_list)
         self._m_k_float = tuple(m_k_np_list)
-        self._elem_index: dict[tuple[tuple[float, ...], tuple[float, ...] | None, bool], int] = {
-            _mag_elem_key(elem): i for i, elem in enumerate(self._group.elements)
-        }
+        self._elem_index: dict[
+            tuple[tuple[float, ...], tuple[float, ...] | None, bool], int
+        ] = {_mag_elem_key(elem): i for i, elem in enumerate(self._group.elements)}
 
         # Lightweight momentum permutations and BZ wrap vectors.
         k_perms: list[np.ndarray] = []
@@ -468,7 +491,9 @@ class BoundMagneticAction:
         for psi in orb_elements:
             offs = [rep for rep in psi.base if type(rep) is Offset]
             if len(offs) > 1:
-                raise ValueError(f"Orbital basis state {psi} carries multiple Offset labels.")
+                raise ValueError(
+                    f"Orbital basis state {psi} carries multiple Offset labels."
+                )
             if offs:
                 saw_off = True
                 r_rep = _offset_rep_in_frame(offs[0], self._frame)
@@ -501,7 +526,9 @@ class BoundMagneticAction:
             folded_states: list[U1Basis] = []
             for psi, frac_sy in zip(orb_elements, s_orb_sy_list, strict=True):
                 new_base = tuple(
-                    Offset(rep=frac_sy, space=self._direct_lat) if type(rep) is Offset else rep
+                    Offset(rep=frac_sy, space=self._direct_lat)
+                    if type(rep) is Offset
+                    else rep
                     for rep in psi.base
                 )
                 folded_states.append(U1Basis(psi.coef, new_base))
@@ -550,7 +577,9 @@ class BoundMagneticAction:
                     frac_img_list.append(s_img_sy)
                 # Confirm every nonzero entry maps onto matching intra-cell fractional coordinates.
                 nz_rows, nz_cols = torch.nonzero(d_g.abs() > 1e-12, as_tuple=True)
-                for row_i, col_j in zip(nz_rows.tolist(), nz_cols.tolist(), strict=True):
+                for row_i, col_j in zip(
+                    nz_rows.tolist(), nz_cols.tolist(), strict=True
+                ):
                     diff_s = sy.ImmutableDenseMatrix(
                         sy.simplify(frac_img_list[col_j] - s_orb_sy_list[row_i])
                     )
@@ -569,7 +598,9 @@ class BoundMagneticAction:
                     ).to(device=self._device, dtype=torch.float64)
                 )
             else:
-                if not all(_is_exact_integer(tau_dir[ax, 0]) for ax in range(self._dim)):
+                if not all(
+                    _is_exact_integer(tau_dir[ax, 0]) for ax in range(self._dim)
+                ):
                     raise ValueError(
                         "Offset-free orbital_space treats all orbitals as located at the cell origin "
                         f"r_alpha = 0, so operation #{idx} must have an integer lattice translation "
@@ -625,7 +656,8 @@ class BoundMagneticAction:
                 )
             else:
                 info = classify_antiunitary_matrix(
-                    Tensor(data=u_tr_t, dims=(orbital_space, orbital_space)), tol=tr_tol_eff
+                    Tensor(data=u_tr_t, dims=(orbital_space, orbital_space)),
+                    tol=tr_tol_eff,
                 )
                 tr_sign = info.sign
         self._tr_unitary_t = u_tr_t
@@ -666,7 +698,9 @@ class BoundMagneticAction:
                     alpha = complex(
                         (rhs.conj() * lhs).sum().item() / float(self._n_orb)
                     )
-                    err = float(torch.linalg.matrix_norm(lhs - alpha * rhs, ord="fro").item())
+                    err = float(
+                        torch.linalg.matrix_norm(lhs - alpha * rhs, ord="fro").item()
+                    )
                     if (
                         not math.isfinite(err)
                         or not math.isfinite(abs(alpha))
@@ -691,10 +725,14 @@ class BoundMagneticAction:
             _reduce_int_shifts_for_phase(n_l_table, self._phase_periods)
         ).to(device=self._device, dtype=torch.float64)
         self._n_l_table_canon_t = torch.from_numpy(
-            _reduce_int_shifts_for_phase(canon_sg.translation_defects, self._phase_periods)
+            _reduce_int_shifts_for_phase(
+                canon_sg.translation_defects, self._phase_periods
+            )
         ).to(device=self._device, dtype=torch.float64)
         self._n_l_table_raw_t = torch.from_numpy(
-            _reduce_int_shifts_for_phase(raw_sg.translation_defects, self._phase_periods)
+            _reduce_int_shifts_for_phase(
+                raw_sg.translation_defects, self._phase_periods
+            )
         ).to(device=self._device, dtype=torch.float64)
 
     def _validate_tr_unitary(
@@ -719,7 +757,9 @@ class BoundMagneticAction:
         if self._has_offsets:
             nz_rows, nz_cols = torch.nonzero(u_tr.abs() > tol, as_tuple=True)
             for row_i, col_j in zip(nz_rows.tolist(), nz_cols.tolist(), strict=True):
-                diff = float(np.max(np.abs(self._r_orb_float[row_i] - self._r_orb_float[col_j])))
+                diff = float(
+                    np.max(np.abs(self._r_orb_float[row_i] - self._r_orb_float[col_j]))
+                )
                 if diff > tol:
                     raise ValueError(
                         "tr_unitary mixes orbitals at distinct stored positions "
@@ -731,9 +771,14 @@ class BoundMagneticAction:
         scale = math.sqrt(float(self._n_orb))
         # (d) Compatibility at Gamma: U_T D(g, Gamma)* == D(g, Gamma) U_T.
         for idx, d_g in enumerate(d_gamma_list):
-            comm = float(
-                torch.linalg.matrix_norm(u_tr @ d_g.conj() - d_g @ u_tr, ord="fro").item()
-            ) / scale
+            comm = (
+                float(
+                    torch.linalg.matrix_norm(
+                        u_tr @ d_g.conj() - d_g @ u_tr, ord="fro"
+                    ).item()
+                )
+                / scale
+            )
             if not math.isfinite(comm) or comm > tol:
                 raise ValueError(
                     f"tr_unitary fails Gamma compatibility with operation #{idx} "
@@ -753,7 +798,9 @@ class BoundMagneticAction:
         )
         sample_rows.append(generic_q)
         q_samples = np.stack(sample_rows, axis=0)
-        q_samples_t = torch.from_numpy(q_samples).to(device=self._device, dtype=torch.float64)
+        q_samples_t = torch.from_numpy(q_samples).to(
+            device=self._device, dtype=torch.float64
+        )
 
         for idx, op_f in enumerate(self._operations):
             m_k_t = torch.from_numpy(self._m_k_float[idx]).to(
@@ -766,7 +813,10 @@ class BoundMagneticAction:
             d_neg = self._sewing_type_ii_at_q(idx, q_neg, local_mat=d_gamma_list[idx])
             lhs = torch.matmul(u_tr.unsqueeze(0), d_pos.conj())
             rhs = torch.matmul(d_neg, u_tr.unsqueeze(0))
-            bz_err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+            bz_err = (
+                float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                / scale
+            )
             if not math.isfinite(bz_err) or bz_err > tol:
                 raise ValueError(
                     f"tr_unitary fails BZ compatibility U_T D_g(q)* == D_g(-q) U_T "
@@ -848,7 +898,9 @@ class BoundMagneticAction:
             )
         idx = self._elem_index.get(key)
         if idx is None:
-            raise KeyError(f"Element {element} does not belong to the bound magnetic group.")
+            raise KeyError(
+                f"Element {element} does not belong to the bound magnetic group."
+            )
         return idx
 
     # Properties and lightweight table accessors
@@ -1057,7 +1109,9 @@ class BoundMagneticAction:
         need_w = self._has_w_phase[idx]
         if not need_c and not need_w:
             return None, None
-        q_dst = self._q_mesh_t[torch.as_tensor(self._k_perms[idx], device=self._device)[k_idx_t]]
+        q_dst = self._q_mesh_t[
+            torch.as_tensor(self._k_perms[idx], device=self._device)[k_idx_t]
+        ]
         lp = (
             torch.exp(2j * math.pi * torch.matmul(q_dst, self._c_shifts_t.T))
             if need_c
@@ -1094,8 +1148,12 @@ class BoundMagneticAction:
         local = self._local_mats[idx]
         lp, rp = self._left_right_phases(idx, k_idx_t)
         scaled = rp.unsqueeze(-1) * h * rp.conj().unsqueeze(1) if rp is not None else h
-        mid = torch.matmul(torch.matmul(local.unsqueeze(0), scaled), local.mH.unsqueeze(0))
-        return lp.unsqueeze(-1) * mid * lp.conj().unsqueeze(1) if lp is not None else mid
+        mid = torch.matmul(
+            torch.matmul(local.unsqueeze(0), scaled), local.mH.unsqueeze(0)
+        )
+        return (
+            lp.unsqueeze(-1) * mid * lp.conj().unsqueeze(1) if lp is not None else mid
+        )
 
     def _apply_uh_sandwich(
         self, idx: int, k_idx_t: torch.Tensor, h: torch.Tensor
@@ -1103,8 +1161,12 @@ class BoundMagneticAction:
         local = self._local_mats[idx]
         lp, rp = self._left_right_phases(idx, k_idx_t)
         scaled = lp.conj().unsqueeze(-1) * h * lp.unsqueeze(1) if lp is not None else h
-        mid = torch.matmul(torch.matmul(local.mH.unsqueeze(0), scaled), local.unsqueeze(0))
-        return rp.conj().unsqueeze(-1) * mid * rp.unsqueeze(1) if rp is not None else mid
+        mid = torch.matmul(
+            torch.matmul(local.mH.unsqueeze(0), scaled), local.unsqueeze(0)
+        )
+        return (
+            rp.conj().unsqueeze(-1) * mid * rp.unsqueeze(1) if rp is not None else mid
+        )
 
     # On-demand sewing and factor system
     def sewing(
@@ -1151,7 +1213,9 @@ class BoundMagneticAction:
             )
         k_idx_t = torch.from_numpy(k_idx).to(device=self._device, dtype=torch.long)
         if convention == "type_ii":
-            q_dst = self._q_mesh_t[torch.as_tensor(self._k_perms[idx], device=self._device)[k_idx_t]]
+            q_dst = self._q_mesh_t[
+                torch.as_tensor(self._k_perms[idx], device=self._device)[k_idx_t]
+            ]
             raw = self._sewing_type_ii_at_q(idx, q_dst)
         else:
             local = self._local_mats[idx]
@@ -1204,7 +1268,9 @@ class BoundMagneticAction:
                 dims=(k_dim,),
             )
         k_idx_t = torch.from_numpy(k_idx).to(device=self._device, dtype=torch.long)
-        q_12 = self._q_mesh_t[torch.as_tensor(self._k_perms[ij], device=self._device)[k_idx_t]]
+        q_12 = self._q_mesh_t[
+            torch.as_tensor(self._k_perms[ij], device=self._device)[k_idx_t]
+        ]
         if representative == "active":
             n_l = self._n_l_table_t[i, j]
         elif representative == "canonical":
@@ -1281,10 +1347,16 @@ class BoundMagneticAction:
                         ).data
                         rhs = omega.view(-1, 1, 1) * u_cache[ij]
                         err = (
-                            float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                            float(
+                                torch.linalg.matrix_norm(lhs - rhs, ord="fro")
+                                .amax()
+                                .item()
+                            )
                             / scale
                         )
-                        max_err = safe_max_float(max_err, err, label="verify_twisted_cocycle")
+                        max_err = safe_max_float(
+                            max_err, err, label="verify_twisted_cocycle"
+                        )
 
             # All |G/T|^3 cocycle triples:
             # Omega(g, h; l·k) * Omega(gh, l; k) == Omega(h, l; k)^{*eps_g} * Omega(g, hl; k).
@@ -1310,7 +1382,9 @@ class BoundMagneticAction:
                         lhs_c = om_gh_lk * om_gh_l
                         rhs_c = (om_h_l.conj() if eps_g else om_h_l) * om_g_hl
                         c_err = float((lhs_c - rhs_c).abs().amax().item())
-                        max_err = safe_max_float(max_err, c_err, label="verify_twisted_cocycle")
+                        max_err = safe_max_float(
+                            max_err, c_err, label="verify_twisted_cocycle"
+                        )
 
         if raise_on_fail and (not math.isfinite(max_err) or max_err > tol_f):
             raise ValueError(
@@ -1319,9 +1393,13 @@ class BoundMagneticAction:
         return max_err
 
     # Alignment helpers for operators & frames
-    def _align_operator(self, operator: Tensor[Any], fn_name: str) -> tuple[Tensor[Any], bool]:
+    def _align_operator(
+        self, operator: Tensor[Any], fn_name: str
+    ) -> tuple[Tensor[Any], bool]:
         if operator.rank() != 3:
-            raise ValueError(f"{fn_name} requires a rank-3 operator (K, H, H), got rank {operator.rank()}.")
+            raise ValueError(
+                f"{fn_name} requires a rank-3 operator (K, H, H), got rank {operator.rank()}."
+            )
         out = operator
         if out.dims[0] != self._k_space:
             out = out.align(0, self._k_space)
@@ -1338,7 +1416,9 @@ class BoundMagneticAction:
 
     def _align_frame(self, frame: Tensor[Any], fn_name: str) -> tuple[Tensor[Any], Any]:
         if frame.rank() != 3:
-            raise ValueError(f"{fn_name} requires a rank-3 frame (K, H, band), got rank {frame.rank()}.")
+            raise ValueError(
+                f"{fn_name} requires a rank-3 frame (K, H, band), got rank {frame.rank()}."
+            )
         out = frame
         if out.dims[0] != self._k_space:
             out = out.align(0, self._k_space)
@@ -1419,7 +1499,9 @@ class BoundMagneticAction:
             for k0 in range(0, self._n_k, step):
                 k1 = min(k0 + step, self._n_k)
                 k_idx_t = torch.arange(k0, k1, device=self._device, dtype=torch.long)
-                dst_t = torch.as_tensor(k_perm[k0:k1], device=self._device, dtype=torch.long)
+                dst_t = torch.as_tensor(
+                    k_perm[k0:k1], device=self._device, dtype=torch.long
+                )
                 mid = self._apply_uh_sandwich(idx, k_idx_t, h_all[dst_t])
                 out_chunks.append(mid.conj() if eps else mid)
             out = torch.cat(out_chunks, dim=0)
@@ -1438,7 +1520,11 @@ class BoundMagneticAction:
         self,
         operator: Tensor[Any],
         *,
-        element: int | MagneticPointElement | MagneticOpr | PointGroupElement | None = None,
+        element: int
+        | MagneticPointElement
+        | MagneticOpr
+        | PointGroupElement
+        | None = None,
         chunk_k: int | None = None,
     ) -> float:
         r"""Max relative residual :math:`\max_m \|\mathcal{A}_m^{-1} H - H\|_F / \|H\|_F`."""
@@ -1472,17 +1558,25 @@ class BoundMagneticAction:
             for k0 in range(0, self._n_k, step):
                 k1 = min(k0 + step, self._n_k)
                 k_idx_t = torch.arange(k0, k1, device=self._device, dtype=torch.long)
-                dst_t = torch.as_tensor(k_perm[k0:k1], device=self._device, dtype=torch.long)
+                dst_t = torch.as_tensor(
+                    k_perm[k0:k1], device=self._device, dtype=torch.long
+                )
                 mid = self._apply_uh_sandwich(idx, k_idx_t, h_scaled[dst_t])
                 pb = mid.conj() if eps else mid
                 diff = pb - h_scaled[k0:k1]
                 chunk_sq = float((diff.real.square() + diff.imag.square()).sum().item())
                 if not math.isfinite(chunk_sq):
-                    raise ValueError("operator_residual encountered non-finite intermediate values.")
+                    raise ValueError(
+                        "operator_residual encountered non-finite intermediate values."
+                    )
                 sq_sum += chunk_sq
             if not math.isfinite(sq_sum):
-                raise ValueError("operator_residual encountered non-finite norm accumulation.")
-            max_res = safe_max_float(max_res, math.sqrt(sq_sum) / base, label="operator_residual")
+                raise ValueError(
+                    "operator_residual encountered non-finite norm accumulation."
+                )
+            max_res = safe_max_float(
+                max_res, math.sqrt(sq_sum) / base, label="operator_residual"
+            )
         return max_res
 
     def average_operator(
@@ -1603,7 +1697,9 @@ class BoundMagneticAction:
                 diff_h = pol_s - pol_s.mH
                 herm_err = float(torch.linalg.vector_norm(diff_h).item()) / base
                 if not math.isfinite(herm_err):
-                    raise ValueError("polish_operator encountered non-finite hermiticity residual.")
+                    raise ValueError(
+                        "polish_operator encountered non-finite hermiticity residual."
+                    )
         delta = (
             float(
                 (pol_c - op_al.data.to(device=pol_c.device, dtype=torch.complex128))
@@ -1670,7 +1766,11 @@ class BoundMagneticAction:
         self,
         frame: Tensor[Any],
         *,
-        element: int | MagneticPointElement | MagneticOpr | PointGroupElement | None = None,
+        element: int
+        | MagneticPointElement
+        | MagneticOpr
+        | PointGroupElement
+        | None = None,
         reduction: Literal["none", "max", "mean", "rms"] = "max",
         chunk_k: int | None = None,
         check_orthonormal: bool = True,
@@ -1794,10 +1894,16 @@ class BoundMagneticAction:
             k1 = min(k0 + step, self._n_k)
             c = k1 - k0
             k_idx_t = torch.arange(k0, k1, device=self._device, dtype=torch.long)
-            p_bar = torch.zeros((c, self._n_orb, self._n_orb), dtype=torch.complex128, device=self._device)
+            p_bar = torch.zeros(
+                (c, self._n_orb, self._n_orb),
+                dtype=torch.complex128,
+                device=self._device,
+            )
             for idx in range(order):
                 eps = self._operations[idx].antiunitary
-                dst_t = torch.as_tensor(self._k_perms[idx][k0:k1], device=self._device, dtype=torch.long)
+                dst_t = torch.as_tensor(
+                    self._k_perms[idx][k0:k1], device=self._device, dtype=torch.long
+                )
                 w_dst = w_all[dst_t]
                 v_m = self._apply_uh_left(idx, k_idx_t, w_dst)
                 if eps:
@@ -1870,7 +1976,9 @@ class BoundMagneticAction:
                 k_idx_t = torch.arange(k0, k1, device=self._device, dtype=torch.long)
                 w_src = w_all[k0:k1].conj() if eps else w_all[k0:k1]
                 uw = self._apply_u_left(idx, k_idx_t, w_src)
-                dst_t = torch.as_tensor(k_perm[k0:k1], device=self._device, dtype=torch.long)
+                dst_t = torch.as_tensor(
+                    k_perm[k0:k1], device=self._device, dtype=torch.long
+                )
                 out_chunks.append(torch.matmul(w_all[dst_t].mH, uw))
             out = torch.cat(out_chunks, dim=0)
         require_finite_tensor(out, "induced_sewing output")
@@ -1896,7 +2004,9 @@ class BoundMagneticAction:
             for key, val in sewing_map.items():
                 idx = self._resolve_idx(key)
                 if resolved[idx] is not None:
-                    raise ValueError(f"Duplicate sewing entry for group element #{idx}.")
+                    raise ValueError(
+                        f"Duplicate sewing entry for group element #{idx}."
+                    )
                 resolved[idx] = val
         else:
             if len(sewing_map) != order:
@@ -1907,7 +2017,9 @@ class BoundMagneticAction:
                 resolved[idx] = val
         if any(item is None for item in resolved):
             missing = [i for i, item in enumerate(resolved) if item is None]
-            raise ValueError(f"sewing_map is missing entries for element indices {missing}.")
+            raise ValueError(
+                f"sewing_map is missing entries for element indices {missing}."
+            )
 
         tensors: list[torch.Tensor] = []
         raw_dtypes: list[torch.dtype] = []
@@ -1921,7 +2033,9 @@ class BoundMagneticAction:
                 raise ValueError(
                     f"sewing_map[{idx}] must be rank-3 (K, band, band), got rank {item.rank()}."
                 )
-            t_al = item.align(0, self._k_space) if item.dims[0] != self._k_space else item
+            t_al = (
+                item.align(0, self._k_space) if item.dims[0] != self._k_space else item
+            )
             if ref_band is None:
                 ref_band = t_al.dims[1]
                 ref_r = int(t_al.data.shape[1])
@@ -1976,7 +2090,11 @@ class BoundMagneticAction:
                     k1 = min(k0 + step, self._n_k)
                     dc = d_m[k0:k1]
                     u_err = (
-                        float(torch.linalg.matrix_norm(dc.mH @ dc - eye_r, ord="fro").amax().item())
+                        float(
+                            torch.linalg.matrix_norm(dc.mH @ dc - eye_r, ord="fro")
+                            .amax()
+                            .item()
+                        )
                         / scale
                     )
                     if not math.isfinite(u_err) or u_err > tol_f:
@@ -1984,7 +2102,9 @@ class BoundMagneticAction:
                             f"Frame sewing for element #{idx} is not unitary "
                             f"(max residual={u_err:.3e} > tol={tol_f:.3e})."
                         )
-                    max_err = safe_max_float(max_err, u_err, label="validate_frame_sewing")
+                    max_err = safe_max_float(
+                        max_err, u_err, label="validate_frame_sewing"
+                    )
 
             for i in range(order):
                 eps_i = self._operations[i].antiunitary
@@ -1994,19 +2114,30 @@ class BoundMagneticAction:
                     for k0 in range(0, self._n_k, step):
                         k1 = min(k0 + step, self._n_k)
                         k_sub = np.arange(k0, k1, dtype=np.int64)
-                        dst_j = torch.as_tensor(k_perm_j[k0:k1], device=self._device, dtype=torch.long)
+                        dst_j = torch.as_tensor(
+                            k_perm_j[k0:k1], device=self._device, dtype=torch.long
+                        )
                         d_i_at_jk = mats[i][dst_j]
                         d_j = mats[j][k0:k1]
                         lhs = torch.matmul(d_i_at_jk, d_j.conj() if eps_i else d_j)
                         omega = self.factor_system(i, j, k_indices=k_sub).data
                         rhs = omega.view(-1, 1, 1) * mats[ij][k0:k1]
-                        err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+                        err = (
+                            float(
+                                torch.linalg.matrix_norm(lhs - rhs, ord="fro")
+                                .amax()
+                                .item()
+                            )
+                            / scale
+                        )
                         if not math.isfinite(err) or err > tol_f:
                             raise ValueError(
                                 f"Prescribed frame sewing violates factor system Omega for pair ({i}, {j}) "
                                 f"(max residual={err:.3e} > tol={tol_f:.3e})."
                             )
-                        max_err = safe_max_float(max_err, err, label="validate_frame_sewing")
+                        max_err = safe_max_float(
+                            max_err, err, label="validate_frame_sewing"
+                        )
         return max_err
 
     def validate_frame_sewing(
@@ -2042,7 +2173,11 @@ class BoundMagneticAction:
         frame: Tensor[Any],
         sewing_map: Mapping[Any, Tensor[Any]] | Sequence[Tensor[Any]],
         *,
-        element: int | MagneticPointElement | MagneticOpr | PointGroupElement | None = None,
+        element: int
+        | MagneticPointElement
+        | MagneticOpr
+        | PointGroupElement
+        | None = None,
         validate_sewing: bool = True,
         sewing_tol: float | None = None,
         chunk_k: int | None = None,
@@ -2056,7 +2191,9 @@ class BoundMagneticAction:
         )
         f_al, band_dim = self._align_frame(frame, "frame_residual")
         require_finite_tensor(f_al.data, "frame")
-        mats, sewing_dtype = self._resolve_sewing_map(sewing_map, target_band_space=band_dim)
+        mats, sewing_dtype = self._resolve_sewing_map(
+            sewing_map, target_band_space=band_dim
+        )
         if validate_sewing:
             tol_f = (
                 default_normalized_symmetry_tol(
@@ -2093,9 +2230,14 @@ class BoundMagneticAction:
                 k_idx_t = torch.arange(k0, k1, device=self._device, dtype=torch.long)
                 w_src = w_all[k0:k1].conj() if eps else w_all[k0:k1]
                 lhs = self._apply_u_left(idx, k_idx_t, w_src)
-                dst_t = torch.as_tensor(k_perm[k0:k1], device=self._device, dtype=torch.long)
+                dst_t = torch.as_tensor(
+                    k_perm[k0:k1], device=self._device, dtype=torch.long
+                )
                 rhs = torch.matmul(w_all[dst_t], d_m[k0:k1])
-                err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+                err = (
+                    float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                    / scale
+                )
                 max_res = safe_max_float(max_res, err, label="frame_residual")
         return max_res
 
@@ -2129,7 +2271,9 @@ class BoundMagneticAction:
         min_sv_f = validate_nonneg_finite(min_sv, "min_sv")
         f_al, band_dim = self._align_frame(frame, "average_frame")
         require_finite_tensor(f_al.data, "frame")
-        mats, sewing_dtype = self._resolve_sewing_map(sewing_map, target_band_space=band_dim)
+        mats, sewing_dtype = self._resolve_sewing_map(
+            sewing_map, target_band_space=band_dim
+        )
         if validate_sewing:
             tol_f = (
                 default_normalized_symmetry_tol(
@@ -2241,7 +2385,9 @@ class BoundMagneticAction:
             raise TypeError(f"k_index must be an int, got {type(k_index).__name__}.")
         k_i = k_index if k_index >= 0 else k_index + self._n_k
         if k_i < 0 or k_i >= self._n_k:
-            raise IndexError(f"k_index {k_index} out of bounds for mesh length {self._n_k}.")
+            raise IndexError(
+                f"k_index {k_index} out of bounds for mesh length {self._n_k}."
+            )
         if int(self._k_perms[idx][k_i]) != k_i:
             raise ValueError(
                 f"Antiunitary element #{idx} maps momentum {k_i} to "
@@ -2294,8 +2440,6 @@ class BoundMagneticAction:
             u_right.conj() if self._operations[i].antiunitary else u_right,
         )
         return Tensor(data=prod, dims=(k_dim, self._orb_space, self._orb_space))
-
-
 
 
 def bind_symmetry(
@@ -2370,7 +2514,11 @@ def bind_symmetry(
             center = Offset(sy.ImmutableDenseMatrix.zeros(lat.dim, 1), lat)
         else:
             center = fixpoint
-        mpg = MagneticPointGroup.type_i(group) if isinstance(group, FinitePointGroup) else group
+        mpg = (
+            MagneticPointGroup.type_i(group)
+            if isinstance(group, FinitePointGroup)
+            else group
+        )
         placed = mpg.fixpoint_at(center)
         return BoundMagneticAction(
             placed_group=placed,

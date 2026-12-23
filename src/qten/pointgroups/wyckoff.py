@@ -60,9 +60,7 @@ def _spin_factor_system_for_group(
         out.setflags(write=False)
         return out
 
-    spin_space = HilbertSpace.new(
-        [U1Basis.new(Spin.up), U1Basis.new(Spin.down)]
-    )
+    spin_space = HilbertSpace.new([U1Basis.new(Spin.up), U1Basis.new(Spin.down)])
     u_tr = build_time_reversal_unitary(spin_space).data.to(dtype=torch.complex128)
     basis = group.frame.basis
     basis_inv = sy.ImmutableDenseMatrix(sy.simplify(basis.inv()))
@@ -214,9 +212,13 @@ def site_symmetry_group(
 ) -> SiteSymmetryGroup:
     """Compute the exact site-symmetry group :math:`G_r = \\{g \\in G : g r \\equiv r \\pmod{\\mathbb{Z}^d}\\}`."""
     if not isinstance(group, MagneticSpaceGroup):
-        raise TypeError(f"group must be MagneticSpaceGroup, got {type(group).__name__}.")
+        raise TypeError(
+            f"group must be MagneticSpaceGroup, got {type(group).__name__}."
+        )
     sg = group.canonicalize()
-    r_vec = _parse_exact_vector_in_frame(position, sg.frame, sg.frame.basis, label="position")
+    r_vec = _parse_exact_vector_in_frame(
+        position, sg.frame, sg.frame.basis, label="position"
+    )
     if canonicalize_position:
         _, r_vec = _strict_split_cell_and_frac(r_vec)
 
@@ -306,9 +308,13 @@ def wyckoff_orbit(
 ) -> WyckoffOrbit:
     """Compute the exact Wyckoff orbit and left-coset decomposition of ``position`` under ``group``."""
     if not isinstance(group, MagneticSpaceGroup):
-        raise TypeError(f"group must be MagneticSpaceGroup, got {type(group).__name__}.")
+        raise TypeError(
+            f"group must be MagneticSpaceGroup, got {type(group).__name__}."
+        )
     sg = group.canonicalize()
-    r0_raw = _parse_exact_vector_in_frame(position, sg.frame, sg.frame.basis, label="position")
+    r0_raw = _parse_exact_vector_in_frame(
+        position, sg.frame, sg.frame.basis, label="position"
+    )
     _, r0 = _strict_split_cell_and_frac(r0_raw)
     stab = site_symmetry_group(sg, r0, canonicalize_position=True)
 
@@ -319,7 +325,10 @@ def wyckoff_orbit(
     for g_idx in range(sg.order):
         r_img = _apply_seitz_exact(sg, g_idx, r0)
         n_cell, r_frac = _strict_split_cell_and_frac(r_img)
-        if not any(_is_strict_zero_matrix(sy.ImmutableDenseMatrix(sy.simplify(r_frac - p))) for p in positions):
+        if not any(
+            _is_strict_zero_matrix(sy.ImmutableDenseMatrix(sy.simplify(r_frac - p)))
+            for p in positions
+        ):
             positions.append(r_frac)
             cosets.append(g_idx)
             shifts.append(n_cell)
@@ -379,7 +388,9 @@ def relabel_orbital_cells(
     elif isinstance(frame, AffineSpace):
         clean_frame = frame
     else:
-        raise TypeError(f"frame must be Lattice, AffineSpace, or None, got {type(frame).__name__}.")
+        raise TypeError(
+            f"frame must be Lattice, AffineSpace, or None, got {type(frame).__name__}."
+        )
     dim = clean_frame.dim
 
     shifts_arr = np.zeros((n_orb, dim), dtype=np.int64)
@@ -388,10 +399,14 @@ def relabel_orbital_cells(
             if not (0 <= int(idx) < n_orb):
                 raise IndexError(f"Orbital index {idx} out of range [0, {n_orb}).")
             if len(vec) != dim:
-                raise ValueError(f"Shift for orbital {idx} must have length {dim}, got {len(vec)}.")
+                raise ValueError(
+                    f"Shift for orbital {idx} must have length {dim}, got {len(vec)}."
+                )
             for ax, v in enumerate(vec):
                 if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
-                    raise TypeError(f"Cell shift entries must be exact integers, got {v!r}.")
+                    raise TypeError(
+                        f"Cell shift entries must be exact integers, got {v!r}."
+                    )
                 shifts_arr[int(idx), ax] = int(v)
     else:
         if len(cell_shifts) != n_orb:
@@ -400,15 +415,21 @@ def relabel_orbital_cells(
             )
         for idx, vec in enumerate(cell_shifts):
             if len(vec) != dim:
-                raise ValueError(f"Shift for orbital {idx} must have length {dim}, got {len(vec)}.")
+                raise ValueError(
+                    f"Shift for orbital {idx} must have length {dim}, got {len(vec)}."
+                )
             for ax, v in enumerate(vec):
                 if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
-                    raise TypeError(f"Cell shift entries must be exact integers, got {v!r}.")
+                    raise TypeError(
+                        f"Cell shift entries must be exact integers, got {v!r}."
+                    )
                 shifts_arr[idx, ax] = int(v)
 
     new_states: list[U1Basis] = []
     for idx, psi in enumerate(elems):
-        shift_col = sy.ImmutableDenseMatrix([[sy.Integer(int(v))] for v in shifts_arr[idx]])
+        shift_col = sy.ImmutableDenseMatrix(
+            [[sy.Integer(int(v))] for v in shifts_arr[idx]]
+        )
         new_base: list[Any] = []
         for rep in psi.base:
             if type(rep) is Offset:
@@ -423,7 +444,9 @@ def relabel_orbital_cells(
 
     relabeled = HilbertSpace.new(new_states)
     if relabeled.dim != n_orb:
-        raise ValueError("Unit-cell relabeling caused distinct orbital states to collide.")
+        raise ValueError(
+            "Unit-cell relabeling caused distinct orbital states to collide."
+        )
     shifts_arr.setflags(write=False)
     return relabeled, shifts_arr
 
@@ -455,7 +478,9 @@ def _build_site_coreps(
             arr[hx, x] = complex(u_om[h, x])
         left_reg.append(torch.from_numpy(arr))
 
-    raw_irreps = _extract_invariant_irrep_blocks(left_reg, u_om, u_mul, tol=tol, seed=seed)
+    raw_irreps = _extract_invariant_irrep_blocks(
+        left_reg, u_om, u_mul, tol=tol, seed=seed
+    )
 
     if not site_sym.has_antiunitary:
         reps: list[MagneticOrbitalRep] = []
@@ -547,15 +572,23 @@ def _build_site_coreps(
         if ctype == "a":
             n_mat = _find_unitary_intertwiner(mats, conj_mats, tol=max(tol, 1e-7))
             nn_star = n_mat @ n_mat.conj()
-            if float(torch.linalg.matrix_norm(nn_star - d_a0_sq, ord="fro").item()) > 1e-6 * math.sqrt(d):
-                raise RuntimeError("Site-symmetry Case-'a' intertwiner failed N N* = Omega(a0,a0) rho(a0^2).")
+            if float(
+                torch.linalg.matrix_norm(nn_star - d_a0_sq, ord="fro").item()
+            ) > 1e-6 * math.sqrt(d):
+                raise RuntimeError(
+                    "Site-symmetry Case-'a' intertwiner failed N N* = Omega(a0,a0) rho(a0^2)."
+                )
             d_u_list = list(mats)
             d_a0 = n_mat
         elif ctype == "b":
             n_mat = _find_unitary_intertwiner(mats, conj_mats, tol=max(tol, 1e-7))
             nn_star = n_mat @ n_mat.conj()
-            if float(torch.linalg.matrix_norm(nn_star + d_a0_sq, ord="fro").item()) > 1e-6 * math.sqrt(d):
-                raise RuntimeError("Site-symmetry Case-'b' intertwiner failed N N* = -Omega(a0,a0) rho(a0^2).")
+            if float(
+                torch.linalg.matrix_norm(nn_star + d_a0_sq, ord="fro").item()
+            ) > 1e-6 * math.sqrt(d):
+                raise RuntimeError(
+                    "Site-symmetry Case-'b' intertwiner failed N N* = -Omega(a0,a0) rho(a0^2)."
+                )
             d_u_list = [
                 torch.cat(
                     [torch.cat([m, zero_d], dim=1), torch.cat([zero_d, m], dim=1)],
@@ -576,7 +609,10 @@ def _build_site_coreps(
                 for m, mb in zip(mats, conj_mats, strict=True)
             ]
             d_a0 = torch.cat(
-                [torch.cat([zero_d, d_a0_sq], dim=1), torch.cat([eye_d, zero_d], dim=1)],
+                [
+                    torch.cat([zero_d, d_a0_sq], dim=1),
+                    torch.cat([eye_d, zero_d], dim=1),
+                ],
                 dim=0,
             )
 
@@ -645,13 +681,18 @@ class MagneticOrbitalRep:
         n_u = self.site_symmetry.n_unitary
         mul = self.site_symmetry.local_mul_table
         omega = self.site_symmetry.factor_system(spinful=self.spinful)
-        eye = torch.eye(self.dim, dtype=torch.complex128, device=self.matrices[0].device)
+        eye = torch.eye(
+            self.dim, dtype=torch.complex128, device=self.matrices[0].device
+        )
         scale = math.sqrt(float(max(self.dim, 1)))
         max_err = 0.0
         for i in range(order):
             mi = self.matrices[i]
             require_finite_tensor(mi, f"Site-symmetry matrix #{i}")
-            u_err = float(torch.linalg.matrix_norm(mi.mH @ mi - eye, ord="fro").item()) / scale
+            u_err = (
+                float(torch.linalg.matrix_norm(mi.mH @ mi - eye, ord="fro").item())
+                / scale
+            )
             if not math.isfinite(u_err) or u_err > tol_f:
                 raise ValueError(
                     f"Site-symmetry matrix #{i} is not unitary (err={u_err:.3e} > tol={tol_f:.3e})."
@@ -663,7 +704,9 @@ class MagneticOrbitalRep:
                 ij = int(mul[i, j])
                 lhs = mi @ (mj.conj() if eps_i else mj)
                 rhs = complex(omega[i, j]) * self.matrices[ij]
-                err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").item()) / scale
+                err = (
+                    float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").item()) / scale
+                )
                 if not math.isfinite(err) or err > tol_f:
                     raise ValueError(
                         f"Site-symmetry representation fails closure at ({i}, {j}) "
@@ -706,7 +749,8 @@ class MagneticOrbitalRep:
         basis_inv = sy.ImmutableDenseMatrix(sy.simplify(basis.inv()))
 
         has_spin = any(
-            any(isinstance(rep, Spin) for rep in psi.base) for psi in local_space.elements()
+            any(isinstance(rep, Spin) for rep in psi.base)
+            for psi in local_space.elements()
         )
         is_spinful = has_spin if spinful is None else bool(spinful)
 
@@ -729,14 +773,16 @@ class MagneticOrbitalRep:
                 if tr_al.dims[1] != local_space:
                     # Antiunitary transformation acts antilinearly on the ket (column) axis:
                     # U' = P^H U P^* = ( (P^H U)^* P )^*.
-                    tr_al = Tensor(
-                        data=tr_al.data.conj(), dims=tr_al.dims
-                    ).align(1, local_space)
+                    tr_al = Tensor(data=tr_al.data.conj(), dims=tr_al.dims).align(
+                        1, local_space
+                    )
                     tr_al = Tensor(data=tr_al.data.conj(), dims=tr_al.dims)
                 require_finite_tensor(tr_al.data, "tr_unitary")
                 u_tr = tr_al.data.to(dtype=torch.complex128)
             else:
-                u_tr = build_time_reversal_unitary(local_space).data.to(dtype=torch.complex128)
+                u_tr = build_time_reversal_unitary(local_space).data.to(
+                    dtype=torch.complex128
+                )
 
         mats: list[torch.Tensor] = []
         for g_idx in site_symmetry.group_indices:
@@ -826,9 +872,13 @@ class InducedBandRep:
         kp_ij = self._k_perms[ij]
         q_ij = self._q_mesh[kp_ij]
         l_vec = sg.translation_defects[i, j].astype(np.float64)
-        phase = np.exp(-2j * math.pi * (q_ij @ l_vec)) * complex(self._alpha_table[i, j])
+        phase = np.exp(-2j * math.pi * (q_ij @ l_vec)) * complex(
+            self._alpha_table[i, j]
+        )
         return Tensor(
-            data=torch.from_numpy(phase).to(device=self._device, dtype=torch.complex128),
+            data=torch.from_numpy(phase).to(
+                device=self._device, dtype=torch.complex128
+            ),
             dims=(self.momentum_space,),
         )
 
@@ -840,7 +890,9 @@ class InducedBandRep:
     ) -> Tensor[Any]:
         """Return the ``(N_k, rank, rank)`` induced Bloch sewing matrix ``U^{ind}_g(q)``."""
         if convention not in ("type_i", "type_ii"):
-            raise ValueError(f"convention must be 'type_i' or 'type_ii', got {convention!r}.")
+            raise ValueError(
+                f"convention must be 'type_i' or 'type_ii', got {convention!r}."
+            )
         sg = self.space_group
         g = int(element)
         m_orb = self.orbit.multiplicity
@@ -855,15 +907,23 @@ class InducedBandRep:
         sigmas = self._spin_sigma[g]  # (m_orb,)
 
         # Build (N_k, rank, rank) block-sparse matrix directly.
-        out = torch.zeros((n_k, rank, rank), dtype=torch.complex128, device=self._device)
-        q_gq_t = torch.from_numpy(q_gq.copy()).to(device=self._device, dtype=torch.float64)
+        out = torch.zeros(
+            (n_k, rank, rank), dtype=torch.complex128, device=self._device
+        )
+        q_gq_t = torch.from_numpy(q_gq.copy()).to(
+            device=self._device, dtype=torch.float64
+        )
         for alpha in range(m_orb):
             beta = int(perm[alpha])
             delta_t = torch.from_numpy(deltas[alpha].astype(np.float64, copy=True)).to(
                 device=self._device, dtype=torch.float64
             )
-            phase = torch.exp(-2j * math.pi * (q_gq_t @ delta_t)) * complex(sigmas[alpha])
-            d_mat = self.orbital_rep.matrices[int(s_locs[alpha])].to(device=self._device)
+            phase = torch.exp(-2j * math.pi * (q_gq_t @ delta_t)) * complex(
+                sigmas[alpha]
+            )
+            d_mat = self.orbital_rep.matrices[int(s_locs[alpha])].to(
+                device=self._device
+            )
             if bool(self._coset_anti[beta]):
                 d_mat = d_mat.conj()
             r0, r1 = beta * d_loc, (beta + 1) * d_loc
@@ -873,8 +933,12 @@ class InducedBandRep:
         if convention == "type_i":
             # U^I_g(q) = V(g q)^H U^II_g(q) V(q)^{(* if antiunitary)}
             r_all = np.repeat(self._r_sites_float, d_loc, axis=0)  # (rank, d)
-            q_t = torch.from_numpy(self._q_mesh.copy()).to(device=self._device, dtype=torch.float64)
-            r_t = torch.from_numpy(r_all.copy()).to(device=self._device, dtype=torch.float64)
+            q_t = torch.from_numpy(self._q_mesh.copy()).to(
+                device=self._device, dtype=torch.float64
+            )
+            r_t = torch.from_numpy(r_all.copy()).to(
+                device=self._device, dtype=torch.float64
+            )
             v_q = torch.exp(2j * math.pi * (q_t @ r_t.T))
             v_gq_conj = torch.exp(-2j * math.pi * (q_gq_t @ r_t.T))
             v_src = v_q.conj() if sg.operations[g].antiunitary else v_q
@@ -883,7 +947,9 @@ class InducedBandRep:
         b_space = self.band_space
         return Tensor(data=out, dims=(self.momentum_space, b_space, b_space))
 
-    def verify_cocycle(self, *, convention: str = "type_ii", tol: float = 1e-10) -> float:
+    def verify_cocycle(
+        self, *, convention: str = "type_ii", tol: float = 1e-10
+    ) -> float:
         """Exhaustively verify ``U_i(j q) U_j(q)^{(*)} == Omega(i, j; q) U_{ij}(q)``."""
         tol_f = validate_nonneg_finite(tol, "tol")
         sg = self.space_group
@@ -904,7 +970,10 @@ class InducedBandRep:
                 lhs = torch.matmul(u_i_at_jq, u_j)
                 om = self.factor_system(i, j).data.view(-1, 1, 1)
                 rhs = om * sewings[ij]
-                err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+                err = (
+                    float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                    / scale
+                )
                 if not math.isfinite(err) or err > tol_f:
                     raise ValueError(
                         f"Induced band representation failed twisted cocycle at ({i}, {j}) "
@@ -913,7 +982,9 @@ class InducedBandRep:
                 max_err = max(max_err, err)
         return max_err
 
-    def _little_group_indices_at(self, k_index: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    def _little_group_indices_at(
+        self, k_index: int
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
         n_k = int(self._q_mesh.shape[0])
         k_i = int(k_index)
         if k_i < -n_k or k_i >= n_k:
@@ -1016,13 +1087,11 @@ class InducedBandRep:
                         )
                     )
                 else:
-                    hw = (
-                        sum(
-                            complex(om_lg[a_loc, a_loc]) * irr.characters[int(mul_lg[a_loc, a_loc])]
-                            for a_loc in range(n_u, order_lg)
-                        )
-                        / float(n_u)
-                    )
+                    hw = sum(
+                        complex(om_lg[a_loc, a_loc])
+                        * irr.characters[int(mul_lg[a_loc, a_loc])]
+                        for a_loc in range(n_u, order_lg)
+                    ) / float(n_u)
                     if abs(hw - 1.0) <= 1e-4:
                         ct, ind, cd = "a", 1, irr.dim
                     elif abs(hw + 1.0) <= 1e-4:
@@ -1048,13 +1117,10 @@ class InducedBandRep:
         mults: list[int] = []
         max_orth_err = 0.0
         for irr in irreps:
-            val = (
-                sum(
-                    c_irr.conjugate() * c_sub
-                    for c_irr, c_sub in zip(irr.characters, sub_chars, strict=True)
-                )
-                / float(n_u)
-            )
+            val = sum(
+                c_irr.conjugate() * c_sub
+                for c_irr, c_sub in zip(irr.characters, sub_chars, strict=True)
+            ) / float(n_u)
             m_int = int(round(val.real))
             err = abs(val - complex(m_int, 0.0))
             if not math.isfinite(err) or m_int < 0 or err > max(tol_f, 1e-4):
@@ -1085,8 +1151,7 @@ class InducedBandRep:
     ) -> dict[str, LittleGroupDecomposition]:
         """Return little-group decompositions keyed by high-symmetry momentum labels."""
         return {
-            name: self.decompose_at(k_idx, tol=tol)
-            for name, k_idx in k_indices.items()
+            name: self.decompose_at(k_idx, tol=tol) for name, k_idx in k_indices.items()
         }
 
     def elementarity(self, *, tol: float = 1e-6) -> "BandRepElementarity":
@@ -1167,7 +1232,10 @@ def _solve_integer_linear_system(
                 for i in range(p):
                     mat[i][pivot_col], mat[i][min_c] = mat[i][min_c], mat[i][pivot_col]
                 for i in range(d):
-                    u_mat[i][pivot_col], u_mat[i][min_c] = u_mat[i][min_c], u_mat[i][pivot_col]
+                    u_mat[i][pivot_col], u_mat[i][min_c] = (
+                        u_mat[i][min_c],
+                        u_mat[i][pivot_col],
+                    )
             if mat[r][pivot_col] < 0:
                 for i in range(p):
                     mat[i][pivot_col] = -mat[i][pivot_col]
@@ -1216,9 +1284,7 @@ def _solve_integer_linear_system(
     return m
 
 
-def _solve_affine_mod_z(
-    m_mat: sy.Matrix, b_vec: sy.Matrix
-) -> sy.Matrix | None:
+def _solve_affine_mod_z(m_mat: sy.Matrix, b_vec: sy.Matrix) -> sy.Matrix | None:
     """Solve ``M c - m = b`` for rational ``c`` and integer ``m in Z^d``.
 
     Returns an exact rational column vector ``c`` (with any free parameters set
@@ -1248,7 +1314,9 @@ def _solve_affine_mod_z(
             if row_gcd > 1:
                 int_row = [iv // row_gcd for iv in int_row]
             # Condition: int_row . (m + b) = 0  <=>  int_row . m = -int_row . b.
-            rhs_q = sy.simplify(-sum(sy.Integer(iv) * b_vec_s[ax, 0] for ax, iv in enumerate(int_row)))
+            rhs_q = sy.simplify(
+                -sum(sy.Integer(iv) * b_vec_s[ax, 0] for ax, iv in enumerate(int_row))
+            )
             if not rhs_q.is_integer:
                 return None
             n_rows_int.append(int_row)
@@ -1261,7 +1329,9 @@ def _solve_affine_mod_z(
 
     if k == 0:
         # Check whether m + b == 0.
-        if _is_strict_zero_matrix(sy.ImmutableDenseMatrix(sy.simplify(m_int_col + b_vec_s))):
+        if _is_strict_zero_matrix(
+            sy.ImmutableDenseMatrix(sy.simplify(m_int_col + b_vec_s))
+        ):
             return sy.zeros(0, 1)
         return None
 
@@ -1352,13 +1422,16 @@ def _decompose_site_rep_into_coreps(
     mults: list[int] = []
     for irr in irreps:
         irr_chars = [complex(torch.trace(irr.matrices[h]).item()) for h in range(n_u)]
-        norm_sq = (
-            sum(c.conjugate() * c for c in irr_chars) / float(n_u)
-        ).real
+        norm_sq = (sum(c.conjugate() * c for c in irr_chars) / float(n_u)).real
         if norm_sq <= 0.5:
-            raise RuntimeError(f"Degenerate site-symmetry corep character norm {norm_sq}.")
+            raise RuntimeError(
+                f"Degenerate site-symmetry corep character norm {norm_sq}."
+            )
         ov = (
-            sum(c_i.conjugate() * c_r for c_i, c_r in zip(irr_chars, unitary_chars, strict=True))
+            sum(
+                c_i.conjugate() * c_r
+                for c_i, c_r in zip(irr_chars, unitary_chars, strict=True)
+            )
             / float(n_u)
         ) / norm_sq
         m_int = int(round(ov.real))
@@ -1414,7 +1487,11 @@ def _induce_finite_site_rep_unitary_chars(
             if s_loc is None:
                 continue
             coeff = complex(alpha[u, c_g]) / complex(alpha[c_g, s_g])
-            ch = sub_u_chars[s_loc].conjugate() if sg.operations[c_g].antiunitary else sub_u_chars[s_loc]
+            ch = (
+                sub_u_chars[s_loc].conjugate()
+                if sg.operations[c_g].antiunitary
+                else sub_u_chars[s_loc]
+            )
             tr_val += coeff * ch
         ind_chars.append(tr_val)
     return ind_chars, len(cosets) * orbital_rep.dim
@@ -1473,12 +1550,24 @@ def _is_single_irreducible_corep_at_k(
                 h_conj_g = int(sg.mul_table[a0_inv, int(sg.mul_table[h_g, a0])])
                 h_conj_loc = u_loc_of_g[h_conj_g]
                 om_h_a0 = complex(band_rep._alpha_table[h_g, a0]) * np.exp(
-                    -2j * math.pi * float(np.dot(q_k, sg.translation_defects[h_g, a0].astype(np.float64)))
+                    -2j
+                    * math.pi
+                    * float(
+                        np.dot(q_k, sg.translation_defects[h_g, a0].astype(np.float64))
+                    )
                 )
                 om_a0_hc = complex(band_rep._alpha_table[a0, h_conj_g]) * np.exp(
-                    -2j * math.pi * float(np.dot(q_k, sg.translation_defects[a0, h_conj_g].astype(np.float64)))
+                    -2j
+                    * math.pi
+                    * float(
+                        np.dot(
+                            q_k, sg.translation_defects[a0, h_conj_g].astype(np.float64)
+                        )
+                    )
                 )
-                expected = (om_h_a0 / om_a0_hc) * irr1.characters[h_conj_loc].conjugate()
+                expected = (om_h_a0 / om_a0_hc) * irr1.characters[
+                    h_conj_loc
+                ].conjugate()
                 if abs(irr2.characters[h_loc] - expected) > max(tol, 1e-4):
                     return False
             return True
@@ -1598,9 +1687,7 @@ def classify_band_representation_elementarity(
     # Prioritize distinct little groups by descending size |H_k| + |A_k|.
     k_candidates: list[tuple[int, int]] = []
     seen_lg_sigs: set[tuple[tuple[int, ...], tuple[int, ...]]] = set()
-    all_lg_info = [
-        (k_i, band_rep._little_group_indices_at(k_i)) for k_i in range(n_k)
-    ]
+    all_lg_info = [(k_i, band_rep._little_group_indices_at(k_i)) for k_i in range(n_k)]
     all_lg_info.sort(key=lambda item: -(len(item[1][0]) + len(item[1][1])))
     for k_i, sig in all_lg_info:
         if n_k <= 64:
@@ -1715,7 +1802,9 @@ class MagneticEBR:
     def sewing(self, element: int, *, convention: str = "type_ii") -> Tensor[Any]:
         return self.band_rep.sewing(element, convention=convention)
 
-    def verify_cocycle(self, *, convention: str = "type_ii", tol: float = 1e-10) -> float:
+    def verify_cocycle(
+        self, *, convention: str = "type_ii", tol: float = 1e-10
+    ) -> float:
         return self.band_rep.verify_cocycle(convention=convention, tol=tol)
 
     def characters_at(self, k_index: int) -> dict[int, complex]:
@@ -1838,7 +1927,9 @@ def induce_band_representation(
 
             beta: int | None = None
             for b_i, r_b in enumerate(orbit.positions):
-                if _is_strict_zero_matrix(sy.ImmutableDenseMatrix(sy.simplify(r_frac - r_b))):
+                if _is_strict_zero_matrix(
+                    sy.ImmutableDenseMatrix(sy.simplify(r_frac - r_b))
+                ):
                     beta = b_i
                     break
             if beta is None:

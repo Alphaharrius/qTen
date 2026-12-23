@@ -85,7 +85,9 @@ def max_component_abs(tensor: torch.Tensor) -> float:
         return 0.0
     with torch.no_grad():
         if tensor.is_complex():
-            return float(torch.maximum(tensor.real.abs(), tensor.imag.abs()).amax().item())
+            return float(
+                torch.maximum(tensor.real.abs(), tensor.imag.abs()).amax().item()
+            )
         return float(tensor.abs().amax().item())
 
 
@@ -304,7 +306,9 @@ class _StablePolarOrthonormalize(torch.autograd.Function):
             if src.ndim > 0 and src.stride(-1) != 1:
                 src = src.contiguous()
             grad_x = torch.view_as_complex(
-                (torch.view_as_real(src) / s_scale.unsqueeze(-1).unsqueeze(-1)).contiguous()
+                (
+                    torch.view_as_real(src) / s_scale.unsqueeze(-1).unsqueeze(-1)
+                ).contiguous()
             )
         else:
             grad_x = num / s_scale.unsqueeze(-1)
@@ -343,5 +347,7 @@ def stable_polar_orthonormalize(
         _StablePolarOrthonormalize.apply(mat_w, max(min_sv_f, 1e-12), rel_sv_f, label),
     )
     if mat.dtype != work_dtype:
-        return cast_and_require_finite(q, device=mat.device, dtype=mat.dtype, label=label)
+        return cast_and_require_finite(
+            q, device=mat.device, dtype=mat.dtype, label=label
+        )
     return q

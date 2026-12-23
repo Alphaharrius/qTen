@@ -359,9 +359,8 @@ def shortest_shell_neighbors(
     if not math.isfinite(basis_scale) or basis_scale <= 0.0:
         raise ValueError("reciprocal_basis is singular (all entries are zero).")
     svals_b = np.linalg.svdvals(basis / basis_scale)
-    if (
-        not bool(np.all(np.isfinite(svals_b)))
-        or float(svals_b[-1]) <= 1e-13 * float(svals_b[0])
+    if not bool(np.all(np.isfinite(svals_b))) or float(svals_b[-1]) <= 1e-13 * float(
+        svals_b[0]
     ):
         raise ValueError("reciprocal_basis is singular or numerically rank-deficient.")
 
@@ -372,9 +371,8 @@ def shortest_shell_neighbors(
         raise ValueError("Scaled reciprocal step basis is zero or non-finite.")
     step_scaled = step_basis / step_scale
     svals_a = np.linalg.svdvals(step_scaled)
-    if (
-        not bool(np.all(np.isfinite(svals_a)))
-        or float(svals_a[-1]) <= 1e-13 * float(svals_a[0])
+    if not bool(np.all(np.isfinite(svals_a))) or float(svals_a[-1]) <= 1e-13 * float(
+        svals_a[0]
     ):
         raise ValueError(
             "Scaled reciprocal step basis is singular or numerically rank-deficient."
@@ -409,9 +407,7 @@ def shortest_shell_neighbors(
     _validate_stencil_symmetry(
         b_vectors, point_group, dimension, time_reversal=time_reversal
     )
-    _second_moment, span_rank = _second_moment_rank(
-        b_vectors, shell_weights, dimension
-    )
+    _second_moment, span_rank = _second_moment_rank(b_vectors, shell_weights, dimension)
     if span_rank < dimension:
         msg = (
             f"Shortest reciprocal shell has second-moment rank {span_rank} < {dimension}; "
@@ -513,16 +509,24 @@ class NeighborStencil:
                 raise TypeError(
                     f"NeighborStencil.{name} must be a real numeric array, got dtype {raw.dtype}."
                 )
-        object.__setattr__(self, "b_vectors", _freeze_array(self.b_vectors, dtype=np.float64))
-        object.__setattr__(self, "weights", _freeze_array(self.weights, dtype=np.float64))
+        object.__setattr__(
+            self, "b_vectors", _freeze_array(self.b_vectors, dtype=np.float64)
+        )
+        object.__setattr__(
+            self, "weights", _freeze_array(self.weights, dtype=np.float64)
+        )
         object.__setattr__(self, "shifts", _freeze_array(self.shifts, dtype=np.int64))
-        object.__setattr__(self, "neighbors", _freeze_array(self.neighbors, dtype=np.int64))
+        object.__setattr__(
+            self, "neighbors", _freeze_array(self.neighbors, dtype=np.int64)
+        )
         object.__setattr__(
             self, "second_moment", _freeze_array(self.second_moment, dtype=np.float64)
         )
         if self.orbital_phases is not None:
             object.__setattr__(
-                self, "orbital_phases", _freeze_array(self.orbital_phases, dtype=np.complex128)
+                self,
+                "orbital_phases",
+                _freeze_array(self.orbital_phases, dtype=np.complex128),
             )
 
 
@@ -544,7 +548,11 @@ def _validate_stencil_arrays(
     n_b = int(weights.shape[0])
 
     b_vectors = np.asarray(stencil.b_vectors)
-    if b_vectors.ndim != 2 or int(b_vectors.shape[0]) != n_b or int(b_vectors.shape[1]) == 0:
+    if (
+        b_vectors.ndim != 2
+        or int(b_vectors.shape[0]) != n_b
+        or int(b_vectors.shape[1]) == 0
+    ):
         raise ValueError(
             f"Stencil b_vectors must have shape ({n_b}, D) with D >= 1, got {b_vectors.shape}."
         )
@@ -613,7 +621,9 @@ def build_neighbor_stencil(
         raise ValueError(
             "Pass either 'transport' or 'include_orbital_phase', not both."
         )
-    if include_orbital_phase is not None and not isinstance(include_orbital_phase, bool):
+    if include_orbital_phase is not None and not isinstance(
+        include_orbital_phase, bool
+    ):
         raise TypeError(
             f"include_orbital_phase must be a bool or None, got {include_orbital_phase!r}"
         )
@@ -699,9 +709,7 @@ def build_neighbor_stencil(
             eff_include = False
             orbital_phases = None
             stored_orb_space = (
-                eff_orb
-                if isinstance(eff_orb, (HilbertSpace, IndexSpace))
-                else None
+                eff_orb if isinstance(eff_orb, (HilbertSpace, IndexSpace)) else None
             )
         elif isinstance(eff_transport, OrbitalEmbedding):
             if eff_orb is not None:
@@ -732,7 +740,9 @@ def build_neighbor_stencil(
                 if isinstance(eff_orb, (HilbertSpace, IndexSpace))
                 else (
                     eff_transport.orbital_space
-                    if isinstance(eff_transport.orbital_space, (HilbertSpace, IndexSpace))
+                    if isinstance(
+                        eff_transport.orbital_space, (HilbertSpace, IndexSpace)
+                    )
                     else None
                 )
             )

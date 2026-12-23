@@ -99,15 +99,19 @@ def test_msg_catalog_1651_counts_and_lookups() -> None:
 @pytest.mark.parametrize(
     "query,expected_type,expected_det_p",
     [
-        (1, "I", Rational(1)),          # P1 (triclinic primitive, Type I)
-        (2, "II", Rational(1)),         # P11' (triclinic Type II)
-        (15, "II", Rational(1)),        # P2_11' (monoclinic nonsymmorphic Type II)
-        (160, "IV", Rational(1)),       # P_a mm2 (orthorhombic Type IV)
-        (166, "III", Rational(1)),      # P m c' 2_1' (orthorhombic Type III)
-        (1200, "IV", Rational(1, 2)),     # I-centered tetragonal Type IV
-        ("166.98", "II", Rational(1, 3)),  # R-centered trigonal Type II (3-fold centering)
-        (1500, "III", Rational(1)),       # Hexagonal P6_3/mmc Type III
-        (1651, "III", Rational(1, 2)),    # BCC cubic Ia-3d Type III
+        (1, "I", Rational(1)),  # P1 (triclinic primitive, Type I)
+        (2, "II", Rational(1)),  # P11' (triclinic Type II)
+        (15, "II", Rational(1)),  # P2_11' (monoclinic nonsymmorphic Type II)
+        (160, "IV", Rational(1)),  # P_a mm2 (orthorhombic Type IV)
+        (166, "III", Rational(1)),  # P m c' 2_1' (orthorhombic Type III)
+        (1200, "IV", Rational(1, 2)),  # I-centered tetragonal Type IV
+        (
+            "166.98",
+            "II",
+            Rational(1, 3),
+        ),  # R-centered trigonal Type II (3-fold centering)
+        (1500, "III", Rational(1)),  # Hexagonal P6_3/mmc Type III
+        (1651, "III", Rational(1, 2)),  # BCC cubic Ia-3d Type III
     ],
 )
 def test_msg_database_exact_primitive_import_and_identify_roundtrip(
@@ -157,7 +161,9 @@ def test_wyckoff_site_symmetry_and_mebr_type_iv_antiunitary_coset(
             "B": ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)]]),
         },
     )
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg = MagneticSpaceGroup.type_iv(
         lat, [_seitz(c4, (0, 0), lat)], (Rational(1, 2), Rational(1, 2))
     )
@@ -238,7 +244,10 @@ def test_wyckoff_mebr_matches_bound_action_and_nonsymmorphic_screw(
     )
     ebr_loc = elementary_band_representation(sg, (0, 0, 0), orb_rep_loc, k_space)
     assert ebr_loc.verify_cocycle() < 1e-12
-    assert decomp_ebr.multiplicities == ebr_loc.decompose_at(k_y, little_group=lg_y).multiplicities
+    assert (
+        decomp_ebr.multiplicities
+        == ebr_loc.decompose_at(k_y, little_group=lg_y).multiplicities
+    )
     for g_idx, ch in ebr_loc.characters_at(k_y).items():
         u_bound = bound.sewing(g_idx, convention="type_ii").data[k_y]
         assert abs(ch - complex(torch.trace(u_bound).item())) < 1e-12
@@ -290,7 +299,9 @@ def test_non_cartesian_point_group_basis_triangular_c6(
     else:
         orb = HilbertSpace.new([U1Basis.new(lat.at("A"), p) for p in (px, py)])
 
-    c6_gen = next(e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6)
+    c6_gen = next(
+        e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6
+    )
     sg_ii = MagneticSpaceGroup.type_ii(lat, [_seitz(c6_gen, (0, 0), lat)])
     k_space = brillouin_zone(lat.dual)
     bound = sg_ii.bind(k_space, orb)
@@ -301,9 +312,7 @@ def test_non_cartesian_point_group_basis_triangular_c6(
     q_mesh = k_space.fractional_coords()
     k_g = _find_k(q_mesh, (0.0, 0.0))
     c6_idx = next(
-        i
-        for i in sg_ii.unitary_indices
-        if int(np.trace(sg_ii.direct_matrices[i])) == 1
+        i for i in sg_ii.unitary_indices if int(np.trace(sg_ii.direct_matrices[i])) == 1
     )
     tr_c6 = complex(torch.trace(bound.sewing(c6_idx).data[k_g]).item())
     if spinful:
@@ -420,10 +429,14 @@ def test_p0_4_ebr_elementarity_three_state_classification(
     k_space = brillouin_zone(lat.dual)
 
     # 1. Counterexample: spinless C2 at general position r = (1/4, 0) decomposes into BR_+ (+) BR_- at (0, 0).
-    c2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 2)
+    c2 = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 2
+    )
     sg_c2 = MagneticSpaceGroup.type_i(lat, [_seitz(c2, (0, 0), lat)])
 
-    ibrs_gen = induce_band_representations(sg_c2, (Rational(1, 4), 0), k_space, spinful=False)
+    ibrs_gen = induce_band_representations(
+        sg_c2, (Rational(1, 4), 0), k_space, spinful=False
+    )
     assert len(ibrs_gen) == 1
     ibr_gen = ibrs_gen[0]
     assert ibr_gen.rank == 2
@@ -438,7 +451,9 @@ def test_p0_4_ebr_elementarity_three_state_classification(
     with pytest.raises(ValueError, match="composite"):
         MagneticEBR(band_rep=ibr_gen)
     with pytest.raises(ValueError, match="composite"):
-        elementary_band_representations(sg_c2, (Rational(1, 4), 0), k_space, spinful=False)
+        elementary_band_representations(
+            sg_c2, (Rational(1, 4), 0), k_space, spinful=False
+        )
     with pytest.raises(ValueError, match="composite"):
         elementary_band_representation(
             sg_c2, (Rational(1, 4), 0), ibr_gen.orbital_rep, k_space
@@ -450,7 +465,9 @@ def test_p0_4_ebr_elementarity_three_state_classification(
     for ebr in ebrs_orig:
         assert ebr.rank == 1
         assert ebr.elementary_status == "elementary"
-        assert ebr.elementarity is not None and ebr.elementarity.is_maximal_wyckoff is True
+        assert (
+            ebr.elementarity is not None and ebr.elementarity.is_maximal_wyckoff is True
+        )
 
     # Reducible site-symmetry rep at maximal position (0, 0) -> strictly "composite"!
     stab_orig = site_symmetry_group(sg_c2, (0, 0))
@@ -476,9 +493,13 @@ def test_p0_4_ebr_elementarity_three_state_classification(
     # 2. Unverified maximal Wyckoff case -> honest "unknown" (never silently certified as EBR!).
     # Type-I spinless C4 at maximal Wyckoff position 2c = (1/2, 0): stabilizer C2, orbit {(1/2,0),(0,1/2)},
     # rank=2, abelian little groups everywhere (all irreps 1D) -> not provably single-corep or rank-1.
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg_c4 = MagneticSpaceGroup.type_i(lat, [_seitz(c4, (0, 0), lat)])
-    ibrs_2c = induce_band_representations(sg_c4, (Rational(1, 2), 0), k_space, spinful=False)
+    ibrs_2c = induce_band_representations(
+        sg_c4, (Rational(1, 2), 0), k_space, spinful=False
+    )
     assert len(ibrs_2c) == 2
     elem_2c = ibrs_2c[0].elementarity()
     assert elem_2c.status == "unknown"

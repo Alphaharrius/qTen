@@ -721,7 +721,9 @@ class MomentumSpace(StateSpace[Momentum]):
     ) -> "MomentumSpace":
         """Build a lazy periodic Brillouin mesh from integer numerators and shared denominators."""
         if len(denoms) == 0 or any(
-            isinstance(denom, bool) or not isinstance(denom, (int, np.integer)) or int(denom) <= 0
+            isinstance(denom, bool)
+            or not isinstance(denom, (int, np.integer))
+            or int(denom) <= 0
             for denom in denoms
         ):
             raise ValueError(f"denoms must be positive integers, got {denoms!r}.")
@@ -737,9 +739,7 @@ class MomentumSpace(StateSpace[Momentum]):
             np.issubdtype(raw.dtype, np.bool_)
             or not np.issubdtype(raw.dtype, np.integer)
         ):
-            raise ValueError(
-                f"numerators must have integer dtype, got {raw.dtype!r}."
-            )
+            raise ValueError(f"numerators must have integer dtype, got {raw.dtype!r}.")
         denoms_i64 = np.asarray(denoms_tuple, dtype=np.int64)
         normalized = np.mod(np.asarray(raw, dtype=np.int64), denoms_i64)
         if normalized.shape[0] > 1:

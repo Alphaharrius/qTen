@@ -29,7 +29,11 @@ from qten.gaussian import (
 )
 from qten.geometries import Lattice, Momentum, Offset, PeriodicBoundary
 from qten.geometries.fourier import fourier_restrict_columns, fourier_sandwich
-from qten.geometries.transport import OrbitalEmbedding, PeriodicTransport, ProjectedTransport
+from qten.geometries.transport import (
+    OrbitalEmbedding,
+    PeriodicTransport,
+    ProjectedTransport,
+)
 from qten.linalg import (
     eigh,
     eigvalsh,
@@ -42,10 +46,22 @@ from qten.linalg import (
 from qten.linalg.symmetry import symmetry_preserving_svd
 from qten.linalg.tensors import Tensor
 from qten.phys import Spin
-from qten.pointgroups import MagneticOpr, MagneticSpaceGroup, PointGroupOpr, SpaceGroup, pointgroup
+from qten.pointgroups import (
+    MagneticOpr,
+    MagneticSpaceGroup,
+    PointGroupOpr,
+    SpaceGroup,
+    pointgroup,
+)
 from qten.pointgroups.ops import inversion_indicators
 from qten.pointgroups.wyckoff import MagneticOrbitalRep, site_symmetry_group
-from qten.symbolics import HilbertSpace, IndexSpace, MomentumSpace, U1Basis, brillouin_zone
+from qten.symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumSpace,
+    U1Basis,
+    brillouin_zone,
+)
 from qten.topology.symmetry import wilson_loop_symmetry_diagnostics
 
 
@@ -116,7 +132,10 @@ def test_gaussian_symbolic_covariance_and_validation(
 
     # 1b. cayley_generator & cayley_unitary on identity with swapped columns
     eye_k = Tensor(
-        data=torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=torch.eye(4, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
         dims=(k_space, orb, orb),
     )
     eye_swapped = eye_k.align(2, orb_perm)
@@ -132,9 +151,7 @@ def test_gaussian_symbolic_covariance_and_validation(
     b0_swapped = b0_eye.align(1, orb_perm)
     k_ref = bond_svd_to_kernel(b0_eye, {}, alpha=1j)
     k_sw = bond_svd_to_kernel(b0_swapped, {}, alpha=1j)
-    assert torch.allclose(
-        k_sw.Q_cc.align(1, orb).data, k_ref.Q_cc.data, atol=1e-13
-    )
+    assert torch.allclose(k_sw.Q_cc.align(1, orb).data, k_ref.Q_cc.data, atol=1e-13)
 
     # Parameter validation: alpha=0, alpha=NaN, svd_tol=NaN/-1/True all raise ValueError
     with pytest.raises(ValueError, match="alpha"):
@@ -310,13 +327,20 @@ def test_wilson_loop_diagnostics_projected_transport_and_skipped_ops(
 
     emb = OrbitalEmbedding.from_space(orb)
     eye_iso = Tensor(
-        data=torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).clone(),
+        data=torch.eye(4, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .clone(),
         dims=(k_space, orb, orb),
     )
     proj_emb = ProjectedTransport(isometry=eye_iso, parent=emb)
 
-    diag_emb = wilson_loop_symmetry_diagnostics(frame_broken, bound, axis=0, transport=emb)
-    diag_proj = wilson_loop_symmetry_diagnostics(frame_broken, bound, axis=0, transport=proj_emb)
+    diag_emb = wilson_loop_symmetry_diagnostics(
+        frame_broken, bound, axis=0, transport=emb
+    )
+    diag_proj = wilson_loop_symmetry_diagnostics(
+        frame_broken, bound, axis=0, transport=proj_emb
+    )
     assert diag_emb.checked_operations == (0, 1, 2, 3)
     assert diag_proj.checked_operations == diag_emb.checked_operations
     assert diag_proj.uses_embedding is True
@@ -344,7 +368,9 @@ def test_wyckoff_magnetic_orbital_rep_tr_alignment_and_tol_validation() -> None:
         boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(2, 2)),
         unit_cell={"A": ImmutableDenseMatrix([[0], [0]])},
     )
-    e_id = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    e_id = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1
+    )
     sg = MagneticSpaceGroup.type_ii(lat, [_seitz(e_id, (0, 0), lat)])
     site_sym = site_symmetry_group(sg, (0, 0))
 
@@ -544,7 +570,9 @@ def test_cross_api_symbolic_permutation_covariance(
             torch.linalg.eigvalsh(nb1.data), torch.linalg.eigvalsh(nb0.data), atol=1e-12
         )
     elif api_name == "symmetry_preserving_svd":
-        e_id = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+        e_id = next(
+            e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1
+        )
         sg = MagneticSpaceGroup.type_i(lat, [_seitz(e_id, (0, 0), lat)])
         bound = sg.bind(k_space, orb)
         _u0, s0, _v0 = symmetry_preserving_svd(op, bound)
@@ -558,10 +586,14 @@ def test_cross_api_positive_scale_invariance(scale: float) -> None:
     eye2 = torch.eye(2, dtype=torch.float64)
     t_s = Tensor(data=scale * eye2, dims=(o2, o2))
     assert torch.allclose(
-        lowdin_orthonormalize(t_s, rank_tolerance=0.0, method="svd").data, eye2, atol=1e-14
+        lowdin_orthonormalize(t_s, rank_tolerance=0.0, method="svd").data,
+        eye2,
+        atol=1e-14,
     )
     assert torch.allclose(
-        lowdin_orthonormalize(t_s, rank_tolerance=0.0, method="eigh").data, eye2, atol=1e-14
+        lowdin_orthonormalize(t_s, rank_tolerance=0.0, method="eigh").data,
+        eye2,
+        atol=1e-14,
     )
     assert torch.allclose(solve(t_s, t_s).data, eye2, atol=1e-14)
 
@@ -573,7 +605,9 @@ def test_cross_api_positive_scale_invariance(scale: float) -> None:
         Tensor(data=r_data, dims=(k_space, orb, IndexSpace.linear(1))), region
     )
     out_c = fourier_restrict_columns(
-        Tensor(data=r_data.to(torch.complex128), dims=(k_space, orb, IndexSpace.linear(1))),
+        Tensor(
+            data=r_data.to(torch.complex128), dims=(k_space, orb, IndexSpace.linear(1))
+        ),
         region,
     )
     assert out_r.data.dtype == torch.complex128
@@ -581,7 +615,10 @@ def test_cross_api_positive_scale_invariance(scale: float) -> None:
     # Scale invariance on bandfillings (for scales within float64 normal spectrum)
     if 1e-100 <= scale <= 1e100:
         h_2 = Tensor(
-            data=(scale * torch.diag(torch.tensor([-1.0, -0.5, 0.5, 1.0], dtype=torch.float64)))
+            data=(
+                scale
+                * torch.diag(torch.tensor([-1.0, -0.5, 0.5, 1.0], dtype=torch.float64))
+            )
             .unsqueeze(0)
             .expand(k_space.dim, -1, -1)
             .clone(),
@@ -590,7 +627,10 @@ def test_cross_api_positive_scale_invariance(scale: float) -> None:
         assert bandfillings(h_2, 0.5).dims[2].dim == 2
         assert svd_projection(
             Tensor(
-                data=torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).clone(),
+                data=torch.eye(4, dtype=torch.complex128)
+                .unsqueeze(0)
+                .expand(k_space.dim, -1, -1)
+                .clone(),
                 dims=(k_space, orb, IndexSpace.linear(4)),
             ),
             Tensor(

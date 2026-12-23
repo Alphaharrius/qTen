@@ -360,7 +360,9 @@ class PointGroupElement(Opr):
         """
         ident = sy.ImmutableDenseMatrix.eye(self.irrep.rows)
         power = ident
-        rot3_ident = sy.ImmutableDenseMatrix.eye(3) if self.rotation3 is not None else None
+        rot3_ident = (
+            sy.ImmutableDenseMatrix.eye(3) if self.rotation3 is not None else None
+        )
         rot3_power = rot3_ident
         for n in range(1, max_order + 1):
             power = sy.ImmutableDenseMatrix(sy.simplify(power @ self.irrep))

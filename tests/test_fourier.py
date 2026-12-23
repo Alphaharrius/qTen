@@ -500,9 +500,7 @@ def test_fourier_sandwich_column_alignment_caches_and_irregular_mesh():
     lat2, bloch = _square_mesh((4, 4))
     bloch_rev = HilbertSpace.new(list(reversed(list(bloch.elements()))))
     k_space = brillouin_zone(lat2.dual)
-    region = HilbertSpace.new(
-        [_mode(site, "s") for site in list(lat2.cartes())[:4]]
-    )
+    region = HilbertSpace.new([_mode(site, "s") for site in list(lat2.cartes())[:4]])
 
     op = _operator(k_space, bloch, seed=31)
     # Symmetrize so Hermitian reference is well-defined
@@ -519,13 +517,29 @@ def test_fourier_sandwich_column_alignment_caches_and_irregular_mesh():
     cache_canon = real_space_operator(op)
     cache_swapped = real_space_operator(op_swapped)
     assert cache_canon is not None and cache_swapped is not None
-    assert _max_abs(fourier_sandwich(op_swapped, region, real_cache=cache_canon).data, ref.data) < 1e-13
-    assert _max_abs(fourier_sandwich(op, region, real_cache=cache_swapped).data, ref.data) < 1e-13
-    assert _max_abs(fourier_sandwich(op_swapped, region, real_cache=cache_swapped).data, ref.data) < 1e-13
+    assert (
+        _max_abs(
+            fourier_sandwich(op_swapped, region, real_cache=cache_canon).data, ref.data
+        )
+        < 1e-13
+    )
+    assert (
+        _max_abs(fourier_sandwich(op, region, real_cache=cache_swapped).data, ref.data)
+        < 1e-13
+    )
+    assert (
+        _max_abs(
+            fourier_sandwich(op_swapped, region, real_cache=cache_swapped).data,
+            ref.data,
+        )
+        < 1e-13
+    )
 
     # 3. Untagged external 2-tuple cache passed with misaligned columns must not silently corrupt result
     stale_untagged = (
-        torch.fft.ifftn(op_swapped.data.reshape(4, 4, bloch.dim, bloch.dim), dim=(0, 1)),
+        torch.fft.ifftn(
+            op_swapped.data.reshape(4, 4, bloch.dim, bloch.dim), dim=(0, 1)
+        ),
         (4, 4),
     )
     got_untagged = fourier_sandwich(op_swapped, region, real_cache=stale_untagged)
@@ -543,9 +557,7 @@ def test_fourier_sandwich_column_alignment_caches_and_irregular_mesh():
     assert _max_abs(got_irr.data, ref_irr.data) < 1e-13
 
     # 5. Incompatible row/column HilbertSpace must be rejected
-    other_bloch = HilbertSpace.new(
-        [_mode(lat2.at("a"), "p"), _mode(lat2.at("b"), "p")]
-    )
+    other_bloch = HilbertSpace.new([_mode(lat2.at("a"), "p"), _mode(lat2.at("b"), "p")])
     bad_op = Tensor(data=op.data, dims=(k_space, bloch, other_bloch))
     with pytest.raises(ValueError, match="same rays"):
         fourier_sandwich(bad_op, region)
@@ -555,9 +567,7 @@ def test_fourier_sandwich_column_alignment_caches_and_irregular_mesh():
 def test_fourier_restrict_columns_preserves_complex_phase_for_real_input():
     lat2, bloch = _square_mesh((4, 4))
     k_space = brillouin_zone(lat2.dual)
-    region = HilbertSpace.new(
-        [_mode(site, "s") for site in list(lat2.cartes())[:4]]
-    )
+    region = HilbertSpace.new([_mode(site, "s") for site in list(lat2.cartes())[:4]])
     cols_real = torch.ones((k_space.dim, bloch.dim, 1), dtype=torch.float64)
     t_real = Tensor(data=cols_real, dims=(k_space, bloch, IndexSpace.linear(1)))
     t_cplx = Tensor(
@@ -569,4 +579,3 @@ def test_fourier_restrict_columns_preserves_complex_phase_for_real_input():
     assert out_real.data.dtype == torch.complex128
     assert float(out_real.data.imag.abs().max().item()) > 0.1
     assert _max_abs(out_real.data, out_cplx.data) < 1e-14
-

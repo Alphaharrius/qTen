@@ -123,7 +123,9 @@ def test_2d_glide_type_i_and_type_iii_bloch_actions(
     )
     k_space = brillouin_zone(lat.dual)
     q_mesh = k_space.fractional_coords()
-    orb = _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    orb = (
+        _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    )
     c2v = pointgroup("C2v", plane="xy").elements()
     c2z = next(e for e in c2v if e.irrep == ImmutableDenseMatrix.diag(-1, -1))
     my = next(e for e in c2v if e.irrep == ImmutableDenseMatrix.diag(1, -1))
@@ -148,8 +150,22 @@ def test_2d_glide_type_i_and_type_iii_bloch_actions(
     eye = torch.eye(orb.dim, dtype=torch.complex128)
     # m_y^2 = -I on spin-1/2 and +I on spinless.
     spin_sign = -1.0 if spinful else 1.0
-    assert float(torch.linalg.matrix_norm(u_glide[idx_g] @ u_glide[idx_g] - spin_sign * eye).item()) < 1e-13
-    assert float(torch.linalg.matrix_norm(u_glide[idx_x] @ u_glide[idx_x] + spin_sign * eye).item()) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                u_glide[idx_g] @ u_glide[idx_g] - spin_sign * eye
+            ).item()
+        )
+        < 1e-13
+    )
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                u_glide[idx_x] @ u_glide[idx_x] + spin_sign * eye
+            ).item()
+        )
+        < 1e-13
+    )
 
     # Type III antiunitary glide: H = {E, C2z}, a0 = {m_y | (1/2, 0)}'.
     # For both spinless and spinful, (Theta m_y)^2 = Theta^2 * m_y^2 = (+1)(+1) or (-1)(-1) = +1 at q_x=0,
@@ -174,10 +190,14 @@ def test_2d_glide_type_i_and_type_iii_bloch_actions(
     assert info_x.classification == "kramers" and info_x.sign == -1
 
     # Symmetrize Hamiltonian & invariant subspace, verify chunk parity and memory bound.
-    h_rand = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=701), dims=(k_space, orb, orb))
+    h_rand = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=701), dims=(k_space, orb, orb)
+    )
     h_sym = bound_iii.average_operator(h_rand, hermitize=True)
     h_sym_c = bound_iii.average_operator(h_rand, hermitize=True, chunk_k=3)
-    assert float(torch.linalg.matrix_norm(h_sym.data - h_sym_c.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(h_sym.data - h_sym_c.data).amax().item()) < 1e-13
+    )
     assert bound_iii.operator_residual(h_sym) < 1e-13
 
     _ev, evec = torch.linalg.eigh(h_sym.data)
@@ -195,7 +215,9 @@ def test_2d_glide_type_i_and_type_iii_bloch_actions(
         items = value if isinstance(value, (list, tuple)) else (value,)
         for item in items:
             if isinstance(item, (np.ndarray, torch.Tensor)):
-                assert tuple(item.shape) != forbidden, f"Dense sewing cached in {attr_name}"
+                assert tuple(item.shape) != forbidden, (
+                    f"Dense sewing cached in {attr_name}"
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +239,9 @@ def test_3d_screw_p21_grey_and_p212121_bloch_actions(
     )
     k_space = brillouin_zone(lat.dual)
     q_mesh = k_space.fractional_coords()
-    orb = _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    orb = (
+        _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    )
 
     d2 = pointgroup("D2").elements()
     c2z = next(e for e in d2 if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1))
@@ -299,9 +323,15 @@ def test_type_iv_anti_translation_trim_square_sign_flips(
     )
     k1 = brillouin_zone(lat1.dual)
     q1 = k1.fractional_coords()
-    orb1 = _spinful_space(lat1, ["A", "B"]) if spinful else _spinless_space(lat1, ["A", "B"])
+    orb1 = (
+        _spinful_space(lat1, ["A", "B"])
+        if spinful
+        else _spinless_space(lat1, ["A", "B"])
+    )
     inv1 = pointgroup("Cs", plane="x").generators[0]
-    sg1 = MagneticSpaceGroup.type_iv(lat1, [_seitz(inv1, (0,), lat1)], (Rational(1, 2),))
+    sg1 = MagneticSpaceGroup.type_iv(
+        lat1, [_seitz(inv1, (0,), lat1)], (Rational(1, 2),)
+    )
     b1 = sg1.bind(k1, orb1)
     assert b1.group_type == "IV"
     assert b1.verify_twisted_cocycle() < 1e-13
@@ -331,8 +361,14 @@ def test_type_iv_anti_translation_trim_square_sign_flips(
     )
     k2 = brillouin_zone(lat2.dual)
     q2 = k2.fractional_coords()
-    orb2 = _spinful_space(lat2, ["A", "B"]) if spinful else _spinless_space(lat2, ["A", "B"])
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    orb2 = (
+        _spinful_space(lat2, ["A", "B"])
+        if spinful
+        else _spinless_space(lat2, ["A", "B"])
+    )
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg2 = MagneticSpaceGroup.type_iv(
         lat2, [_seitz(c4, (0, 0), lat2)], (Rational(1, 2), Rational(1, 2))
     )
@@ -345,10 +381,10 @@ def test_type_iv_anti_translation_trim_square_sign_flips(
     assert a0_2 is not None
     base_sign = -1 if spinful else 1
     expected_trims = {
-        (0.0, 0.0): base_sign,       # Gamma: +1
-        (0.5, 0.0): -base_sign,      # X: flipped
-        (0.0, 0.5): -base_sign,      # Y: flipped
-        (0.5, 0.5): base_sign,       # M: double flip -> unflipped
+        (0.0, 0.0): base_sign,  # Gamma: +1
+        (0.5, 0.0): -base_sign,  # X: flipped
+        (0.0, 0.5): -base_sign,  # Y: flipped
+        (0.5, 0.5): base_sign,  # M: double flip -> unflipped
     }
     for q_pt, exp_sign in expected_trims.items():
         k_i = _find_k_index(q2, q_pt)
@@ -368,7 +404,9 @@ def test_type_iv_anti_translation_trim_square_sign_flips(
         u_i = b2.sewing(m, convention="type_i").to_numpy()
         v_dst_conj = v_q[kp].conj()
         v_src = v_q.conj() if eps else v_q
-        assert np.allclose(u_i, v_dst_conj[:, :, None] * u_ii * v_src[:, None, :], atol=1e-13)
+        assert np.allclose(
+            u_i, v_dst_conj[:, :, None] * u_ii * v_src[:, None, :], atol=1e-13
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -390,13 +428,19 @@ def test_noncanonical_identity_section_gauge_scheme_a_and_raw(
     )
     k_space = brillouin_zone(lat.dual)
     q_mesh = k_space.fractional_coords()
-    orb = _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    orb = (
+        _spinful_space(lat, ["A", "B"]) if spinful else _spinless_space(lat, ["A", "B"])
+    )
 
     # Noncanonical Type-IV: s_raw(e) = {I | (1, 0)}, s_raw(a) = Theta {I | (3/2, 0)}.
-    ident2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    ident2 = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1
+    )
     op_e_raw = _seitz(ident2, (1, 0), lat, antiunitary=False)
     op_a_raw = _seitz(ident2, (Rational(3, 2), 0), lat, antiunitary=True)
-    sg_raw = MagneticSpaceGroup.from_operations(lat, [op_e_raw, op_a_raw], canonicalize=False)
+    sg_raw = MagneticSpaceGroup.from_operations(
+        lat, [op_e_raw, op_a_raw], canonicalize=False
+    )
     assert sg_raw.group_type == "IV"
     assert not sg_raw.is_canonical
     assert sg_raw.identity_translation == (1, 0)
@@ -406,7 +450,9 @@ def test_noncanonical_identity_section_gauge_scheme_a_and_raw(
     assert bound_a.section_is_canonical
     assert bound_a.raw_space_group == sg_raw
     assert bound_a.space_group == sg_raw.canonicalize()
-    assert np.array_equal(bound_a.section_gauge_shifts, np.array([[1, 0], [1, 0]], dtype=np.int64))
+    assert np.array_equal(
+        bound_a.section_gauge_shifts, np.array([[1, 0], [1, 0]], dtype=np.int64)
+    )
     assert bound_a.verify_twisted_cocycle(representative="canonical") < 1e-13
     assert bound_a.verify_twisted_cocycle(representative="raw") < 1e-13
 
@@ -422,26 +468,56 @@ def test_noncanonical_identity_section_gauge_scheme_a_and_raw(
     exp_phase_e = torch.tensor(
         np.exp(-2j * math.pi * q_mesh[:, 0]), dtype=torch.complex128
     )
-    assert float(torch.linalg.matrix_norm(u_e_raw - exp_phase_e.view(-1, 1, 1) * eye_k).amax().item()) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(u_e_raw - exp_phase_e.view(-1, 1, 1) * eye_k)
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
 
     # Gauge phase relation U_g^raw == section_gauge_phase(g) * U_g^canon holds in both conventions.
     for conv in ("type_ii", "type_i"):
         for g_idx in range(2):
-            u_c = bound_a.sewing(g_idx, convention=conv, representative="canonical").data
+            u_c = bound_a.sewing(
+                g_idx, convention=conv, representative="canonical"
+            ).data
             u_r = bound_a.sewing(g_idx, convention=conv, representative="raw").data
             ph = bound_a.section_gauge_phase(g_idx).data
-            assert float(torch.linalg.matrix_norm(u_r - ph.view(-1, 1, 1) * u_c).amax().item()) < 1e-13
+            assert (
+                float(
+                    torch.linalg.matrix_norm(u_r - ph.view(-1, 1, 1) * u_c)
+                    .amax()
+                    .item()
+                )
+                < 1e-13
+            )
 
     # Critical noncanonical identity sign check at X = (1/2, 0):
     # U_e^raw(X) = -I, so Omega_raw(a, a; X) has OPPOSITE sign to Omega_canon(a, a; X),
     # while Omega_raw(a, a; X) * U_e^raw(X) == Omega_canon(a, a; X) * I == U_a(X) U_a(X)^*!
     idx_x = _find_k_index(q_mesh, (0.5, 0.0))
-    om_can_x = complex(bound_a.factor_system(1, 1, k_indices=[idx_x], representative="canonical").data[0].item())
-    om_raw_x = complex(bound_a.factor_system(1, 1, k_indices=[idx_x], representative="raw").data[0].item())
-    assert abs(om_raw_x + om_can_x) < 1e-13  # exact opposite sign due to L_raw(a,a)=(2,0) vs L_can=(1,0)
+    om_can_x = complex(
+        bound_a.factor_system(1, 1, k_indices=[idx_x], representative="canonical")
+        .data[0]
+        .item()
+    )
+    om_raw_x = complex(
+        bound_a.factor_system(1, 1, k_indices=[idx_x], representative="raw")
+        .data[0]
+        .item()
+    )
+    assert (
+        abs(om_raw_x + om_can_x) < 1e-13
+    )  # exact opposite sign due to L_raw(a,a)=(2,0) vs L_can=(1,0)
 
-    sq_can = bound_a.antiunitary_composition(1, 1, k_indices=[idx_x], representative="canonical").data[0]
-    sq_raw = bound_a.antiunitary_composition(1, 1, k_indices=[idx_x], representative="raw").data[0]
+    sq_can = bound_a.antiunitary_composition(
+        1, 1, k_indices=[idx_x], representative="canonical"
+    ).data[0]
+    sq_raw = bound_a.antiunitary_composition(
+        1, 1, k_indices=[idx_x], representative="raw"
+    ).data[0]
     u_e_raw_x = bound_a.sewing(0, k_indices=[idx_x], representative="raw").data[0]
     assert float(torch.linalg.matrix_norm(u_e_raw_x + eye_k[0]).item()) < 1e-13
     assert float(torch.linalg.matrix_norm(sq_can - om_can_x * eye_k[0]).item()) < 1e-13
@@ -453,8 +529,22 @@ def test_noncanonical_identity_section_gauge_scheme_a_and_raw(
     assert not bound_raw.section_is_canonical
     assert bound_raw.verify_twisted_cocycle(representative="active") < 1e-13
     assert bound_raw.verify_twisted_cocycle(representative="canonical") < 1e-13
-    assert float(torch.linalg.matrix_norm(bound_raw.sewing(0).data - u_e_raw).amax().item()) < 1e-14
-    assert float(torch.linalg.matrix_norm(bound_raw.sewing(0, representative="canonical").data - eye_k).amax().item()) < 1e-14
+    assert (
+        float(
+            torch.linalg.matrix_norm(bound_raw.sewing(0).data - u_e_raw).amax().item()
+        )
+        < 1e-14
+    )
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                bound_raw.sewing(0, representative="canonical").data - eye_k
+            )
+            .amax()
+            .item()
+        )
+        < 1e-14
+    )
     assert bound_raw.classify_antiunitary_square(1, idx_x).classification == (
         bound_a.classify_antiunitary_square(1, idx_x).classification
     )
@@ -480,13 +570,17 @@ def test_shift_origin_synchronous_update_and_gauge_covariance(
     q_mesh = k_space.fractional_coords()
     orb = _spinful_space(lat, ["A", "B"])
 
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg = MagneticSpaceGroup.type_iv(
         lat, [_seitz(c4, (0, 0), lat)], (Rational(1, 2), Rational(1, 2))
     )
     bound_orig = sg.bind(k_space, orb, canonicalize_section=True)
 
-    h_rand = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=733), dims=(k_space, orb, orb))
+    h_rand = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=733), dims=(k_space, orb, orb)
+    )
     h_sym = bound_orig.average_operator(h_rand, hermitize=True)
     _ev, evec = torch.linalg.eigh(h_sym.data)
     band2 = IndexSpace.linear(2)
@@ -495,7 +589,9 @@ def test_shift_origin_synchronous_update_and_gauge_covariance(
     # Non-trivial rational origin shift s = (1/3, 1/5).
     shift = (Rational(1, 3), Rational(1, 5))
     # Case 1: exact unwrapped shift (canonicalize_section=False, fold_orbitals=False) -> U_II identical.
-    bound_exact = bound_orig.shift_origin(shift, canonicalize_section=False, fold_orbitals=False)
+    bound_exact = bound_orig.shift_origin(
+        shift, canonicalize_section=False, fold_orbitals=False
+    )
     assert bound_exact.verify_twisted_cocycle() < 1e-13
     for m in range(bound_orig.order):
         u0 = bound_orig.sewing(m).data
@@ -505,14 +601,18 @@ def test_shift_origin_synchronous_update_and_gauge_covariance(
     # Case 2: canonicalized section + folded orbitals -> NOT elementwise equal,
     # yet strictly obeys gauge covariance:
     #   U_g^{II,shifted}(q) == exp(+2 pi i [g.q]^T n_g) S([g.q]) U_g^{II,orig}(q) S(q)^{H * eps_g}.
-    bound_can_fold = bound_orig.shift_origin(shift, canonicalize_section=True, fold_orbitals=True)
+    bound_can_fold = bound_orig.shift_origin(
+        shift, canonicalize_section=True, fold_orbitals=True
+    )
     assert bound_can_fold.section_is_canonical
     assert bound_can_fold.verify_twisted_cocycle() < 1e-13
 
     # Compute exact orbital folding integer shifts m_alpha = r'_folded - (r_orig - s) in Z^2
     # and section canonicalization shifts n_g = tau'_raw - tau'_canon in Z^2.
     s_np = np.array([1.0 / 3.0, 1.0 / 5.0], dtype=np.float64)
-    r_orig = np.array([[0.0, 0.0], [0.0, 0.0], [0.5, 0.5], [0.5, 0.5]], dtype=np.float64)
+    r_orig = np.array(
+        [[0.0, 0.0], [0.0, 0.0], [0.5, 0.5], [0.5, 0.5]], dtype=np.float64
+    )
     r_shifted_folded = np.stack(
         [
             np.array(psi.irrep_of(Offset).rep.evalf(), dtype=np.float64).reshape(-1)
@@ -568,11 +668,17 @@ def test_shift_origin_synchronous_update_and_gauge_covariance(
     )
     assert bound_can_fold.operator_residual(h_sym_p) < 1e-13
     h_avg_p = bound_can_fold.average_operator(h_rand_p, hermitize=True)
-    assert float(torch.linalg.matrix_norm(h_avg_p.data - h_sym_p.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(h_avg_p.data - h_sym_p.data).amax().item())
+        < 1e-13
+    )
     assert bound_can_fold.subspace_residual(w_sym_p) < 1e-12
-    assert projector_distance(
-        bound_can_fold.average_subspace(w_sym_p), w_sym_p, reduction="max"
-    ) < 1e-12
+    assert (
+        projector_distance(
+            bound_can_fold.average_subspace(w_sym_p), w_sym_p, reduction="max"
+        )
+        < 1e-12
+    )
 
     for m in range(bound_orig.order):
         kp = bound_orig.k_permutation(m)
@@ -582,7 +688,14 @@ def test_shift_origin_synchronous_update_and_gauge_covariance(
         )
         d_old = bound_orig.induced_sewing(w_sym, m).data
         d_new = bound_can_fold.induced_sewing(w_sym_p, m).data
-        assert float(torch.linalg.matrix_norm(d_new - sec_ph.view(-1, 1, 1) * d_old).amax().item()) < 1e-12
+        assert (
+            float(
+                torch.linalg.matrix_norm(d_new - sec_ph.view(-1, 1, 1) * d_old)
+                .amax()
+                .item()
+            )
+            < 1e-12
+        )
 
     # TRIM antiunitary square classifications remain strictly invariant after shift_origin.
     a0 = sg.anti_translation_index
@@ -623,8 +736,12 @@ def test_triangular_honeycomb_shift_origin_with_custom_tr_and_guards(
     )
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A", "B"])
-    c6 = next(e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6)
-    sg_p6_grey = MagneticSpaceGroup.type_ii(lat, [_seitz(c6, (0, 0), lat)], symbol="p61'")
+    c6 = next(
+        e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6
+    )
+    sg_p6_grey = MagneticSpaceGroup.type_ii(
+        lat, [_seitz(c6, (0, 0), lat)], symbol="p61'"
+    )
 
     # Custom site-diagonal TR unitary (differs by a global phase i from canonical -i sigma_y).
     from qten.pointgroups import build_time_reversal_unitary
@@ -645,7 +762,12 @@ def test_triangular_honeycomb_shift_origin_with_custom_tr_and_guards(
     )
     assert bound_sh.verify_twisted_cocycle() < 1e-13
     assert bound_sh.tr_unitary is not None
-    assert float(torch.linalg.matrix_norm(bound_sh.tr_unitary.data - u_tr_custom.data).item()) < 1e-14
+    assert (
+        float(
+            torch.linalg.matrix_norm(bound_sh.tr_unitary.data - u_tr_custom.data).item()
+        )
+        < 1e-14
+    )
 
     # Mismatched lattice basis between MagneticSpaceGroup and momentum_space is rejected.
     sq_lat = _square_2d((3, 3), {"A": ImmutableDenseMatrix([[0], [0]])})
@@ -675,7 +797,9 @@ def test_noncanonical_section_frame_covariance_and_averaging(
     )
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A", "B"])
-    ident2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    ident2 = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1
+    )
     sg_raw = MagneticSpaceGroup.from_operations(
         lat,
         [
@@ -687,7 +811,9 @@ def test_noncanonical_section_frame_covariance_and_averaging(
     b_can = sg_raw.bind(k_space, orb, canonicalize_section=True)
     b_raw = sg_raw.bind(k_space, orb, canonicalize_section=False)
 
-    h_raw = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=751), dims=(k_space, orb, orb))
+    h_raw = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=751), dims=(k_space, orb, orb)
+    )
     h_sym = b_can.average_operator(h_raw, hermitize=True)
     assert b_raw.operator_residual(h_sym) < 1e-13
 
@@ -705,16 +831,22 @@ def test_noncanonical_section_frame_covariance_and_averaging(
     # Induced sewings differ exactly by section_gauge_phase(m).
     for m in range(2):
         ph = b_can.section_gauge_phase(m).data
-        assert float(
-            torch.linalg.matrix_norm(sew_raw[m].data - ph.view(-1, 1, 1) * sew_can[m].data)
-            .amax()
-            .item()
-        ) < 1e-13
+        assert (
+            float(
+                torch.linalg.matrix_norm(
+                    sew_raw[m].data - ph.view(-1, 1, 1) * sew_can[m].data
+                )
+                .amax()
+                .item()
+            )
+            < 1e-13
+        )
 
     # Averaging a perturbed frame under canonical vs raw sewing yields identical frames!
     rng = np.random.default_rng(752)
     noise = torch.tensor(
-        rng.normal(size=(k_space.dim, orb.dim, 2)) + 1j * rng.normal(size=(k_space.dim, orb.dim, 2)),
+        rng.normal(size=(k_space.dim, orb.dim, 2))
+        + 1j * rng.normal(size=(k_space.dim, orb.dim, 2)),
         dtype=torch.complex128,
     )
     w_pert_raw, _ = torch.linalg.qr(w_sym.data + 1e-2 * noise, mode="reduced")
@@ -722,7 +854,10 @@ def test_noncanonical_section_frame_covariance_and_averaging(
 
     w_avg_can = b_can.average_frame(w_pert, sew_can, orthonormalize=True)
     w_avg_raw = b_raw.average_frame(w_pert, sew_raw, orthonormalize=True)
-    assert float(torch.linalg.matrix_norm(w_avg_can.data - w_avg_raw.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(w_avg_can.data - w_avg_raw.data).amax().item())
+        < 1e-13
+    )
     assert b_can.frame_residual(w_avg_can, sew_can) < 1e-12
     assert b_raw.frame_residual(w_avg_raw, sew_raw) < 1e-12
 
@@ -735,7 +870,9 @@ def test_large_integer_translation_phase_reduction_and_representative_lookup(
     k_space = brillouin_zone(lat.dual)
     orb = _spinless_space(lat, ["A"])
 
-    ident = next(e for e in pointgroup("Cs", plane="x").elements() if e.group_order() == 1)
+    ident = next(
+        e for e in pointgroup("Cs", plane="x").elements() if e.group_order() == 1
+    )
     big_n = 10**15 + 1  # == 1 (mod 4) on a 4-site 1D Brillouin zone!
     op_big = _seitz(ident, (big_n,), lat, antiunitary=False)
     sg_big = MagneticSpaceGroup.from_operations(lat, [op_big], canonicalize=False)
@@ -749,6 +886,11 @@ def test_large_integer_translation_phase_reduction_and_representative_lookup(
         bound.sewing(op_big, representative="canonical")
 
     q = k_space.fractional_coords()[:, 0]
-    expected_phase = torch.tensor(np.exp(-2j * math.pi * q * 1.0), dtype=torch.complex128)
-    assert float(torch.linalg.matrix_norm(u_can - torch.ones_like(u_can)).amax().item()) < 1e-14
+    expected_phase = torch.tensor(
+        np.exp(-2j * math.pi * q * 1.0), dtype=torch.complex128
+    )
+    assert (
+        float(torch.linalg.matrix_norm(u_can - torch.ones_like(u_can)).amax().item())
+        < 1e-14
+    )
     assert float(torch.abs(u_raw[:, 0, 0] - expected_phase).amax().item()) < 1e-14
