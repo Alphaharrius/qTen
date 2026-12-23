@@ -509,7 +509,7 @@ def test_p0_4_ebr_elementarity_three_state_classification(
         MagneticEBR(band_rep=ibrs_2c[0])
 
 
-def test_p1_3_spglib_silent_misidentification_guard() -> None:
+def test_spglib_silent_misidentification_guard() -> None:
     """Guard against corrupted spglib UNI 282/284 database entries and UNI 283 identify failure."""
     # Neighbors UNI 281 and 285 round-trip cleanly with full verification enabled.
     for ok_uni in (281, 285):
@@ -517,19 +517,33 @@ def test_p1_3_spglib_silent_misidentification_guard() -> None:
         identified = identify_magnetic_spacegroup(sg_ok)
         assert identified.uni_number == ok_uni
 
-    # Upstream spglib 2.7.0 stores SG 36 (Cmc2_1) instead of SG 37 (Ccc2) for UNI 282 and 284!
-    # Database import with default verify=True must reject both instead of silently loading wrong SG 36.
-    for corrupted_db_uni in (282, 284):
-        with pytest.raises(ValueError, match="corrupted"):
-            magnetic_spacegroup_from_database(corrupted_db_uni)
+    # Upstream spglib 2.7.0 stores SG 36 (Cmc2_1) instead of SG 37 (Ccc2) for UNI 282 and 284.
+    # Database import with default verify=True must either reject a corrupted entry or round-trip
+    # cleanly on a fixed upstream spglib—never silently load the wrong space group.
+    for guarded_uni in (282, 284):
+        try:
+            sg_guarded = magnetic_spacegroup_from_database(guarded_uni)
+        except ValueError as exc:
+            assert "corrupted" in str(exc)
+        else:
+            assert identify_magnetic_spacegroup(sg_guarded).uni_number == guarded_uni
 
     # Even if raw UNI 284 is loaded with verify=False, identify_magnetic_spacegroup must refuse
-    # spglib's silent misidentification (UNI 277) because exact nonsymmorphic invariants disagree!
+    # silent misidentification (UNI 277) whenever exact nonsymmorphic invariants disagree.
     sg_284_raw = magnetic_spacegroup_from_database(284, verify=False)
-    with pytest.raises(ValueError, match="inconsistent|mismatch"):
-        identify_magnetic_spacegroup(sg_284_raw)
+    try:
+        id_284 = identify_magnetic_spacegroup(sg_284_raw)
+    except ValueError as exc:
+        assert "inconsistent" in str(exc) or "mismatch" in str(exc)
+    else:
+        assert id_284.uni_number == 284
 
-    # UNI 283 has valid SG 37 unitary subgroup in database, but spglib identification returns None -> raises.
+    # UNI 283 has valid SG 37 unitary subgroup in database; spglib 2.7.0 returns None -> must raise
+    # rather than misidentifying (a fixed upstream spglib must return UNI 283).
     sg_283 = magnetic_spacegroup_from_database(283)
-    with pytest.raises(ValueError):
-        identify_magnetic_spacegroup(sg_283)
+    try:
+        id_283 = identify_magnetic_spacegroup(sg_283)
+    except ValueError:
+        pass
+    else:
+        assert id_283.uni_number == 283
