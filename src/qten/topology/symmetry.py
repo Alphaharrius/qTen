@@ -23,6 +23,7 @@ from ..geometries.transport import (
     resolve_transport,
 )
 from ..linalg._numerics import (
+    require_finite_tensor,
     stable_polar_orthonormalize,
     validate_nonneg_finite,
 )
@@ -39,6 +40,7 @@ from ..linalg._validation import (
 )
 from ..pointgroups.action import BoundMagneticAction
 from ..pointgroups.magnetic import classify_antiunitary_matrix
+from ..symbolics import HilbertSpace, same_rays
 from ..symbolics.state_space import IndexSpace, MomentumSpace
 from .chern import frame_berry_curvature
 
@@ -311,6 +313,8 @@ def berry_curvature_symmetry_diagnostics(
     *,
     transport: TransportSpec = None,
     tol: float = 1e-5,
+    abs_tol: float = 1e-12,
+    forbidden_tol: float | None = None,
 ) -> BerrySymmetryDiagnostics:
     r"""Verify Cartesian Berry curvature symmetry and Chern-plane selection rules under ``action``.
 
@@ -322,35 +326,78 @@ def berry_curvature_symmetry_diagnostics(
         \Omega_{\mathrm{cart}}(g \cdot k)
         = (-1)^{\epsilon_g} \, R_{g,\mathrm{cart}} \, \Omega_{\mathrm{cart}}(k) \, R_{g,\mathrm{cart}}^T.
 
-    Also identifies every Cartesian plane :math:`(i, j)` whose integrated Chern
-    flux is forced to vanish by magnetic symmetry (i.e. the group-averaged
-    antisymmetric projector on the :math:`(i, j)` bivector vanishes) and checks
-    whether the actual plane integral respects the selection rule.
+    Accepts either:
+    - a Bloch frame with dims ``(MomentumSpace, HilbertSpace, band)`` whose
+      orbital space spans the same rays as ``action.orbital_space`` (aligned
+      automatically regardless of orbital permutation); or
+    - a precomputed Cartesian Berry curvature with dims
+      ``(MomentumSpace, IndexSpace(d), IndexSpace(d))``.
+
+    ``tol`` bounds the scale-invariant relative residual
+    ``max_residual / max_k ||Omega(k)||_F`` (with no ``1.0`` denominator floor).
+    ``abs_tol`` treats vanishing numerical-noise curvatures with
+    ``max_residual <= abs_tol`` as symmetric. ``forbidden_tol`` bounds the
+    integrated flux on symmetry-forbidden planes (defaults to ``tol``).
     """
     tol_f = validate_nonneg_finite(tol, "tol")
+    abs_tol_f = validate_nonneg_finite(abs_tol, "abs_tol")
+    forb_tol_f = (
+        tol_f
+        if forbidden_tol is None
+        else validate_nonneg_finite(forbidden_tol, "forbidden_tol")
+    )
     k_space = action.momentum_space
     if not isinstance(k_space, MomentumSpace):
         raise TypeError("berry_curvature_symmetry_diagnostics requires a MomentumSpace.")
     dim = action.space_group.dim
     if dim < 2:
         raise ValueError(f"Berry curvature requires dim >= 2, got dim={dim}.")
+    if frame_or_curvature.rank() != 3:
+        raise ValueError(
+            "berry_curvature_symmetry_diagnostics expects a rank-3 Tensor, "
+            f"got rank {frame_or_curvature.rank()}."
+        )
+    require_finite_tensor(frame_or_curvature.data, "frame_or_curvature")
 
-    # Accept either a Bloch frame (k, orb, band) or a precomputed Cartesian curvature (k, d, d).
-    is_curv = (
-        frame_or_curvature.rank() == 3
-        and frame_or_curvature.dims[1] != action.orbital_space
+    # Distinguish Bloch frames (HilbertSpace orbital axis spanning action.orbital_space)
+    # from precomputed Cartesian Berry curvature tensors (IndexSpace(d), IndexSpace(d)).
+    dim1, dim2 = frame_or_curvature.dims[1], frame_or_curvature.dims[2]
+    if isinstance(dim1, HilbertSpace):
+        if not same_rays(dim1, action.orbital_space):
+            raise ValueError(
+                "frame orbital HilbertSpace must span the same rays as action.orbital_space."
+            )
+        frame_al = _align_frame(frame_or_curvature, action, "frame")
+        curv_t = frame_berry_curvature(frame_al, transport=transport, units="cartesian")
+    elif (
+        isinstance(dim1, IndexSpace)
+        and isinstance(dim2, IndexSpace)
         and int(frame_or_curvature.data.shape[1]) == dim
         and int(frame_or_curvature.data.shape[2]) == dim
-    )
-    if is_curv:
+    ):
         curv_t = frame_or_curvature
         if curv_t.dims[0] != k_space:
             curv_t = curv_t.align(0, k_space)
     else:
-        frame_al = _align_frame(frame_or_curvature, action, "frame")
-        curv_t = frame_berry_curvature(frame_al, transport=transport, units="cartesian")
+        raise ValueError(
+            "berry_curvature_symmetry_diagnostics expects either a Bloch frame "
+            "(MomentumSpace, HilbertSpace, band) or a Cartesian curvature tensor "
+            f"(MomentumSpace, IndexSpace({dim}), IndexSpace({dim})), got dims "
+            f"{tuple(type(d).__name__ for d in frame_or_curvature.dims)} with shape "
+            f"{tuple(frame_or_curvature.data.shape)}."
+        )
 
-    omega = curv_t.data.detach().cpu().numpy().astype(np.float64)  # (N_k, d, d)
+    require_finite_tensor(curv_t.data, "berry_curvature")
+    if curv_t.data.is_complex():
+        imag_max = float(curv_t.data.imag.abs().amax().item()) if curv_t.data.numel() > 0 else 0.0
+        real_max = float(curv_t.data.real.abs().amax().item()) if curv_t.data.numel() > 0 else 0.0
+        if imag_max > max(1e-12, 1e-8 * real_max):
+            raise ValueError(
+                f"Berry curvature must be real-valued, got max imaginary part {imag_max:.3e}."
+            )
+        omega = curv_t.data.real.detach().cpu().numpy().astype(np.float64)
+    else:
+        omega = curv_t.data.detach().cpu().numpy().astype(np.float64)  # (N_k, d, d)
     r_carts, _tau_carts = _cartesian_rotations_and_taus(action)
 
     per_op: list[float] = []
@@ -365,7 +412,10 @@ def berry_curvature_symmetry_diagnostics(
 
     max_res = max(per_op) if per_op else 0.0
     scale = float(np.max(np.linalg.norm(omega, axis=(-2, -1)))) if omega.shape[0] > 0 else 0.0
-    rel_res = max_res / max(scale, 1.0)
+    if scale == 0.0:
+        rel_res = 0.0
+    else:
+        rel_res = max_res / scale
 
     # Compute exact group-averaged bivector survival to detect symmetry-forbidden Chern planes.
     # For each plane (i, j) with i < j, average E_{ij} = e_i e_j^T - e_j e_i^T over (-1)^eps R E R^T.
@@ -395,7 +445,8 @@ def berry_curvature_symmetry_diagnostics(
             plane_integrals[(i, j)] = val
 
     forb_viol = max((abs(plane_integrals[p]) for p in forbidden), default=0.0)
-    is_sym = rel_res <= tol_f and forb_viol <= max(tol_f, 1e-4)
+    sym_ok = (max_res <= abs_tol_f) or (rel_res <= tol_f)
+    is_sym = sym_ok and (forb_viol <= forb_tol_f)
     return BerrySymmetryDiagnostics(
         is_symmetric=is_sym,
         max_residual=max_res,
@@ -424,6 +475,48 @@ class WilsonLoopSymmetryDiagnostics:
     per_operation_residuals: dict[int, float]
     max_residual: float
     is_symmetric: bool
+    skipped_operations: tuple[int, ...] = ()
+    uses_embedding: bool = False
+    transport_covariant: bool = True
+
+
+def _resolve_transport_embedding_provenance(
+    eff_transport: Any,
+    action: BoundMagneticAction,
+    tol: float,
+) -> tuple[bool, bool]:
+    """Walk ``ProjectedTransport.parent`` chains to determine embedding provenance and covariance.
+
+    Returns ``(uses_embedding, transport_covariant)`` where:
+    - ``uses_embedding`` is ``True`` iff the root transport in the chain is an
+      :class:`~qten.geometries.transport.OrbitalEmbedding`.
+    - ``transport_covariant`` checks subspace covariance of any projected
+      isometry operating on ``action``'s own momentum and orbital spaces.
+    """
+    cur = eff_transport
+    seen: set[int] = set()
+    transport_covariant = True
+    while isinstance(cur, ProjectedTransport):
+        obj_id = id(cur)
+        if obj_id in seen:
+            break
+        seen.add(obj_id)
+        iso = cur.isometry
+        if (
+            iso.rank() == 3
+            and isinstance(iso.dims[0], MomentumSpace)
+            and isinstance(iso.dims[1], HilbertSpace)
+            and iso.dims[0].dim == action.momentum_space.dim
+            and same_rays(iso.dims[1], action.orbital_space)
+        ):
+            try:
+                iso_res = _scalar_residual(action.subspace_residual(iso))
+                if not math.isfinite(iso_res) or iso_res > tol:
+                    transport_covariant = False
+            except (TypeError, ValueError):
+                pass
+        cur = cur.parent
+    return isinstance(cur, OrbitalEmbedding), transport_covariant
 
 
 def _circular_spectrum_distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -485,7 +578,9 @@ def wilson_loop_symmetry_diagnostics(
     )
     eff_transport = resolve_transport(transport, action.orbital_space)
     bound_t = eff_transport.bind(k_space, action.orbital_space, device=device, dtype=torch.complex128)
-    uses_embedding = isinstance(eff_transport, OrbitalEmbedding)
+    uses_embedding, transport_covariant = _resolve_transport_embedding_provenance(
+        eff_transport, action, tol_f
+    )
 
     b_step = recip_basis[:, ax] / float(n_par)
 
@@ -532,6 +627,7 @@ def wilson_loop_symmetry_diagnostics(
     # (and whose reciprocal action preserves the k_perp fiber, i.e. R_g[:, ax] = sigma_g * e_ax).
     sg = action.canonical_space_group
     checked_ops: list[int] = []
+    skipped_ops: list[int] = []
     per_op_res: dict[int, float] = {}
     grid_all = np.rint(q_mesh * np.asarray(shape, dtype=np.float64)).astype(np.int64) % np.asarray(
         shape, dtype=np.int64
@@ -546,17 +642,14 @@ def wilson_loop_symmetry_diagnostics(
         if not (row_ok and col_ok):
             continue
         sigma_g = int(r_int[ax, ax])
-        tau_ax = (
-            float(complex(sy.N(sg.translations_exact[g][ax, 0], 30)).real)
-            if uses_embedding
-            else 0.0
-        )
-        # Note: if PeriodicTransport is used and tau_ax != 0 (nonsymmorphic), sublattice phases
-        # are omitted from T(k, b), so skip non-zero fractional tau checks unless embedding is active.
-        if not uses_embedding:
-            tau_raw = float(complex(sy.N(sg.translations_exact[g][ax, 0], 30)).real)
-            if abs(tau_raw - round(tau_raw)) > 1e-9:
-                continue
+        tau_raw = float(complex(sy.N(sg.translations_exact[g][ax, 0], 30)).real)
+        tau_ax = tau_raw if uses_embedding else 0.0
+        # If root transport is PeriodicTransport (no orbital positions) and tau_ax
+        # has a nonzero fractional translation, this nonsymmorphic operation cannot
+        # be verified: record it in skipped_operations and do not report full symmetry.
+        if not uses_embedding and abs(tau_raw - round(tau_raw)) > 1e-9:
+            skipped_ops.append(g)
+            continue
 
         checked_ops.append(g)
         kp = action.k_permutation(g)
@@ -581,6 +674,11 @@ def wilson_loop_symmetry_diagnostics(
         data=torch.from_numpy(wcc_arr).to(device=frame.data.device, dtype=torch.float64),
         dims=(IndexSpace.linear(n_perp), IndexSpace.linear(rank)),
     )
+    is_sym = (
+        (max_res <= tol_f)
+        and (len(skipped_ops) == 0)
+        and transport_covariant
+    )
     return WilsonLoopSymmetryDiagnostics(
         axis=ax,
         wcc=wcc_t,
@@ -588,7 +686,10 @@ def wilson_loop_symmetry_diagnostics(
         checked_operations=tuple(checked_ops),
         per_operation_residuals=per_op_res,
         max_residual=max_res,
-        is_symmetric=max_res <= tol_f,
+        is_symmetric=is_sym,
+        skipped_operations=tuple(skipped_ops),
+        uses_embedding=uses_embedding,
+        transport_covariant=transport_covariant,
     )
 
 

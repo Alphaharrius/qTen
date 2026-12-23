@@ -31,10 +31,12 @@ import numpy as np
 import torch
 
 from .geometries.fourier import _diagonal_mesh_shape, _k_grid_slots
+from .linalg._numerics import require_finite_tensor, validate_nonneg_finite
 from .linalg.decompose import svd, svdvals
 from .linalg.orthogonalize import lowdin_orthonormalize
 from .linalg.tensors import Tensor
 from .symbolics import (
+    HilbertSpace,
     IndexSpace,
     MomentumSpace,
     StateSpace,
@@ -204,6 +206,19 @@ def factor_onsite_unitary(W_k: Tensor) -> tuple[Tensor, Tensor]:
     return u_0, w_tilde
 
 
+def _align_square_last_two(tensor: Tensor, name: str) -> tuple[Tensor, StateSpace, StateSpace]:
+    """Verify square last two axes and align axis -1 onto axis -2 when needed."""
+    _require_square_last_two(tensor, name)
+    row_dim, col_dim = tensor.dims[-2], tensor.dims[-1]
+    if isinstance(row_dim, HilbertSpace) or isinstance(col_dim, HilbertSpace):
+        if not same_rays(row_dim, col_dim):
+            raise ValueError(
+                f"{name} last two axes must span the same rays."
+            )
+    aligned = tensor if (col_dim is row_dim or col_dim == row_dim) else tensor.align(-1, row_dim)
+    return aligned, row_dim, col_dim
+
+
 def cayley_generator(V_k: Tensor) -> tuple[Tensor, float]:
     r"""
     Compute the Hermitian Cayley generator
@@ -215,16 +230,21 @@ def cayley_generator(V_k: Tensor) -> tuple[Tensor, float]:
     :math:`K \leftarrow \frac{1}{2}(K + K^\dagger)`, and return
     ``(K_k, sigma_min)`` where
     :math:`\sigma_{\min} = \min_{\mathbf{k}} \sigma_{\min}(V(\mathbf{k}) + I)`.
+
+    The column axis is aligned onto the row axis prior to adding :math:`\pm I`
+    and restored on return so the generator is covariant under symbolic basis
+    permutations.
     """
     _require_complex128_tensor(V_k, "V_k")
-    _require_square_last_two(V_k, "V_k")
+    require_finite_tensor(V_k.data, "V_k")
+    v_al, row_dim, col_dim = _align_square_last_two(V_k, "V_k")
 
-    n = V_k.dims[-1].dim
-    eye = torch.eye(n, dtype=torch.complex128, device=V_k.data.device)
-    v_plus_i = V_k.data + eye
-    v_minus_i = V_k.data - eye
+    n = v_al.dims[-1].dim
+    eye = torch.eye(n, dtype=torch.complex128, device=v_al.data.device)
+    v_plus_i = v_al.data + eye
+    v_minus_i = v_al.data - eye
 
-    svals = svdvals(Tensor(data=v_plus_i, dims=V_k.dims))
+    svals = svdvals(Tensor(data=v_plus_i, dims=v_al.dims))
     sigma_min = float(svals.data.amin().item())
 
     # Solve K (V + I) = -i (V - I)  <=>  (V + I)^T K^T = -i (V - I)^T
@@ -234,7 +254,10 @@ def cayley_generator(V_k: Tensor) -> tuple[Tensor, float]:
     )
     k_data = k_t.transpose(-2, -1)
     k_data = 0.5 * (k_data + k_data.mH)
-    return Tensor(data=k_data, dims=V_k.dims), sigma_min
+    k_t_out = Tensor(data=k_data, dims=v_al.dims)
+    if col_dim is not row_dim and col_dim != row_dim:
+        k_t_out = k_t_out.align(-1, col_dim)
+    return k_t_out, sigma_min
 
 
 def cayley_unitary(K_k: Tensor, alpha: complex = 1j) -> Tensor:
@@ -245,20 +268,29 @@ def cayley_unitary(K_k: Tensor, alpha: complex = 1j) -> Tensor:
         U(\mathbf{k}) = (I + \alpha^* K(\mathbf{k}))^{-1} (I + \alpha K(\mathbf{k}))
 
     via ``torch.linalg.solve`` (without explicit matrix inversion), preserving
-    PyTorch autograd gradients through ``K_k``.
+    PyTorch autograd gradients through ``K_k``. Aligns row and column symbolic
+    bases before adding :math:`I` and restores the input column ordering.
     """
     _require_complex128_tensor(K_k, "K_k")
-    _require_square_last_two(K_k, "K_k")
-
-    n = K_k.dims[-1].dim
-    eye = torch.eye(n, dtype=torch.complex128, device=K_k.data.device)
+    require_finite_tensor(K_k.data, "K_k")
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float, complex)):
+        raise ValueError(f"alpha must be a finite numeric scalar, got {alpha!r}.")
     alpha_c = complex(alpha)
+    if not (math.isfinite(alpha_c.real) and math.isfinite(alpha_c.imag)):
+        raise ValueError(f"alpha must be finite, got {alpha!r}.")
+    k_al, row_dim, col_dim = _align_square_last_two(K_k, "K_k")
+
+    n = k_al.dims[-1].dim
+    eye = torch.eye(n, dtype=torch.complex128, device=k_al.data.device)
     alpha_conj = alpha_c.conjugate()
 
-    lhs = eye + alpha_conj * K_k.data
-    rhs = eye + alpha_c * K_k.data
+    lhs = eye + alpha_conj * k_al.data
+    rhs = eye + alpha_c * k_al.data
     u_data = torch.linalg.solve(lhs, rhs)
-    return Tensor(data=u_data, dims=K_k.dims)
+    u_out = Tensor(data=u_data, dims=k_al.dims)
+    if col_dim is not row_dim and col_dim != row_dim:
+        u_out = u_out.align(-1, col_dim)
+    return u_out
 
 
 def pade_unitary_roots(order: int) -> tuple[complex, ...]:
@@ -308,27 +340,36 @@ def bond_svd_to_kernel(
     same truncation rank :math:`r` (the maximum rank within the orbit) to
     preserve exact point-group symmetry.
     """
-    if svd_tol < 0.0:
-        raise ValueError(f"svd_tol must be non-negative, got {svd_tol}.")
+    svd_tol_f = validate_nonneg_finite(svd_tol, "svd_tol")
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float, complex)):
+        raise ValueError(f"alpha must be a finite nonzero complex scalar, got {alpha!r}.")
+    alpha_c = complex(alpha)
+    if not (math.isfinite(alpha_c.real) and math.isfinite(alpha_c.imag)) or abs(alpha_c) == 0.0:
+        raise ValueError(f"alpha must be finite and nonzero, got {alpha!r}.")
 
     b0_t = _as_complex128_matrix(B_0, "B_0")
-    _require_square_last_two(b0_t, "B_0")
-    n_in = b0_t.dims[1].dim
-    device = b0_t.data.device
+    require_finite_tensor(b0_t.data, "B_0")
+    b0_al, canon_space, orig_in_space = _align_square_last_two(b0_t, "B_0")
+    n_in = canon_space.dim
+    device = b0_al.data.device
 
     if U_out is None:
-        out_space: StateSpace = b0_t.dims[0]
-        in_space: StateSpace = b0_t.dims[1]
+        out_space: StateSpace = canon_space
         u_out_data = torch.eye(n_in, dtype=torch.complex128, device=device)
     else:
         u_out_t = _as_complex128_matrix(U_out, "U_out")
-        if u_out_t.dims[1].dim != b0_t.dims[0].dim:
+        require_finite_tensor(u_out_t.data, "U_out")
+        if u_out_t.dims[1].dim != canon_space.dim:
             raise ValueError(
                 "U_out column dimension must match B_0 row dimension, got "
-                f"{u_out_t.dims[1].dim} and {b0_t.dims[0].dim}."
+                f"{u_out_t.dims[1].dim} and {canon_space.dim}."
             )
+        if isinstance(u_out_t.dims[1], HilbertSpace) and isinstance(canon_space, HilbertSpace):
+            if not same_rays(u_out_t.dims[1], canon_space):
+                raise ValueError("U_out column HilbertSpace must span the same rays as B_0.")
+            if u_out_t.dims[1] != canon_space:
+                u_out_t = u_out_t.align(1, canon_space)
         out_space = u_out_t.dims[0]
-        in_space = b0_t.dims[1]
         u_out_data = u_out_t.data.to(device=device)
     n_out = out_space.dim
 
@@ -345,11 +386,20 @@ def bond_svd_to_kernel(
                 f"Inconsistent bond_delta dimension: expected {spatial_dim}, got {len(delta)}."
             )
         mat_t = _as_complex128_matrix(raw_mat, f"B_deltas[{delta}]")
+        require_finite_tensor(mat_t.data, f"B_deltas[{delta}]")
         if mat_t.data.shape != (n_in, n_in):
             raise ValueError(
                 f"B_deltas[{delta}] must have shape ({n_in}, {n_in}), "
                 f"got {tuple(mat_t.data.shape)}."
             )
+        for ax in (0, 1):
+            if isinstance(mat_t.dims[ax], HilbertSpace) and isinstance(canon_space, HilbertSpace):
+                if not same_rays(mat_t.dims[ax], canon_space):
+                    raise ValueError(
+                        f"B_deltas[{delta}] axis {ax} must span the same rays as B_0."
+                    )
+                if mat_t.dims[ax] != canon_space:
+                    mat_t = mat_t.align(ax, canon_space)
         if mat_t.data.device != device:
             mat_t = Tensor(data=mat_t.data.to(device=device), dims=mat_t.dims)
         deltas_list.append(delta)
@@ -357,8 +407,8 @@ def bond_svd_to_kernel(
 
     # Compute SVD for each bond matrix and initial kept rank.
     svds = [svd(mat, full_matrices=False) for mat in mats_list]
-    if svd_tol > 0.0:
-        ranks = [int((dec.S.data > svd_tol).sum().item()) for dec in svds]
+    if svd_tol_f > 0.0:
+        ranks = [int((dec.S.data > svd_tol_f).sum().item()) for dec in svds]
     else:
         ranks = [int((dec.S.data > 0.0).sum().item()) for dec in svds]
 
@@ -395,16 +445,15 @@ def bond_svd_to_kernel(
         left_blocks.append(l_tilde)
         right_blocks.append(rh_tilde)
 
-    alpha_c = complex(alpha)
     gamma = alpha_c / alpha_c.conjugate()
     eye_in = torch.eye(n_in, dtype=torch.complex128, device=device)
-    b0_inv = torch.linalg.solve(b0_t.data, eye_in)
+    b0_inv = torch.linalg.solve(b0_al.data, eye_in)
     q_cc_data = u_out_data @ (gamma * eye_in + (1.0 - gamma) * b0_inv)
 
     if left_blocks:
         l_cat = torch.cat(left_blocks, dim=1)
         rh_cat = torch.cat(right_blocks, dim=0)
-        b0_inv_l = torch.linalg.solve(b0_t.data, l_cat)
+        b0_inv_l = torch.linalg.solve(b0_al.data, l_cat)
         q_cv_data = u_out_data @ b0_inv_l
         q_vc_data = (1.0 - gamma) * (rh_cat @ b0_inv)
         q_vv_data = rh_cat @ b0_inv_l
@@ -414,10 +463,15 @@ def bond_svd_to_kernel(
         q_vv_data = torch.zeros((0, 0), dtype=torch.complex128, device=device)
 
     virt_space = IndexSpace.linear(sum(kept_ranks))
+    q_cc_t = Tensor(data=q_cc_data, dims=(out_space, canon_space))
+    q_vc_t = Tensor(data=q_vc_data, dims=(virt_space, canon_space))
+    if orig_in_space is not canon_space and orig_in_space != canon_space:
+        q_cc_t = q_cc_t.align(1, orig_in_space)
+        q_vc_t = q_vc_t.align(1, orig_in_space)
     return GaussianKernel(
-        Q_cc=Tensor(data=q_cc_data, dims=(out_space, in_space)),
+        Q_cc=q_cc_t,
         Q_cv=Tensor(data=q_cv_data, dims=(out_space, virt_space)),
-        Q_vc=Tensor(data=q_vc_data, dims=(virt_space, in_space)),
+        Q_vc=q_vc_t,
         Q_vv=Tensor(data=q_vv_data, dims=(virt_space, virt_space)),
         bond_deltas=tuple(kept_deltas),
         bond_ranks=tuple(kept_ranks),
@@ -872,36 +926,62 @@ def gaussian_kernel_to_fock(kernel: GaussianKernel) -> dict[int, torch.Tensor]:
 
 def slater_fidelity(P_exact_k: Tensor, P_approx_k: Tensor) -> float:
     r"""
-    Compute the exact many-body Slater determinant overlap
+    Compute the exact many-body Slater determinant squared-overlap fidelity
 
     .. math::
-        \mathcal{F} = \prod_{\mathbf{k}}
-        \det\big(I - P^*(\mathbf{k}) - \tilde{P}(\mathbf{k})
-        + 2 P^*(\mathbf{k}) \tilde{P}(\mathbf{k})\big)
+        \mathcal{F} = |\langle \Psi_{\text{exact}} \mid \Psi_{\text{approx}} \rangle|^2
+        = \prod_{\mathbf{k}}
+        \det\big(I - P(\mathbf{k}) - \tilde{P}(\mathbf{k})
+        + 2 P(\mathbf{k}) \tilde{P}(\mathbf{k})\big)
 
-    using ``torch.linalg.slogdet`` to prevent overflow and underflow.
+    for equal-rank Hermitian occupied-band projectors, evaluated via
+    ``torch.linalg.slogdet`` to prevent overflow and underflow. Both inputs are
+    aligned onto a common momentum and orbital symbolic basis before evaluation;
+    non-finite entries raise ``ValueError``.
     """
     _require_complex128_tensor(P_exact_k, "P_exact_k")
     _require_complex128_tensor(P_approx_k, "P_approx_k")
     if P_exact_k.rank() != 3 or P_approx_k.rank() != 3:
         raise ValueError("P_exact_k and P_approx_k must be rank-3 Tensors.")
-    if P_exact_k.data.shape != P_approx_k.data.shape:
-        raise ValueError(
-            f"Shape mismatch: {tuple(P_exact_k.data.shape)} vs "
-            f"{tuple(P_approx_k.data.shape)}."
-        )
-    _require_square_last_two(P_exact_k, "P_exact_k")
+    require_finite_tensor(P_exact_k.data, "P_exact_k")
+    require_finite_tensor(P_approx_k.data, "P_approx_k")
 
-    n = P_exact_k.dims[-1].dim
-    eye = torch.eye(n, dtype=torch.complex128, device=P_exact_k.data.device)
-    p_ex = P_exact_k.data
-    p_ap = P_approx_k.data.to(device=p_ex.device)
+    p_ex_al, orb_dim, _ = _align_square_last_two(P_exact_k, "P_exact_k")
+    p_ap_al, ap_row, _ = _align_square_last_two(P_approx_k, "P_approx_k")
+    if p_ap_al.dims[0] is not p_ex_al.dims[0] and p_ap_al.dims[0] != p_ex_al.dims[0]:
+        p_ap_al = p_ap_al.align(0, p_ex_al.dims[0])
+    if isinstance(orb_dim, HilbertSpace) or isinstance(ap_row, HilbertSpace):
+        if not same_rays(orb_dim, ap_row):
+            raise ValueError(
+                "P_exact_k and P_approx_k orbital spaces must span the same rays."
+            )
+    if p_ap_al.dims[1] is not orb_dim and p_ap_al.dims[1] != orb_dim:
+        p_ap_al = p_ap_al.align(1, orb_dim)
+    if p_ap_al.dims[2] is not orb_dim and p_ap_al.dims[2] != orb_dim:
+        p_ap_al = p_ap_al.align(2, orb_dim)
+
+    if p_ex_al.data.shape != p_ap_al.data.shape:
+        raise ValueError(
+            f"Shape mismatch: {tuple(p_ex_al.data.shape)} vs "
+            f"{tuple(p_ap_al.data.shape)}."
+        )
+
+    n = p_ex_al.dims[-1].dim
+    eye = torch.eye(n, dtype=torch.complex128, device=p_ex_al.data.device)
+    p_ex = p_ex_al.data
+    p_ap = p_ap_al.data.to(device=p_ex.device)
     m_k = eye - p_ex - p_ap + 2.0 * (p_ex @ p_ap)
 
     _sign, logabsdet = torch.linalg.slogdet(m_k)
-    total_log = float(logabsdet.sum().item())
-    if math.isnan(total_log):
+    if bool(torch.isnan(logabsdet).any().item()):
+        raise ValueError("slater_fidelity encountered NaN log-determinant.")
+    if bool((logabsdet == float("-inf")).any().item()):
         return 0.0
+    total_log = float(logabsdet.sum().item())
+    if not math.isfinite(total_log):
+        if total_log < 0.0:
+            return 0.0
+        raise ValueError(f"slater_fidelity overflowed (total_log={total_log!r}).")
     if total_log < -745.0:
         return 0.0
     return float(math.exp(total_log))

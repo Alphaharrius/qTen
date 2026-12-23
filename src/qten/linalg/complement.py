@@ -12,9 +12,18 @@ import math
 import time
 from typing import Any, Literal
 
+import numpy as np
 import torch
 
-from ..symbolics import BroadcastSpace, IndexSpace, StateSpace
+from ..geometries import ReciprocalLattice
+from ..symbolics import (
+    BroadcastSpace,
+    IndexSpace,
+    MomentumBlockSpace,
+    MomentumSpace,
+    StateSpace,
+)
+from ..symbolics.state_space import lazy_momentum_block
 from ._parallel import batched_cpu_linalg
 from .ops import _batch_matrix_norm, _common_torch_device
 from .tensors import Tensor
@@ -607,31 +616,83 @@ def orthogonal_complement(
             f"{rank_} and {probe.rank()}."
         )
 
+    def _unwrap_left_momentum(dim: StateSpace[Any]) -> MomentumSpace | None:
+        if isinstance(dim, MomentumSpace):
+            return dim
+        if isinstance(dim, MomentumBlockSpace):
+            block = lazy_momentum_block(dim)
+            if block is not None:
+                if int(block.left_idx.shape[0]) == int(block.left_space.dim) and np.array_equal(
+                    block.left_idx, np.arange(int(block.left_space.dim), dtype=block.left_idx.dtype)
+                ):
+                    return block.left_space
+                return None
+            return dim.left()
+        return None
+
+    def _align_operand_axis(
+        tensor: Tensor[Any], axis: int, target: StateSpace[Any], *, is_batch: bool
+    ) -> Tensor[Any]:
+        cur = tensor.dims[axis]
+        if cur is target or cur == target:
+            return tensor
+        if is_batch and isinstance(cur, MomentumBlockSpace) and isinstance(target, MomentumSpace):
+            left_sp = _unwrap_left_momentum(cur)
+            if left_sp is not None:
+                same_meta = True
+                if left_sp is not target:
+                    try:
+                        rl = left_sp.extract(ReciprocalLattice)
+                        rt = target.extract(ReciprocalLattice)
+                        same_meta = bool(
+                            rl.basis == rt.basis
+                            and rl.lattice.boundaries == rt.lattice.boundaries
+                        )
+                    except (AttributeError, KeyError, NotImplementedError, TypeError, ValueError):
+                        same_meta = True
+                if (
+                    same_meta
+                    and int(left_sp.dim) == int(target.dim)
+                    and bool(
+                        np.allclose(
+                            np.asarray(left_sp.fractional_coords(), dtype=float),
+                            np.asarray(target.fractional_coords(), dtype=float),
+                            atol=1e-12,
+                        )
+                    )
+                ):
+                    return Tensor(
+                        data=tensor.data,
+                        dims=tensor.dims[:axis] + (target,) + tensor.dims[axis + 1 :],
+                    )
+                rewrapped = Tensor(
+                    data=tensor.data,
+                    dims=tensor.dims[:axis] + (left_sp,) + tensor.dims[axis + 1 :],
+                )
+                return rewrapped.align(axis, target)
+        return tensor.align(axis, target)
+
     with torch.no_grad():
         for axis in range(rank_ - 1):
+            is_batch = axis < rank_ - 2
             candidates: list[StateSpace[Any]] = [frame.dims[axis]]
             if ambient is not None:
                 candidates.append(ambient.dims[axis])
             if probe is not None:
                 candidates.append(probe.dims[axis])
-            target = next(
-                (dim for dim in candidates if not isinstance(dim, BroadcastSpace)),
-                frame.dims[axis],
-            )
-            if frame.dims[axis] is not target and frame.dims[axis] != target:
-                frame = frame.align(axis, target)
-            if (
-                ambient is not None
-                and ambient.dims[axis] is not target
-                and ambient.dims[axis] != target
-            ):
-                ambient = ambient.align(axis, target)
-            if (
-                probe is not None
-                and probe.dims[axis] is not target
-                and probe.dims[axis] != target
-            ):
-                probe = probe.align(axis, target)
+            target: StateSpace[Any]
+            if is_batch and any(isinstance(dim, MomentumSpace) for dim in candidates):
+                target = next(dim for dim in candidates if isinstance(dim, MomentumSpace))
+            else:
+                target = next(
+                    (dim for dim in candidates if not isinstance(dim, BroadcastSpace)),
+                    frame.dims[axis],
+                )
+            frame = _align_operand_axis(frame, axis, target, is_batch=is_batch)
+            if ambient is not None:
+                ambient = _align_operand_axis(ambient, axis, target, is_batch=is_batch)
+            if probe is not None:
+                probe = _align_operand_axis(probe, axis, target, is_batch=is_batch)
 
         n_row = int(frame.data.shape[-2])
         n_frame = int(frame.data.shape[-1])

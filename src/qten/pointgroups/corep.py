@@ -556,6 +556,7 @@ def compute_projective_irreps(
     seed: int = 0,
 ) -> tuple[ProjectiveIrrep, ...]:
     """Compute all inequivalent projective irreps of the unitary little group ``H_q``."""
+    tol_f = validate_nonneg_finite(tol, "tol")
     n_u = little_group.n_unitary
     mul = little_group.unitary_mul_table
     om = little_group.unitary_omega_table
@@ -570,7 +571,7 @@ def compute_projective_irreps(
             arr[hx, x] = complex(om[h, x])
         left_reg.append(torch.from_numpy(arr).to(device=device, dtype=torch.complex128))
 
-    raw_irreps = _extract_invariant_irrep_blocks(left_reg, om, mul, tol=tol, seed=seed)
+    raw_irreps = _extract_invariant_irrep_blocks(left_reg, om, mul, tol=tol_f, seed=seed)
     out: list[ProjectiveIrrep] = []
     for idx, (mats, chars) in enumerate(raw_irreps):
         irrep = ProjectiveIrrep(
@@ -580,7 +581,7 @@ def compute_projective_irreps(
             characters=chars,
             unitary_group_indices=little_group.unitary_group_indices,
         )
-        verify_projective_irrep(little_group, irrep, tol=max(tol, 1e-7), require_irreducible=True)
+        verify_projective_irrep(little_group, irrep, tol=max(tol_f, 1e-7), require_irreducible=True)
         out.append(irrep)
     return tuple(out)
 

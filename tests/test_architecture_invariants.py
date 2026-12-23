@@ -7,7 +7,9 @@ Enforces:
   edges are classified separately (no cycle is ever silently hidden).
 - Specific structural boundaries:
   - ``phys.spin`` / ``pointgroups.elements`` is strictly acyclic.
-  - ``_stencil`` <- ``_disentangle`` <- ``linalg.symmetry`` <- ``wannier`` is strictly acyclic.
+  - ``qten.wannier/*`` (8 leaf modules) is strictly acyclic; no leaf imports ``qten.wannier`` root.
+  - ``qten.wannier.stencil`` has zero dependency on ``qten.pointgroups``.
+  - ``qten.linalg`` (including ``__init__.py``) has zero dependency on ``qten.wannier``.
   - ``finite.py`` has zero reverse dependencies on magnetic/action/corep/wyckoff/residuals.
   - ``residuals.py`` never uses duck-typed ``hasattr(..., 'bind')``.
 - Top-level acyclic API ``magnetic_little_group(action, k_index)`` matches ``action.little_group``.
@@ -214,8 +216,9 @@ def test_full_qten_core_dag_separates_explicit_compatibility_facades() -> None:
     full_sccs = _tarjan_sccs(full_adj)
     for comp in full_sccs:
         assert "qten.phys.spin" not in comp, f"spin/elements cycle reappeared: {comp}"
-        assert "qten.wannier" not in comp, f"wannier/disentangle/symmetry cycle reappeared: {comp}"
-        assert "qten._disentangle" not in comp, f"disentangle cycle reappeared: {comp}"
+        assert not any(m.startswith("qten.wannier.") for m in comp), (
+            f"qten.wannier subpackage cycle reappeared: {comp}"
+        )
         assert "qten.linalg.symmetry" not in comp, f"linalg.symmetry cycle reappeared: {comp}"
 
     # Remove ONLY the explicitly classified compatibility/legacy edges and assert 0 SCCs remain
@@ -344,3 +347,75 @@ def test_top_level_magnetic_little_group_matches_facade() -> None:
     assert lg_top.order == lg_method.order
     assert lg_top.unitary_group_indices == lg_method.unitary_group_indices
     assert lg_top.antiunitary_group_indices == lg_method.antiunitary_group_indices
+
+
+def test_wannier_subpackage_dag_and_layer_boundaries() -> None:
+    """Enforce qten.wannier/ subpackage boundaries and zero linalg -> wannier coupling."""
+    src_dir = _qten_src_dir()
+    wannier_dir = src_dir / "wannier"
+    linalg_dir = src_dir / "linalg"
+    assert wannier_dir.is_dir(), "qten.wannier must be a subpackage directory"
+    assert not (src_dir / "wannier.py").exists(), "Legacy flat qten/wannier.py must not exist"
+    assert not (src_dir / "_stencil.py").exists(), "Legacy qten/_stencil.py must not exist"
+    assert not (src_dir / "_disentangle.py").exists(), "Legacy qten/_disentangle.py must not exist"
+
+    expected_leaves = {
+        "stencil",
+        "_constraints",
+        "_preconditioner",
+        "_objective",
+        "spread",
+        "localization",
+        "disentangle",
+        "symmetric",
+    }
+    actual_leaves = {p.stem for p in wannier_dir.glob("*.py") if p.name != "__init__.py"}
+    assert expected_leaves.issubset(actual_leaves), (
+        f"Missing expected wannier leaf modules: {expected_leaves - actual_leaves}"
+    )
+
+    # 1. No leaf module in qten/wannier/ may import the package root qten.wannier
+    root_offenders: list[tuple[str, int, str]] = []
+    for py_file in sorted(wannier_dir.glob("*.py")):
+        if py_file.name == "__init__.py":
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "qten.wannier":
+                        root_offenders.append((py_file.name, node.lineno, alias.name))
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0 and node.module == "qten.wannier":
+                    root_offenders.append((py_file.name, node.lineno, "from qten.wannier"))
+                elif node.level == 1 and node.module is None:
+                    root_offenders.append((py_file.name, node.lineno, "from . import ..."))
+    assert root_offenders == [], (
+        f"Leaf modules inside qten/wannier/ must not import package root: {root_offenders}"
+    )
+
+    # 2. qten/wannier/stencil.py must have ZERO dependency on qten.pointgroups (even TYPE_CHECKING)
+    stencil_tree = ast.parse(
+        (wannier_dir / "stencil.py").read_text(encoding="utf-8"),
+        filename="stencil.py",
+    )
+    pg_offenders: list[tuple[int, str]] = []
+    for node in ast.walk(stencil_tree):
+        for target in _resolve_import_targets("qten.wannier.stencil", node):
+            if target == "qten.pointgroups" or target.startswith("qten.pointgroups."):
+                pg_offenders.append((getattr(node, "lineno", 0), target))
+    assert pg_offenders == [], f"qten.wannier.stencil must not import pointgroups: {pg_offenders}"
+
+    # 3. qten/linalg/ (including __init__.py) must have ZERO dependency on qten.wannier
+    linalg_offenders: list[tuple[str, int, str]] = []
+    for py_file in sorted(linalg_dir.rglob("*.py")):
+        rel = py_file.relative_to(src_dir).with_suffix("")
+        mod_name = ".".join(["qten", *rel.parts])
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            for target in _resolve_import_targets(mod_name, node):
+                if target == "qten.wannier" or target.startswith("qten.wannier."):
+                    linalg_offenders.append((py_file.name, getattr(node, "lineno", 0), target))
+    assert linalg_offenders == [], (
+        f"qten.linalg must not import qten.wannier: {linalg_offenders}"
+    )

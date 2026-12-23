@@ -1,4 +1,4 @@
-"""Phase 3B.2 tests: Bloch representations of exact magnetic space groups.
+"""Tests for Bloch representations of exact magnetic space groups.
 
 Covers glides, screws, Type-IV anti-translations (including TRIM square sign
 flips), noncanonical identity section-gauge contracts (Scheme A vs raw),

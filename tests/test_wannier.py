@@ -840,3 +840,152 @@ def test_relative_drop_waits_for_three_steepest_steps() -> None:
     assert stop == "grad_tol"
     stop, streak, force = _convergence_decision(0.1, 1.0, 0.2, True, 2)
     assert stop is None and streak == 0 and force is False
+
+
+def test_localization_options_and_convergence_telemetry() -> None:
+    """Formal LocalizationOptions controls stopping criteria and populates stats/on_step."""
+    import dataclasses
+
+    from qten.wannier import LocalizationOptions, LocalizationStep, minimize_spread
+
+    # Validation checks
+    opts_default = LocalizationOptions()
+    assert opts_default.grad_tol == pytest.approx(1e-7)
+    assert opts_default.relative_drop_tol == pytest.approx(1e-12)
+    assert opts_default.stall_steps == 3
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        opts_default.grad_tol = 1e-9  # type: ignore[misc]
+    with pytest.raises(ValueError, match="grad_tol"):
+        LocalizationOptions(grad_tol=-1e-8)
+    with pytest.raises(ValueError, match="relative_drop_tol"):
+        LocalizationOptions(relative_drop_tol=-1.0)
+    with pytest.raises(TypeError, match="stall_steps"):
+        LocalizationOptions(stall_steps=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="stall_steps"):
+        LocalizationOptions(stall_steps=0)
+
+    # Construct a smooth 1D two-band toy overlap and compare loose / default / tight options
+    torch.manual_seed(17)
+    n_k, n_orb, n_band = 8, 4, 2
+    angles = torch.linspace(0.0, 2.0 * math.pi, n_k + 1, dtype=torch.float64)[:-1]
+    frames = torch.zeros((n_k, n_orb, n_band), dtype=torch.complex128)
+    frames[:, 0, 0] = torch.cos(0.4 * torch.sin(angles))
+    frames[:, 1, 0] = torch.sin(0.4 * torch.sin(angles)) * torch.exp(1j * angles)
+    frames[:, 2, 1] = torch.cos(0.3 * torch.cos(angles))
+    frames[:, 3, 1] = torch.sin(0.3 * torch.cos(angles)) * torch.exp(-1j * angles)
+    idx = torch.arange(n_k, dtype=torch.long)
+    neighbors = torch.stack([(idx + 1) % n_k, (idx - 1) % n_k], dim=0)
+    overlap = torch.stack(
+        [frames.conj().transpose(-1, -2) @ frames[neighbors[bond]] for bond in range(2)],
+        dim=1,
+    )
+    gen = torch.randn(n_k, n_band, n_band, dtype=torch.complex128)
+    gen = 0.5 * (gen - gen.conj().transpose(-1, -2))
+    unitary = torch.linalg.matrix_exp(0.45 * gen)
+    b_vectors = torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=torch.float64)
+    weights = torch.ones(2, dtype=torch.float64)
+
+    loose_opts = LocalizationOptions(grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3)
+    tight_opts = LocalizationOptions(grad_tol=1e-11, relative_drop_tol=1e-15, stall_steps=6)
+
+    steps_loose: list[LocalizationStep] = []
+    _u_loose, stats_loose = minimize_spread(
+        unitary,
+        overlap,
+        neighbors,
+        b_vectors,
+        weights,
+        max_iter=500,
+        options=loose_opts,
+        on_step=steps_loose.append,
+    )
+    _u_default, stats_default = minimize_spread(
+        unitary,
+        overlap,
+        neighbors,
+        b_vectors,
+        weights,
+        max_iter=500,
+    )
+    steps_tight: list[LocalizationStep] = []
+    _u_tight, stats_tight = minimize_spread(
+        unitary,
+        overlap,
+        neighbors,
+        b_vectors,
+        weights,
+        max_iter=500,
+        options=tight_opts,
+        on_step=steps_tight.append,
+    )
+
+    assert stats_loose["stop_reason"] == stats_loose["stop"] == "grad_tol"
+    assert stats_loose["final_grad_norm"] == stats_loose["grad"] <= 1e-2
+    assert stats_default["stop_reason"] in {"grad_tol", "relative_drop"}
+    assert stats_tight["final_grad_norm"] < min(0.2 * stats_default["final_grad_norm"], 1e-7)
+    assert stats_tight["iters"] > stats_default["iters"] > stats_loose["iters"]
+    assert stats_tight["grad_tol"] == pytest.approx(1e-11)
+    assert stats_tight["relative_drop_tol"] == pytest.approx(1e-15)
+    assert stats_tight["stall_steps"] == 6
+    assert len(steps_tight) == int(stats_tight["iters"])
+    assert stats_tight["last_step_drop"] == pytest.approx(steps_tight[-1].drop)
+    assert stats_tight["last_step_rel_drop"] == pytest.approx(steps_tight[-1].relative_drop)
+    assert steps_tight[-1].decision == stats_tight["stop_reason"]
+
+    # Also verify high-level optimize_gauge forwards LocalizationOptions & reaches grad_tol=1e-11
+    from qten.geometries import Lattice, Offset
+    from qten.symbolics import HilbertSpace, U1Basis, brillouin_zone
+    from qten.wannier import optimize_gauge
+
+    lat = Lattice(
+        basis=sy.ImmutableDenseMatrix.eye(1),
+        shape=(4,),
+        unit_cell={"A": sy.ImmutableDenseMatrix([0])},
+    )
+    k_sp = brillouin_zone(lat.dual)
+    o0 = Offset(sy.ImmutableDenseMatrix([0]), lat)
+    orb_sp = HilbertSpace.new([U1Basis.new(o0, i) for i in range(2)])
+    g4 = torch.randn(4, 2, 2, dtype=torch.complex128)
+    g4 = 0.5 * (g4 - g4.conj().transpose(-1, -2))
+    gauge_in = Tensor(data=torch.linalg.matrix_exp(0.35 * g4), dims=(k_sp, orb_sp, IndexSpace.linear(2)))
+    g_steps: list[LocalizationStep] = []
+    _g_out_loose, g_stats_loose = optimize_gauge(
+        gauge_in,
+        max_iter=200,
+        options=LocalizationOptions(grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3),
+    )
+    _g_out, g_stats = optimize_gauge(
+        gauge_in,
+        max_iter=200,
+        options=LocalizationOptions(grad_tol=1e-6, relative_drop_tol=1e-15, stall_steps=6),
+        on_step=g_steps.append,
+    )
+    assert g_stats_loose["stop_reason"] == "grad_tol"
+    assert g_stats_loose["final_grad_norm"] <= 1e-2
+    assert g_stats["stop_reason"] == "grad_tol"
+    assert g_stats["final_grad_norm"] <= 1e-6
+    assert g_stats["iters"] > g_stats_loose["iters"]
+    assert g_stats["grad_tol"] == pytest.approx(1e-6)
+    assert g_stats["relative_drop_tol"] == pytest.approx(1e-15)
+    assert g_stats["stall_steps"] == 6
+    assert len(g_steps) == int(g_stats["iters"])
+    assert g_stats["last_step_drop"] == pytest.approx(g_steps[-1].drop)
+
+    with pytest.raises(TypeError, match="options"):
+        minimize_spread(
+            unitary,
+            overlap,
+            neighbors,
+            b_vectors,
+            weights,
+            options={"grad_tol": 1e-8},  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match="on_step"):
+        minimize_spread(
+            unitary,
+            overlap,
+            neighbors,
+            b_vectors,
+            weights,
+            on_step="bad",  # type: ignore[arg-type]
+        )

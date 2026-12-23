@@ -1,4 +1,4 @@
-"""Phase 3B.3 tests: Magnetic little groups, projective irreps, and Herring-Wigner coreps.
+"""Tests for magnetic little groups, projective irreps, and Herring-Wigner coreps.
 
 Uses only generic toy models (1D chain, 2D square lattice, 3D cubic lattice).
 Includes the mandatory dual control test for 2-fold screw {C2z | (0,0,1/2)} + TR
@@ -337,7 +337,7 @@ def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
 def test_p1_4_compatibility_explicit_continuation_path_swaps_screw_branches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1-4 regression: delta_q=(0,0,+1/2) vs (0,0,-1/2) on 2-fold screw swaps +/-i branches."""
+    """Verify delta_q=(0,0,+1/2) vs (0,0,-1/2) on 2-fold screw swaps +/-i branches."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lat = _cubic_3d(
         (2, 2, 4),

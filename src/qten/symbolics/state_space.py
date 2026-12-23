@@ -34,6 +34,7 @@ from ..abstracts import Convertible, Operable, Span
 from ..validations import need_validation
 from ..geometries import Lattice, Momentum, ReciprocalLattice
 from ..geometries.spatials import Spatial
+from ..precision import get_precision_config
 
 # Instance caches. They are not dataclass fields, so they stay out of
 # init, repr, compare, and replace(). Pickle drops them and rebuilds on use.
@@ -63,13 +64,33 @@ def _canonical_reduced_pq(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Irreducible ``(p, q)`` with ``q > 0`` and ``p`` in ``[0, q)``.
 
-    ``gcd(0, q) = q``, so a zero coordinate is stored as ``p = 0``, ``q = 1``.
+    Used for periodic Brillouin-zone rational meshes whose coordinates are
+    defined modulo the reciprocal lattice. ``gcd(0, q) = q``, so a zero
+    coordinate is stored as ``p = 0``, ``q = 1``.
     """
     nums = np.asarray(numerators, dtype=np.int64)
     dens = np.broadcast_to(np.asarray(denoms, dtype=np.int64), nums.shape)
     dens = np.ascontiguousarray(dens)
     nums = np.mod(nums, dens)
     gcd = np.gcd(nums, dens)
+    reduced_p = np.ascontiguousarray(nums // gcd, dtype=np.int64)
+    reduced_q = np.ascontiguousarray(dens // gcd, dtype=np.int64)
+    return reduced_p, reduced_q
+
+
+def _exact_reduced_pq(
+    numerators: np.ndarray, denoms: np.ndarray | tuple[int, ...]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact irreducible ``(p, q)`` with ``q > 0`` and no modulo wrapping.
+
+    Preserves distinct raw momentum coordinates (such as ``-1/2`` vs ``+1/2``
+    or ``0`` vs ``1`` on band paths) while matching ``_canonical_reduced_pq``
+    byte-for-byte whenever all coordinates already lie in ``[0, 1)``.
+    """
+    nums = np.asarray(numerators, dtype=np.int64)
+    dens = np.broadcast_to(np.asarray(denoms, dtype=np.int64), nums.shape)
+    dens = np.ascontiguousarray(dens)
+    gcd = np.gcd(np.abs(nums), dens)
     reduced_p = np.ascontiguousarray(nums // gcd, dtype=np.int64)
     reduced_q = np.ascontiguousarray(dens // gcd, dtype=np.int64)
     return reduced_p, reduced_q
@@ -698,19 +719,44 @@ class MomentumSpace(StateSpace[Momentum]):
         numerators: np.ndarray,
         denoms: tuple[int, ...],
     ) -> "MomentumSpace":
-        """Build a lazy mesh from integer numerators and a shared denominator."""
-        if len(denoms) == 0 or any(int(denom) <= 0 for denom in denoms):
+        """Build a lazy periodic Brillouin mesh from integer numerators and shared denominators."""
+        if len(denoms) == 0 or any(
+            isinstance(denom, bool) or not isinstance(denom, (int, np.integer)) or int(denom) <= 0
+            for denom in denoms
+        ):
             raise ValueError(f"denoms must be positive integers, got {denoms!r}.")
-        array = np.array(numerators, dtype=np.int32, copy=True)
-        if array.ndim != 2 or array.shape[1] != len(denoms):
+        denoms_tuple = tuple(int(denom) for denom in denoms)
+        if any(denom > (1 << 62) for denom in denoms_tuple):
+            raise ValueError(f"denoms exceed supported int64 range: {denoms_tuple!r}.")
+        raw = np.asarray(numerators)
+        if raw.ndim != 2 or raw.shape[1] != len(denoms_tuple):
             raise ValueError(
-                f"numerators shape {array.shape} does not match denoms {denoms!r}."
+                f"numerators shape {raw.shape} does not match denoms {denoms_tuple!r}."
             )
+        if raw.size > 0 and (
+            np.issubdtype(raw.dtype, np.bool_)
+            or not np.issubdtype(raw.dtype, np.integer)
+        ):
+            raise ValueError(
+                f"numerators must have integer dtype, got {raw.dtype!r}."
+            )
+        denoms_i64 = np.asarray(denoms_tuple, dtype=np.int64)
+        normalized = np.mod(np.asarray(raw, dtype=np.int64), denoms_i64)
+        if normalized.shape[0] > 1:
+            unique_keys = _unique_sorted_keys(_void_keys(normalized))
+            if unique_keys.shape[0] != normalized.shape[0]:
+                raise ValueError(
+                    "Duplicate momentum points modulo denoms in MomentumSpace.from_rational_grid."
+                )
+        target_dtype = (
+            np.int32 if max(denoms_tuple) <= int(np.iinfo(np.int32).max) else np.int64
+        )
+        array = np.array(normalized, dtype=target_dtype, copy=True)
         array.setflags(write=False)
         grid = _LazyMomentumGrid(
             reciprocal=reciprocal,
             numerators=array,
-            denoms=tuple(int(denom) for denom in denoms),
+            denoms=denoms_tuple,
         )
         space = cls(structure=OrderedDict())
         object.__setattr__(space, "_lazy", grid)
@@ -922,6 +968,30 @@ class MomentumSpace(StateSpace[Momentum]):
         coords.setflags(write=False)
         object.__setattr__(self, _CACHE_FRACTIONAL, coords)
         return coords
+
+
+def mesh_fractional_rows(momenta: MomentumSpace | Sequence[Any]) -> np.ndarray:
+    """Fractional coordinates of a reciprocal mesh, one row per momentum.
+
+    A [`MomentumSpace`][qten.symbolics.state_space.MomentumSpace] uses its
+    cached coordinate array without materializing symbolic keys. A bare
+    sequence falls back to the coordinate column of each momentum.
+    """
+    precision = get_precision_config()
+    if isinstance(momenta, MomentumSpace):
+        coords = momenta.fractional_coords()
+        if coords.dtype == precision.np_float:
+            return coords
+        return np.asarray(coords, dtype=precision.np_float)
+    if len(momenta) == 0:
+        return np.zeros((0, 0), dtype=precision.np_float)
+    dimension = int(momenta[0].space.dim)
+    rows = np.empty((len(momenta), dimension), dtype=precision.np_float)
+    for index, momentum in enumerate(momenta):
+        rep = momentum.rep
+        for axis in range(dimension):
+            rows[index, axis] = float(rep[axis, 0])
+    return rows
 
 
 @dataclass(frozen=True)
@@ -1585,10 +1655,16 @@ def _lazy_grid_of(space: "MomentumSpace") -> _LazyMomentumGrid | None:
     return None
 
 
+_MAX_I64_RATIONAL = 1 << 62
+
+
 def _component_pq(value: Any) -> tuple[int, int] | None:
     if not isinstance(value, sy.Rational):
         return None
-    return int(value.p), int(value.q)
+    p, q = int(value.p), int(value.q)
+    if abs(p) > _MAX_I64_RATIONAL or q <= 0 or q > _MAX_I64_RATIONAL:
+        return None
+    return p, q
 
 
 def _eager_reduced_pq(
@@ -1616,7 +1692,7 @@ def _eager_reduced_pq(
             row_q.append(parsed[1])
         rows_p.append(row_p)
         rows_q.append(row_q)
-    reduced_p, reduced_q = _canonical_reduced_pq(rows_p, rows_q)
+    reduced_p, reduced_q = _exact_reduced_pq(rows_p, rows_q)
     return reciprocal, reduced_p, reduced_q
 
 
@@ -1671,8 +1747,10 @@ def _unique_sorted_keys(keys: np.ndarray) -> np.ndarray:
 def _momentum_same_rays(left: "MomentumSpace", right: "MomentumSpace") -> bool:
     if left is right:
         return True
-    if left.dim == 0 or right.dim == 0:
-        return left.dim == right.dim
+    if left.dim != right.dim:
+        return False
+    if left.dim == 0:
+        return True
     left_reduced = _reduced_momentum_pq(left)
     right_reduced = _reduced_momentum_pq(right)
     if left_reduced is None or right_reduced is None:
@@ -1687,6 +1765,8 @@ def _momentum_same_rays(left: "MomentumSpace", right: "MomentumSpace") -> bool:
     right_keys = _unique_sorted_keys(
         _void_keys(np.concatenate([right_reduced[1], right_reduced[2]], axis=1))
     )
+    if left_keys.shape[0] != left.dim or right_keys.shape[0] != right.dim:
+        return False
     return np.array_equal(left_keys, right_keys)
 
 
@@ -1883,6 +1963,8 @@ def _lazy_momentum_combine(
         math.lcm(int(left_denom), int(right_denom))
         for left_denom, right_denom in zip(left_grid.denoms, right_grid.denoms)
     )
+    if any(denom > _MAX_I64_RATIONAL for denom in common):
+        return None
     left_nums = _scale_numerators(
         _normalized_numerators(left_grid), left_grid.denoms, common
     )

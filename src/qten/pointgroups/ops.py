@@ -39,6 +39,7 @@ symbolic Hilbert-space data. Group definitions live in
 [`qten.pointgroups.finite`][qten.pointgroups.finite].
 """
 
+import math
 import warnings
 from collections import OrderedDict
 from itertools import product
@@ -50,10 +51,12 @@ import sympy as sy
 import torch
 from sympy.matrices.normalforms import smith_normal_decomp  # type: ignore[import-untyped]
 
+from ..linalg._numerics import div_real_scalar, max_component_abs
 from .basis import PointGroupBasis
 from .elements import (
     PointGroupElement,
     PointGroupOpr,
+    element_identity_key,
 )
 from .finite import FinitePointGroup, _matrix_key, _subgroup_from_members
 from .spacegroup import SpaceGroup, _same_momentum
@@ -76,7 +79,6 @@ from ..geometries.fourier import _bloch_key, fourier_kernel, fourier_transform
 from ..linalg.tensors import Tensor, cat, eye, mapping_matrix
 from ..phys.spin import Spin, as_spin, contains_spin, expand_spin, su2_numeric
 from ..symbolics import (
-    FuncOpr,
     HilbertSpace,
     IndexSpace,
     MomentumBlockSpace,
@@ -684,6 +686,7 @@ def spinful_hilbert_opr_repr(
     space: HilbertSpace,
     *,
     device: Optional[Device] = None,
+    _fold_offsets: bool | None = None,
 ) -> Tensor:
     r"""
     Matrix of \(D(g)=D_{\mathrm{orb}}(g)\otimes u(g)\) on a spinful Hilbert space.
@@ -737,7 +740,11 @@ def spinful_hilbert_opr_repr(
     spin_index = {Spin.up: 0, Spin.down: 1}
 
     elements = list(space.elements())
-    fold_offsets = _space_uses_fractional_offsets(space)
+    fold_offsets = (
+        _space_uses_fractional_offsets(space)
+        if _fold_offsets is None
+        else _fold_offsets
+    )
     # Lookup: (non-spin irrep tuple, Spin) -> (basis index, basis coefficient)
     index_of: dict[tuple[tuple[Any, ...], Spin], tuple[int, complex]] = {}
     parsed: list[tuple[tuple[Any, ...], Spin, complex, int]] = []
@@ -1001,7 +1008,11 @@ def _internal_transform_basis(
 
 
 def hilbert_repr(
-    opr: PointGroupOpr, space: HilbertSpace, *, device: Optional[Device] = None
+    opr: PointGroupOpr,
+    space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+    _fold_offsets: bool | None = None,
 ) -> Tensor:
     r"""
     Assemble the Hilbert-space representation \(D(g)\) of a point operation.
@@ -1038,12 +1049,17 @@ def hilbert_repr(
     """
     _validate_hilbert_basis(space)
     if contains_spin(space):
-        return spinful_hilbert_opr_repr(opr, space, device=device)
+        return spinful_hilbert_opr_repr(
+            opr, space, device=device, _fold_offsets=_fold_offsets
+        )
+    fold_offsets = (
+        _space_uses_fractional_offsets(space)
+        if _fold_offsets is None
+        else _fold_offsets
+    )
     # A spinless unit cell of lattice offsets has no polynomial basis, but its
     # images still leave the cell. Fold those the same way as a point-group basis.
-    if not _contains_point_group_basis(space) and not _space_uses_fractional_offsets(
-        space
-    ):
+    if not _contains_point_group_basis(space) and not fold_offsets:
         return hilbert_opr_repr(opr, space, device=device)
 
     ray_to_basis = {psi.rays(): psi for psi in space.elements()}
@@ -1055,7 +1071,6 @@ def hilbert_repr(
         device=torch_device,
     )
 
-    fold_offsets = _space_uses_fractional_offsets(space)
     for source in space.elements():
         images = _transform_nons_spin_irreps(
             opr, source.base, space=space, fold_offsets=fold_offsets
@@ -1095,6 +1110,18 @@ def _hilbert_opr_repr(
     return hilbert_repr(opr, space, device=device)
 
 
+def _all_offsets_fractional(space: HilbertSpace) -> bool:
+    """True when ``space`` contains Offset labels and all lie in ``[0, 1)^d``."""
+    saw_offset = False
+    for psi in space.elements():
+        for rep in psi.base:
+            if type(rep) is Offset:
+                saw_offset = True
+                if rep != rep.fractional():
+                    return False
+    return saw_offset
+
+
 def _point_group_band_blocks(
     opr: PointGroupOpr,
     kspace: MomentumSpace,
@@ -1106,57 +1133,44 @@ def _point_group_band_blocks(
     r"""Assemble \(D(g,k)\) on a unit-cell Hilbert space.
 
     The leading axis follows `kspace`. `mapped_kspace` must be the same length,
-    with entry \(i\) equal to the wrapped image \(g k_i\). On a spinful space
-    this is \(e^{-i(gk)\cdot(Rr+\tau)}\,D(g,\Gamma)\), with \(Rr+\tau\)
-    not folded by the supercell so the primitive wrap vector stays in the
-    phase. Spinless spaces use the transformed (possibly unwrapped) basis and
-    the same Fourier kernel.
+    with entry \(i\) equal to the wrapped image \(g k_i\). On a unit-cell space
+    whose offsets lie in ``[0, 1)^d``, this is
+    \(e^{-i(gk)\cdot n_\alpha}\,D(g,\Gamma)\) where \(n_\alpha\) is the integer
+    cell wrap vector of the unwrapped image \(Rr_\alpha+\tau\).
     """
     if mapped_kspace.dim != kspace.dim:
         raise ValueError(
             "mapped_kspace must have one image momentum for each source momentum."
         )
 
-    if contains_spin(space):
-        gamma_repr = hilbert_repr(opr, space, device=device)
-        images: list[Offset] = []
-        has_offset = True
-        for psi in space.elements():
-            try:
-                images.append(
-                    _unwrapped_offset_image(
-                        opr, cast(Offset, cast(U1Basis, psi).irrep_of(Offset))
-                    )
-                )
-            except ValueError:
-                has_offset = False
-                break
-        if not has_offset or not images:
-            data = gamma_repr.data.unsqueeze(0).expand(kspace.dim, -1, -1).contiguous()
-        else:
-            phases = fourier_kernel(
-                mapped_kspace.elements(), tuple(images), device=device
-            )
-            data = gamma_repr.data.unsqueeze(0) * phases.unsqueeze(1)
-        return Tensor(data=data, dims=(kspace, space, space))
-
-    fractional = FuncOpr(Offset, Offset.fractional)
-    raw_space = HilbertSpace.new(
-        _internal_transform_basis(opr, psi, space) for psi in space.elements()
-    )
-    new_space = cast(HilbertSpace, fractional @ raw_space)
-    if not space.same_rays(new_space):
-        raise ValueError(
-            f"Hilbert space {space} is not closed under the transform {opr}!"
+    fold_offsets = _all_offsets_fractional(space)
+    gamma_repr = hilbert_repr(opr, space, device=device, _fold_offsets=fold_offsets)
+    if kspace.dim == 0:
+        return Tensor(
+            data=gamma_repr.data.new_empty((0, space.dim, space.dim)),
+            dims=(kspace, space, space),
         )
-    transformed_fourier = fourier_transform(
-        mapped_kspace, new_space, raw_space, device=device
-    ).replace_dim(2, space)
-    home_transform = cast(
-        Tensor, space.cross_gram(new_space, device=device)
-    ).replace_dim(1, new_space)
-    transform = cast(Tensor, home_transform @ transformed_fourier)
-    return Tensor(data=transform.data, dims=(kspace, space, space))
+    if not fold_offsets:
+        data = gamma_repr.data.unsqueeze(0).expand(kspace.dim, -1, -1).contiguous()
+        return Tensor(data=data, dims=(kspace, space, space))
+    images: list[Offset] = []
+    has_offset = True
+    for psi in space.elements():
+        try:
+            images.append(
+                _unwrapped_offset_image(
+                    opr, cast(Offset, cast(U1Basis, psi).irrep_of(Offset))
+                )
+            )
+        except ValueError:
+            has_offset = False
+            break
+    if not has_offset or not images:
+        data = gamma_repr.data.unsqueeze(0).expand(kspace.dim, -1, -1).contiguous()
+    else:
+        phases = fourier_kernel(mapped_kspace, tuple(images), device=device)
+        data = gamma_repr.data.unsqueeze(0) * phases.unsqueeze(1)
+    return Tensor(data=data, dims=(kspace, space, space))
 
 
 def joint_point_group_basis(
@@ -1267,6 +1281,22 @@ def joint_point_group_basis(
     return FrozenDict(tbl)
 
 
+def _lookup_joint_phase_basis(
+    phase_bases: Mapping[tuple[sy.Expr, ...], PointGroupBasis],
+    phases: tuple[sy.Expr, ...],
+) -> PointGroupBasis | None:
+    """Look up a joint phase tuple using exact symbolic equivalence fallback."""
+    direct = phase_bases.get(phases)
+    if direct is not None:
+        return direct
+    for key, basis in phase_bases.items():
+        if len(key) == len(phases) and all(
+            _same_phase(kp, p) for kp, p in zip(key, phases)
+        ):
+            return basis
+    return None
+
+
 def _joint_phase_basis(
     oprs: Sequence[PointGroupOpr],
 ) -> dict[tuple[sy.Expr, ...], PointGroupBasis]:
@@ -1278,7 +1308,7 @@ def _joint_phase_basis(
     for order in range(max_order):
         table = joint_point_group_basis(oprs, order)
         for phases, bases in table.items():
-            if phases in phase_bases or not bases:
+            if not bases or _lookup_joint_phase_basis(phase_bases, phases) is not None:
                 continue
             phase_bases[phases] = bases[0]
     return phase_bases
@@ -1470,7 +1500,7 @@ def _require_joint_oprs_in_group(
     oprs: Sequence[PointGroupOpr], group: FinitePointGroup
 ) -> None:
     """Require every operator's linear part to be an element of `group`."""
-    keys = {_matrix_key(element.irrep) for element in group.elements()}
+    keys = {element_identity_key(element) for element in group.elements()}
     for opr in oprs:
         if opr.g.axes != group.axes:
             raise ValueError(
@@ -1480,7 +1510,7 @@ def _require_joint_oprs_in_group(
             raise ValueError(
                 f"Joint operators must use the same spin policy as {group.symbol}."
             )
-        if _matrix_key(opr.g.irrep) not in keys:
+        if element_identity_key(opr.g) not in keys:
             raise ValueError(
                 f"Joint operator {opr.g} is not an element of the already "
                 f"defined point group {group.symbol}."
@@ -1629,7 +1659,7 @@ def joint_point_group_column_symmetrize(
                 )
             else:
                 assert joint_sector_bases is not None
-                basis = joint_sector_bases.get(phases)
+                basis = _lookup_joint_phase_basis(joint_sector_bases, phases)
                 if basis is None:
                     continue
                 label = _attach_basis_label(seed, basis)
@@ -2382,15 +2412,29 @@ def _states_on_kpoints(states: Tensor, kpts: KPointSet) -> tuple[Tensor, Hilbert
 def _orthonormal_columns(data: torch.Tensor) -> torch.Tensor:
     if data.ndim != 2 or data.shape[1] == 0:
         return data
-    norms = torch.linalg.vector_norm(data, dim=0)
-    scale = norms.amax().clamp_min(1.0)
-    tol = torch.finfo(data.real.dtype).eps ** 0.5 * scale * max(data.shape[0], 1)
-    keep = norms > tol
-    if not bool(keep.any()):
+    if data.shape[0] == 0:
+        return data.new_zeros((0, 0))
+    max_abs = max_component_abs(data)
+    if not math.isfinite(max_abs):
+        raise ValueError("Input columns contain non-finite entries.")
+    if max_abs == 0.0:
         return data.new_zeros((data.shape[0], 0))
-    packed = data[:, keep]
-    q_data, _ = torch.linalg.qr(packed, mode="reduced")
-    return q_data
+    scaled = div_real_scalar(data, max_abs)
+    u_mat, singular_values, _ = torch.linalg.svd(scaled, full_matrices=False)
+    if singular_values.numel() == 0:
+        return data.new_zeros((data.shape[0], 0))
+    s_max = float(singular_values[0].item())
+    if not math.isfinite(s_max) or s_max == 0.0:
+        return data.new_zeros((data.shape[0], 0))
+    tol = (
+        (torch.finfo(data.real.dtype).eps ** 0.5)
+        * s_max
+        * max(data.shape[0], data.shape[1], 1)
+    )
+    rank = int((singular_values > tol).sum().item())
+    if rank == 0:
+        return data.new_zeros((data.shape[0], 0))
+    return u_mat[:, :rank]
 
 
 _MULTIPLICITY_TOLERANCE = 1e-2
@@ -2958,8 +3002,17 @@ def inversion_indicators(
     kappa_sum = 0
     strong = 1
     dim: int | None = None
-    parsed: list[tuple[tuple[object, ...], int, int]] = []
+    parsed: list[tuple[tuple[int, ...], int, int]] = []
     for k_frac, n_even, n_odd in trim:
+        if (
+            isinstance(n_even, bool)
+            or not isinstance(n_even, (int, np.integer))
+            or isinstance(n_odd, bool)
+            or not isinstance(n_odd, (int, np.integer))
+        ):
+            raise ValueError(
+                f"Parity counts must be integers (not bool/float), got ({n_even!r}, {n_odd!r})."
+            )
         even = int(n_even)
         odd = int(n_odd)
         if even < 0 or odd < 0:
@@ -2971,19 +3024,17 @@ def inversion_indicators(
             dim = len(coords)
         elif len(coords) != dim:
             raise ValueError("All TRIM momenta must have the same dimension.")
-        for component in coords:
-            if not _is_trim_component(component):
-                raise ValueError("Each TRIM momentum component must be 0 or 1/2.")
+        bits = tuple(_trim_bit(component) for component in coords)
         fillings.append(even + odd)
         z4_sum += odd - even
         strong *= -1 if ((odd // 2) % 2) else 1
-        parsed.append((coords, even, odd))
+        parsed.append((bits, even, odd))
 
     if len(set(fillings)) != 1:
         raise ValueError("Filling n_even + n_odd must be the same at every TRIM.")
-    momenta = {tuple(sy.nsimplify(c) for c in coords) for coords, _, _ in parsed}
+    momenta = {bits for bits, _, _ in parsed}
     if len(momenta) != len(parsed):
-        raise ValueError("TRIM momenta must be distinct.")
+        raise ValueError("TRIM momenta must be distinct modulo reciprocal lattice vectors.")
     if dim is not None and len(parsed) != 2**dim:
         raise ValueError(f"Expected all {2**dim} TRIM in {dim}D, got {len(parsed)}.")
     # Single terms are only ≡ 2 (mod 4); the sum over all TRIM is divisible by 4.
@@ -2998,8 +3049,8 @@ def inversion_indicators(
     weak: list[int] = []
     for axis in range(dim or 0):
         product_sign = 1
-        for coords, _, odd in parsed:
-            if _is_half_component(coords[axis]):
+        for bits, _, odd in parsed:
+            if bits[axis] == 1:
                 product_sign *= -1 if ((odd // 2) % 2) else 1
         weak.append(0 if product_sign == 1 else 1)
 
@@ -3013,13 +3064,32 @@ def inversion_indicators(
     )
 
 
+def _trim_bit(value: object) -> int:
+    """Return canonical TRIM bit ``(2 * q) mod 2 in {0, 1}`` or raise ``ValueError``."""
+    if isinstance(value, bool):
+        raise ValueError("TRIM momentum component must be 0 or 1/2, not bool.")
+    try:
+        doubled = sy.simplify(2 * sy.nsimplify(value))
+    except Exception as exc:
+        raise ValueError(
+            f"Each TRIM momentum component must be 0 or 1/2 (mod 1), got {value!r}."
+        ) from exc
+    if not doubled.is_integer:
+        raise ValueError(
+            f"Each TRIM momentum component must be 0 or 1/2 (mod 1), got {value!r}."
+        )
+    return int(doubled) % 2
+
+
 def _is_trim_component(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
     doubled = sy.simplify(2 * sy.nsimplify(value))
-    return doubled.is_integer
+    return bool(doubled.is_integer)
 
 
 def _is_half_component(value: object) -> bool:
-    return sy.simplify(sy.nsimplify(value) - sy.Rational(1, 2)) == 0
+    return _trim_bit(value) == 1
 
 
 def _ebr_integer_system(

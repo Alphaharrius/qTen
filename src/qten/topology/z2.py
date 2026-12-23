@@ -127,6 +127,12 @@ import torch
 from sympy import ImmutableDenseMatrix
 
 from ..geometries import Lattice, Momentum, Offset, PeriodicBoundary, ReciprocalLattice
+from ..linalg._numerics import (
+    div_real_scalar,
+    max_component_abs,
+    require_finite_tensor,
+    validate_nonneg_finite,
+)
 from ..linalg._parallel import batched_cpu_linalg
 from ..linalg.tensors import Tensor
 from ..phys import Spin, as_spin, contains_spin
@@ -724,6 +730,7 @@ class _Z2Engine:
         )
 
     def run_parity(self, parity_tolerance: float) -> Z2ParityResult:
+        parity_tol = validate_nonneg_finite(parity_tolerance, "parity_tolerance")
         parity_products: dict[tuple[int, ...], int] = {}
         odd_counts: dict[tuple[int, ...], int] = {}
         diagnostics: dict[tuple[int, ...], Z2ParityTrimDiagnostics] = {}
@@ -734,22 +741,44 @@ class _Z2Engine:
             ham = self.hamiltonians_at(k_frac)
             inv_matrix = self.inversion_at_trim(k_frac)
             ham = ham.to(dtype=inv_matrix.dtype)
-            ham_norm = torch.linalg.matrix_norm(ham).clamp_min(1.0)
+            require_finite_tensor(ham, f"TRIM {bits} Hamiltonian")
+            require_finite_tensor(inv_matrix, f"TRIM {bits} inversion matrix")
+            h_scale = max_component_abs(ham)
+            if h_scale == 0.0:
+                raise RuntimeError(
+                    f"Hamiltonian vanishes at TRIM {bits}; Z2 parity is undefined."
+                )
+            ham_s = (
+                div_real_scalar(ham * (2.0**512), h_scale * (2.0**512))
+                if h_scale < 1e-300
+                else div_real_scalar(ham, h_scale)
+            )
+            ham_s_norm = float(torch.linalg.matrix_norm(ham_s).item())
+            if not math.isfinite(ham_s_norm) or ham_s_norm == 0.0:
+                raise RuntimeError(
+                    f"Hamiltonian norm is invalid at TRIM {bits}; Z2 parity is undefined."
+                )
             comm = float(
                 (
-                    torch.linalg.matrix_norm(ham @ inv_matrix - inv_matrix @ ham)
-                    / ham_norm
+                    torch.linalg.matrix_norm(ham_s @ inv_matrix - inv_matrix @ ham_s)
+                    / ham_s_norm
                 ).item()
             )
-            energies, vectors = torch.linalg.eigh(ham)
+            energies_s, vectors = torch.linalg.eigh(ham_s)
             occupied = vectors[:, : self.n_occupied]
             parity_matrix = occupied.conj().transpose(-2, -1) @ inv_matrix @ occupied
             parity_matrix = 0.5 * (
                 parity_matrix + parity_matrix.conj().transpose(-2, -1)
             )
             peig = torch.linalg.eigvalsh(parity_matrix).real
+            require_finite_tensor(peig, f"TRIM {bits} parity eigenvalues")
             parity_error = float((peig.abs() - 1).abs().max().item())
-            if comm > parity_tolerance or parity_error > parity_tolerance:
+            if (
+                not math.isfinite(comm)
+                or not math.isfinite(parity_error)
+                or comm > parity_tol
+                or parity_error > parity_tol
+            ):
                 raise RuntimeError(
                     f"Inversion is not resolved at TRIM {bits}: "
                     f"commutator={comm:.3e}, parity error={parity_error:.3e}."
@@ -763,8 +792,14 @@ class _Z2Engine:
             parity_products[bits] = delta
             odd_counts[bits] = n_odd
             if self.n_occupied < self.n_bands:
-                gap = float(
-                    (energies[self.n_occupied] - energies[self.n_occupied - 1]).item()
+                gap = (
+                    float(
+                        (
+                            energies_s[self.n_occupied]
+                            - energies_s[self.n_occupied - 1]
+                        ).item()
+                    )
+                    * h_scale
                 )
             else:
                 gap = float("nan")
@@ -807,7 +842,18 @@ class _Z2Engine:
         self, k_string: torch.Tensor, loop_axis: int
     ) -> tuple[torch.Tensor, float]:
         ham = self.hamiltonians_at(k_string)
-        energies, vectors = batched_cpu_linalg(torch.linalg.eigh, ham)
+        require_finite_tensor(ham, "Wilson loop Hamiltonian")
+        h_scale = max_component_abs(ham)
+        if h_scale > 0.0:
+            ham_s = (
+                div_real_scalar(ham * (2.0**512), h_scale * (2.0**512))
+                if h_scale < 1e-300
+                else div_real_scalar(ham, h_scale)
+            )
+            energies_s, vectors = batched_cpu_linalg(torch.linalg.eigh, ham_s)
+            energies = energies_s * h_scale
+        else:
+            energies, vectors = batched_cpu_linalg(torch.linalg.eigh, ham)
         occupied = vectors[..., : self.n_occupied]
         if self.n_occupied < self.n_bands:
             gaps = energies[:, self.n_occupied] - energies[:, self.n_occupied - 1]
@@ -879,7 +925,15 @@ class _Z2Engine:
     def run_wilson(
         self, n_loop: int, n_perp: int, kramers_tolerance: float
     ) -> Z2WilsonResult:
-        if n_loop < 8 or n_perp < 5:
+        kramers_tol = validate_nonneg_finite(kramers_tolerance, "kramers_tolerance")
+        if (
+            isinstance(n_loop, bool)
+            or not isinstance(n_loop, int)
+            or isinstance(n_perp, bool)
+            or not isinstance(n_perp, int)
+            or n_loop < 8
+            or n_perp < 5
+        ):
             raise ValueError("n_loop must be >= 8 and n_perp must be >= 5.")
         planes: dict[tuple[int, float], Z2WilsonPlaneResult] = {}
         axis_z2: list[tuple[int, ...]] = []
@@ -887,7 +941,7 @@ class _Z2Engine:
             for loop_axis in range(2):
                 sweep_axis = 1 - loop_axis
                 plane = self._plane_z2(
-                    loop_axis, sweep_axis, n_loop, n_perp, kramers_tolerance
+                    loop_axis, sweep_axis, n_loop, n_perp, kramers_tol
                 )
                 planes[(loop_axis, 0.0)] = plane
                 axis_z2.append((plane["z2"],))
@@ -911,7 +965,7 @@ class _Z2Engine:
                     sweep_axis,
                     n_loop,
                     n_perp,
-                    kramers_tolerance,
+                    kramers_tol,
                     fixed={normal: 0.0},
                 )
                 pi = self._plane_z2(
@@ -919,7 +973,7 @@ class _Z2Engine:
                     sweep_axis,
                     n_loop,
                     n_perp,
-                    kramers_tolerance,
+                    kramers_tol,
                     fixed={normal: 0.5},
                 )
                 planes[(normal, 0.0)] = zero
@@ -958,18 +1012,35 @@ class _Z2Engine:
         return result
 
     def check_time_reversal(self, *, stacklevel: int = 3) -> None:
+        """Run a lightweight, scale-invariant time-reversal diagnostic.
+
+        Checks Kramers degeneracy of the spectrum at Gamma and compares
+        ``H(-k)`` against ``Theta H(k)^* Theta^H`` at a single generic
+        momentum ``k = (0.2, 0.3[, 0.1])``. This is a fast sanity check rather
+        than an exhaustive proof of time-reversal symmetry across the full
+        Brillouin zone.
+        """
         origin = self.hoppings.new_zeros(self.dim, dtype=self.hoppings.real.dtype)
-        energies = torch.linalg.eigvalsh(self.hamiltonians_at(origin))
-        span = float((energies.max() - energies.min()).clamp_min(1.0).item())
-        pair_tol = max(1e-6, 1e-4 * span)
-        if not _kramers_spectrum(energies, pair_tol):
-            warnings.warn(
-                "Eigenvalues at Gamma are not Kramers-degenerate; "
-                "the Hamiltonian may break time-reversal, so its Z2 indices "
-                "are not well-defined.",
-                RuntimeWarning,
-                stacklevel=stacklevel,
+        ham_0 = self.hamiltonians_at(origin)
+        require_finite_tensor(ham_0, "Gamma Hamiltonian")
+        s0 = max_component_abs(ham_0)
+        if s0 > 0.0:
+            ham_0_s = (
+                div_real_scalar(ham_0 * (2.0**512), s0 * (2.0**512))
+                if s0 < 1e-300
+                else div_real_scalar(ham_0, s0)
             )
+            energies_s = torch.linalg.eigvalsh(ham_0_s)
+            span_s = float((energies_s.max() - energies_s.min()).item())
+            pair_tol_s = max(1e-12, 1e-4 * span_s)
+            if not _kramers_spectrum(energies_s, pair_tol_s):
+                warnings.warn(
+                    "Eigenvalues at Gamma are not Kramers-degenerate; "
+                    "the Hamiltonian may break time-reversal, so its Z2 indices "
+                    "are not well-defined.",
+                    RuntimeWarning,
+                    stacklevel=stacklevel,
+                )
         if self.time_reversal is None:
             return
         sample_frac = [0.2, 0.3, 0.1][: self.dim]
@@ -981,12 +1052,25 @@ class _Z2Engine:
         ham_k = self.hamiltonians_at(sample)
         ham_minus = self.hamiltonians_at(-sample)
         theta = self.time_reversal
-        reconstructed = theta @ ham_k.conj() @ theta.conj().transpose(-2, -1)
-        ham_norm = torch.linalg.matrix_norm(ham_k).clamp_min(1.0)
-        error = float(
-            (torch.linalg.matrix_norm(ham_minus - reconstructed) / ham_norm).item()
+        require_finite_tensor(ham_k, "sample k Hamiltonian")
+        require_finite_tensor(ham_minus, "sample -k Hamiltonian")
+        require_finite_tensor(theta, "time-reversal matrix")
+        sk = max(max_component_abs(ham_k), max_component_abs(ham_minus))
+        if sk == 0.0:
+            return
+        if sk < 1e-300:
+            hk_s = div_real_scalar(ham_k * (2.0**512), sk * (2.0**512))
+            hm_s = div_real_scalar(ham_minus * (2.0**512), sk * (2.0**512))
+        else:
+            hk_s = div_real_scalar(ham_k, sk)
+            hm_s = div_real_scalar(ham_minus, sk)
+        reconstructed_s = theta @ hk_s.conj() @ theta.conj().transpose(-2, -1)
+        denom = max(
+            float(torch.linalg.matrix_norm(hk_s).item()),
+            float(torch.linalg.matrix_norm(hm_s).item()),
         )
-        if error > 1e-4:
+        error = float(torch.linalg.matrix_norm(hm_s - reconstructed_s).item()) / denom
+        if not math.isfinite(error) or error > 1e-4:
             warnings.warn(
                 f"Time-reversal check failed (relative error {error:.3e}); "
                 "Z2 indices are not well-defined.",
@@ -1069,6 +1153,9 @@ def _build_engine(
     bloch_hamiltonian = bloch_hamiltonian.align(-1, row_space)
 
     data = bloch_hamiltonian.data
+    if data.dtype == torch.bool:
+        raise TypeError("bloch_hamiltonian must have numeric dtype, not bool.")
+    require_finite_tensor(data, "bloch_hamiltonian")
     if data.shape[-2] != data.shape[-1]:
         raise ValueError("The Hamiltonian must be square at every momentum.")
     n_bands = int(data.shape[-1])
@@ -1082,7 +1169,8 @@ def _build_engine(
 
     if n_occupied is None:
         n_occupied = n_bands // 2
-    n_occupied = int(n_occupied)
+    if isinstance(n_occupied, bool) or not isinstance(n_occupied, int):
+        raise ValueError(f"n_occupied must be an integer or None, got {n_occupied!r}.")
     if not 0 < n_occupied < n_bands:
         raise ValueError("n_occupied must lie strictly between 0 and n_bands.")
     if n_occupied % 2:
@@ -1152,6 +1240,9 @@ def _build_engine(
                 "inversion band axes must span the Hamiltonian Hilbert space."
             )
         inversion = inversion.align(-2, row_space).align(-1, row_space)
+        if inversion.data.dtype == torch.bool:
+            raise TypeError("inversion must have numeric dtype, not bool.")
+        require_finite_tensor(inversion.data, "inversion")
         if inversion.data.shape[-2:] != (n_bands, n_bands):
             raise ValueError("inversion must match bloch_hamiltonian's rank and shape.")
         inv_coords, _inv_reciprocal = _mesh_coordinates(inversion)
@@ -1449,6 +1540,13 @@ def z2_indices(
     method_name = str(method).lower()
     if method_name not in {"auto", "parity", "wilson", "both"}:
         raise ValueError("method must be 'auto', 'parity', 'wilson', or 'both'.")
+    if isinstance(n_loop, bool) or not isinstance(n_loop, int):
+        raise ValueError(f"n_loop must be an integer, got {n_loop!r}.")
+    if isinstance(n_perp, bool) or not isinstance(n_perp, int):
+        raise ValueError(f"n_perp must be an integer, got {n_perp!r}.")
+    parity_tol = validate_nonneg_finite(parity_tolerance, "parity_tolerance")
+    kramers_tol = validate_nonneg_finite(kramers_tolerance, "kramers_tolerance")
+    gap_tol = validate_nonneg_finite(gap_tolerance, "gap_tolerance")
 
     engine = _build_engine(bloch_hamiltonian, n_occupied, inversion, inversion_center)
     engine.check_time_reversal(stacklevel=2)
@@ -1456,10 +1554,10 @@ def z2_indices(
     wilson_result: Z2WilsonResult | None = None
 
     if method_name in {"parity", "both"}:
-        parity_result = engine.run_parity(parity_tolerance)
+        parity_result = engine.run_parity(parity_tol)
     elif method_name == "auto":
         try:
-            parity_result = engine.run_parity(parity_tolerance)
+            parity_result = engine.run_parity(parity_tol)
         except RuntimeError as exc:
             warnings.warn(
                 f"Parity method unavailable ({exc}). Falling back to Wilson loops.",
@@ -1472,7 +1570,7 @@ def z2_indices(
         or method_name == "both"
         or (method_name == "auto" and parity_result is None)
     ):
-        wilson_result = engine.run_wilson(int(n_loop), int(n_perp), kramers_tolerance)
+        wilson_result = engine.run_wilson(n_loop, n_perp, kramers_tol)
 
     if method_name == "both":
         if parity_result is None or wilson_result is None:
@@ -1505,7 +1603,7 @@ def z2_indices(
         sampled = [chosen["parity"]["direct_gap"], chosen["wilson"]["min_gap"]]
         finite = [gap for gap in sampled if math.isfinite(gap)]
         min_gap = min(finite) if finite else float("nan")
-    if math.isfinite(min_gap) and min_gap <= gap_tolerance:
+    if math.isfinite(min_gap) and min_gap <= gap_tol:
         warnings.warn(
             f"Minimum sampled direct gap is {min_gap:.6e}; the occupied "
             "bundle is not isolated, so its Z2 indices are not well-defined.",

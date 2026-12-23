@@ -76,6 +76,7 @@ from ..geometries.transport import (
     TransportSpec,
     resolve_transport,
 )
+from ..linalg._numerics import require_finite_tensor
 from ..linalg.decompose import eigh
 from ..linalg.tensors import Tensor
 from ..symbolics import HilbertSpace, IndexSpace, MomentumSpace
@@ -408,13 +409,27 @@ def _topology_grid(
         raise TypeError("The second dimension must be a HilbertSpace.")
     if not isinstance(bloch_hamiltonian.dims[2], HilbertSpace):
         raise TypeError("The third dimension must be a HilbertSpace.")
+    if isinstance(gap_tolerance, bool) or not isinstance(gap_tolerance, (int, float)):
+        raise ValueError(
+            f"gap_tolerance must be a non-negative real number, got {gap_tolerance!r}."
+        )
+    gap_tol = float(gap_tolerance)
+    if math.isnan(gap_tol) or gap_tol < 0.0:
+        raise ValueError(
+            f"gap_tolerance must be non-negative and not NaN, got {gap_tolerance!r}."
+        )
 
     data = bloch_hamiltonian.data
+    if data.dtype == torch.bool:
+        raise TypeError("bloch_hamiltonian must have numeric dtype, not bool.")
+    require_finite_tensor(data, "bloch_hamiltonian")
     if data.shape[-2] != data.shape[-1]:
         raise ValueError("The Hamiltonian must be square at every momentum.")
     n_bands = data.shape[-1]
     if n_occupied is None:
         n_occupied = n_bands // 2
+    if isinstance(n_occupied, bool) or not isinstance(n_occupied, int):
+        raise ValueError(f"n_occupied must be an integer or None, got {n_occupied!r}.")
     if not 0 < n_occupied < n_bands:
         raise ValueError("n_occupied must lie strictly between 0 and n_bands.")
 
@@ -429,7 +444,7 @@ def _topology_grid(
     direct_gap = float(
         (energies[..., n_occupied] - energies[..., n_occupied - 1]).min().item()
     )
-    if direct_gap <= gap_tolerance:
+    if not math.isfinite(direct_gap) or direct_gap <= gap_tol:
         warnings.warn(
             f"Minimum direct gap is {direct_gap:.6e}; the occupied bundle is "
             "not isolated, so its topology and quantum geometry are not well-defined.",

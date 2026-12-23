@@ -12,6 +12,7 @@ from qten.geometries.decay import (
     exponential_fit,
     exponential_window,
     minimum_image_vectors,
+    radial_second_moment,
     tail_partition,
     ws_inradius,
 )
@@ -83,3 +84,72 @@ def test_oscillating_3d_exponential_tail_keeps_positive_hybrid_kappa() -> None:
     mask = exponential_window(radii, values, half_cell=60.0, min_radius=2.0)
     assert np.all(radii[mask] >= 2.0)
     assert np.all(radii[mask] <= 0.8 * 60.0)
+
+
+def test_radial_second_moment_large_coordinate_cancellation_resistance() -> None:
+    disp = np.array([[1e9, 1e9 + 1.0]])
+    weights = np.array([1.0, 1.0])
+    assert radial_second_moment(disp, weights) == pytest.approx(0.25, abs=1e-14)
+    # 3D translation invariance
+    disp3 = np.array([[1e8, 1e8 + 1.0, 1e8 + 2.0], [-2e8, -2e8, -2e8], [5e7, 5e7 + 1.0, 5e7 - 1.0]])
+    w3 = np.array([0.2, 0.5, 0.3])
+    shift = np.array([[1e8], [-2e8], [5e7]])
+    assert radial_second_moment(disp3, w3) == pytest.approx(
+        radial_second_moment(disp3 - shift, w3), rel=1e-14, abs=1e-14
+    )
+
+
+def test_ws_inradius_and_minimum_image_on_sheared_bases() -> None:
+    # Sheared 2D basis: equivalent to diag(1.0, 0.5), so shortest lattice vector is 0.5 -> inradius 0.25
+    sheared = np.array([[1.0, 6.0], [0.0, 0.5]])
+    assert ws_inradius(sheared, (1, 1)) == pytest.approx(0.25, abs=1e-14)
+    assert cell_edge(sheared, (1, 1)) == pytest.approx(0.5, abs=1e-14)
+
+    # Unimodular basis invariance on 2D and 3D lattices
+    base3 = np.diag([1.2, 0.8, 1.5])
+    u3 = np.array([[1, 3, -2], [0, 1, 4], [0, 0, 1]], dtype=float)
+    assert ws_inradius(base3 @ u3, (1, 1, 1)) == pytest.approx(
+        ws_inradius(base3, (1, 1, 1)), abs=1e-13
+    )
+
+    # Minimum-image exactness on sheared basis (requires |m| > 1 in original basis)
+    delta = np.array([[0.1, -5.8], [0.9, 1.1]])
+    img = minimum_image_vectors(sheared, delta, (1, 1))
+    # Brute-force reference over wide integer box [-15, 15]^2
+    grid_m = np.stack(
+        np.meshgrid(np.arange(-15, 16), np.arange(-15, 16), indexing="ij"), axis=-1
+    ).reshape(-1, 2)
+    for col in range(delta.shape[1]):
+        cand_cart = sheared @ (delta[:, col : col + 1] + grid_m.T)
+        ref_min = float(np.min(np.sum(cand_cart**2, axis=0)))
+        got_cart = sheared @ img[:, col]
+        got_sq = float(np.dot(got_cart, got_cart))
+        assert got_sq == pytest.approx(ref_min, abs=1e-14)
+
+    # Equal-distance tie preserves centered image
+    tie_delta = np.array([[0.5], [0.0]])
+    tie_img = minimum_image_vectors(np.eye(2), tie_delta, (1, 1))
+    assert tie_img[:, 0] == pytest.approx([0.5, 0.0])
+
+
+def test_exponential_fit_rank_deficient_windows_emit_no_warnings(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    # Single unique radius in fit window -> no linear/hybrid fit, zero warnings
+    radii_one = np.array([1.0, 2.0, 2.0, 2.0, 2.0])
+    vals_one = np.array([1.0, 0.4, 0.35, 0.3, 0.25])
+    fit_one = exponential_fit(radii_one, vals_one, half_cell=5.0)
+    assert fit_one is not None
+    assert "xi" not in fit_one
+    assert "fit_slope" not in fit_one
+    assert len(recwarn) == 0
+
+    # Two unique radii in fit window -> linear/power identifiable, 3-parameter hybrid is None, zero warnings
+    radii_two = np.array([1.0, 2.0, 2.0, 3.0, 3.0])
+    vals_two = np.exp(-0.5 * radii_two)
+    fit_two = exponential_fit(radii_two, vals_two, half_cell=5.0)
+    assert fit_two is not None
+    assert fit_two["xi"] == pytest.approx(2.0, abs=1e-4)
+    assert fit_two["hybrid_beta"] is None
+    assert fit_two["hybrid_kappa"] is None
+    assert len(recwarn) == 0

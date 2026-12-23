@@ -1,4 +1,4 @@
-"""Tests for Phase 3E: Symmetry-aware Wannier gauge localization (Types I-IV),
+"""Tests for symmetry-aware Wannier gauge localization (Types I-IV),
 OrbitalEmbedding & ProjectedTransport covariance, Berry curvature symmetry diagnostics,
 Wilson loop symmetry diagnostics, symmetry eigenvalues, and topological consistency checks.
 
@@ -396,7 +396,7 @@ def test_tr_inversion_berry_selection_rule_wilson_and_fu_kane_parities(
 def test_p0_3_fu_kane_applicability_counterexamples_and_3d_positive_case(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-3 regression: Fu-Kane requires true inversion + Kramers TR (Theta^2 = -I) + strict tol."""
+    """Fu-Kane criterion requires true inversion, Kramers TR (Theta^2 = -I), and strict tolerance."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
 
     # 1. Counterexample: Type-I spinless C2 (no TR, no Kramers), W = I_2 -> [-1, +1] at all 4 TRIMs.
@@ -513,3 +513,185 @@ def test_p0_3_fu_kane_applicability_counterexamples_and_3d_positive_case(
     assert topo_strict.is_consistent is False
     assert topo_strict.fu_kane_applicable is False
     assert topo_strict.fu_kane_parity_product is None
+
+
+def test_berry_curvature_diagnostics_frame_orbital_permutation_and_small_scale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    lat2 = _square_2d(
+        (4, 4),
+        {
+            "A": ImmutableDenseMatrix([[0], [0]]),
+            "B": ImmutableDenseMatrix([[Rational(1, 2)], [0]]),
+        },
+    )
+    k2 = brillouin_zone(lat2.dual)
+    orb2 = HilbertSpace.new([U1Basis.new(lat2.at("A")), U1Basis.new(lat2.at("B"))])
+    orb2_swapped = HilbertSpace.new([U1Basis.new(lat2.at("B")), U1Basis.new(lat2.at("A"))])
+    e_id = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    sg_tr = MagneticSpaceGroup.type_ii(lat2, [_seitz(e_id, (0, 0), lat2)])
+    bound_tr = sg_tr.bind(k2, orb2)
+
+    # 1. Full 2-orbital, 2-band frame has constant projector I -> curvature must be 0
+    # regardless of orbital symbolic ordering (must not be misclassified as 2x2 curvature).
+    w_orig = Tensor(
+        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k2.dim, -1, -1).clone(),
+        dims=(k2, orb2, IndexSpace.linear(2)),
+    )
+    w_perm = w_orig.align(1, orb2_swapped)
+    d_orig = berry_curvature_symmetry_diagnostics(w_orig, bound_tr)
+    d_perm = berry_curvature_symmetry_diagnostics(w_perm, bound_tr)
+    assert float(d_orig.berry_curvature.data.abs().max().item()) < 1e-13
+    assert float(d_perm.berry_curvature.data.abs().max().item()) < 1e-13
+    assert d_orig.is_symmetric is True
+    assert d_perm.is_symmetric is True
+
+    # 2. Small TR-breaking constant antisymmetric curvature 1e-10 * [[0, 1], [-1, 0]]
+    # has true relative residual 2.0 and must NOT be masked by a 1.0 denominator floor.
+    c_mat = 1e-10 * torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.float64)
+    curv_small = Tensor(
+        data=c_mat.unsqueeze(0).expand(k2.dim, -1, -1).clone(),
+        dims=(k2, IndexSpace.linear(2), IndexSpace.linear(2)),
+    )
+    d_small = berry_curvature_symmetry_diagnostics(curv_small, bound_tr, tol=1e-5)
+    assert d_small.is_symmetric is False
+    assert d_small.relative_residual == pytest.approx(2.0, rel=1e-12)
+
+    # 3. Strict caller tol on forbidden-plane violation must not be silently loosened to 1e-4.
+    # For TR-breaking constant curvature 1e-5 * [[0, 1], [-1, 0]], forbidden plane integral is nonzero.
+    c_mid = 1e-5 * torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.float64)
+    curv_mid = Tensor(
+        data=c_mid.unsqueeze(0).expand(k2.dim, -1, -1).clone(),
+        dims=(k2, IndexSpace.linear(2), IndexSpace.linear(2)),
+    )
+    d_forb = berry_curvature_symmetry_diagnostics(
+        curv_mid, bound_tr, tol=10.0, forbidden_tol=1e-7
+    )
+    assert d_forb.forbidden_planes == ((0, 1),)
+    assert d_forb.forbidden_plane_violation > 1e-7
+    assert d_forb.is_symmetric is False
+
+
+def test_wannier_complex_phase_closure_and_magnetic_gauge_covariance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qten.wannier.localization import optimize_gauge, optimize_magnetic_gauge
+    from qten.wannier.spread import overlap_map
+
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    lat2 = _square_2d(
+        (4, 4),
+        {
+            "A": ImmutableDenseMatrix([[Rational(1, 4)], [0]]),
+            "B": ImmutableDenseMatrix([[Rational(3, 4)], [0]]),
+        },
+    )
+    k2 = brillouin_zone(lat2.dual)
+    orb2 = HilbertSpace.new([U1Basis.new(lat2.at("A")), U1Basis.new(lat2.at("B"))])
+    orb2_swapped = HilbertSpace.new([U1Basis.new(lat2.at("B")), U1Basis.new(lat2.at("A"))])
+    n_k = k2.dim
+
+    # 1. overlap_map must not truncate exp(-i b . tau) for float64 coefficients
+    coeff_f64 = Tensor(
+        data=torch.ones((n_k, 1, 1), dtype=torch.float64),
+        dims=(k2, HilbertSpace.new([U1Basis.new(lat2.at("A"))]), IndexSpace.linear(1)),
+    )
+    coeff_c128 = Tensor(data=coeff_f64.data.to(torch.complex128), dims=coeff_f64.dims)
+    b_vecs = np.array([[2.0 * math.pi, 0.0]], dtype=float)
+    pos = np.array([[0.25, 0.0]], dtype=float)  # b . tau = pi / 2 -> exp(-i pi/2) = -i
+    nbrs = np.arange(n_k, dtype=np.int64).reshape(1, -1)
+    ov_f64 = overlap_map(coeff_f64, b_vecs, pos, nbrs)
+    ov_c128 = overlap_map(coeff_c128, b_vecs, pos, nbrs)
+    assert ov_f64.data.dtype == torch.complex128
+    assert complex(ov_f64.data[0, 0, 0, 0].item()) == pytest.approx(-1j, abs=1e-14)
+    assert float((ov_f64.data - ov_c128.data).abs().max().item()) < 1e-14
+
+    # 2. optimize_gauge and optimize_magnetic_gauge preserve complex phase & orthonormality on float64 input
+    e_id = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    c2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 2)
+    sg = MagneticSpaceGroup.type_ii(lat2, [_seitz(e_id, (0, 0), lat2), _seitz(c2, (0, 0), lat2)])
+    bound = sg.bind(k2, orb2)
+
+    q_frac = k2.fractional_coords()
+    kx = 2.0 * math.pi * q_frac[:, 0]
+    ky = 2.0 * math.pi * q_frac[:, 1]
+    theta_k = 0.25 * np.sin(kx) + 0.15 * np.sin(ky)
+    w_real_data = np.zeros((n_k, 2, 2), dtype=np.float64)
+    w_real_data[:, 0, 0] = np.cos(theta_k)
+    w_real_data[:, 0, 1] = -np.sin(theta_k)
+    w_real_data[:, 1, 0] = np.sin(theta_k)
+    w_real_data[:, 1, 1] = np.cos(theta_k)
+    g_f64 = Tensor(data=torch.from_numpy(w_real_data), dims=(k2, orb2, orb2))
+    g_c128 = Tensor(data=torch.from_numpy(w_real_data.astype(np.complex128)), dims=(k2, orb2, orb2))
+    eye2 = torch.eye(2, dtype=torch.complex128).unsqueeze(0)
+
+    out_g_f64, st_g_f64 = optimize_gauge(g_f64, max_iter=5, precondition=False)
+    out_g_c128, st_g_c128 = optimize_gauge(g_c128, max_iter=5, precondition=False)
+    assert out_g_f64.data.dtype == torch.complex128
+    orth_g = float(torch.linalg.matrix_norm(out_g_f64.data.mH @ out_g_f64.data - eye2, ord="fro").amax().item())
+    assert orth_g < 1e-13
+    assert st_g_f64["omega_after"] == pytest.approx(st_g_c128["omega_after"], abs=1e-12)
+
+    # Build a strictly C2+TR symmetric real Bloch frame W(k) = I_2 rotated by even angles
+    ang_even = 0.3 * np.cos(kx) + 0.2 * np.cos(ky)
+    # Using symmetric combinations: u_+ = (1, 1)/sqrt(2), u_- = (1, -1)/sqrt(2)
+    sym_real = np.zeros((n_k, 2, 2), dtype=np.float64)
+    sym_real[:, 0, 0] = np.cos(ang_even)
+    sym_real[:, 1, 1] = np.cos(ang_even)
+    sym_real[:, 0, 1] = np.sin(ang_even)
+    sym_real[:, 1, 0] = -np.sin(ang_even)
+    # Average over C2+TR using symmetric real gauge I_2
+    g_sym_f64 = Tensor(
+        data=torch.eye(2, dtype=torch.float64).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        dims=(k2, orb2, orb2),
+    )
+    g_sym_c128 = Tensor(data=g_sym_f64.data.to(torch.complex128), dims=(k2, orb2, orb2))
+    out_m_f64, st_m_f64 = optimize_magnetic_gauge(g_sym_f64, bound, max_iter=5, precondition=False)
+    out_m_c128, st_m_c128 = optimize_magnetic_gauge(g_sym_c128, bound, max_iter=5, precondition=False)
+    assert out_m_f64.data.dtype == torch.complex128
+    orth_m = float(torch.linalg.matrix_norm(out_m_f64.data.mH @ out_m_f64.data - eye2, ord="fro").amax().item())
+    assert orth_m < 1e-13
+    assert st_m_f64["omega_after"] == pytest.approx(st_m_c128["omega_after"], abs=1e-12)
+
+    # 3. Synchronized orbital + orbital_positions permutation yields identical Wannier centers
+    pos_orig = np.array([[0.25, 0.0], [0.75, 0.0]], dtype=float)
+    pos_swapped = pos_orig[[1, 0]]
+    g_swapped = g_sym_c128.align(1, orb2_swapped)
+    _o1, st_pos1 = optimize_magnetic_gauge(
+        g_sym_c128, bound, orbital_positions=pos_orig, max_iter=5, precondition=False
+    )
+    _o2, st_pos2 = optimize_magnetic_gauge(
+        g_swapped, bound, orbital_positions=pos_swapped, max_iter=5, precondition=False
+    )
+    assert np.allclose(st_pos1["centers"], st_pos2["centers"], atol=1e-12)
+
+    # 4. Permuted coarse_hamiltonian band axes with h4_weight=0.5 yield identical omega_after
+    h_coarse_data = np.zeros((n_k, 2, 2), dtype=np.complex128)
+    h_coarse_data[:, 0, 0] = 0.8 + 0.5 * np.cos(kx)
+    h_coarse_data[:, 1, 1] = -0.6 + 0.4 * np.cos(ky)
+    h_coarse_data[:, 0, 1] = 0.25 * (np.cos(kx) + np.cos(ky))
+    h_coarse_data[:, 1, 0] = h_coarse_data[:, 0, 1].conj()
+    h_coarse = Tensor(data=torch.from_numpy(h_coarse_data), dims=(k2, orb2, orb2))
+    h_coarse_perm = h_coarse.align(1, orb2_swapped).align(2, orb2_swapped)
+    _om1, st_h4_1 = optimize_magnetic_gauge(
+        g_sym_c128, bound, coarse_hamiltonian=h_coarse, h4_weight=0.5, max_iter=5, precondition=False
+    )
+    _om2, st_h4_2 = optimize_magnetic_gauge(
+        g_sym_c128, bound, coarse_hamiltonian=h_coarse_perm, h4_weight=0.5, max_iter=5, precondition=False
+    )
+    assert st_h4_1["omega_after"] == pytest.approx(st_h4_2["omega_after"], abs=1e-12)
+
+    # 5. symmetry_tol rejects negative/NaN and does not silently loosen strict tol to 1e-5
+    for bad_tol in (float("nan"), -1e-6, True):
+        with pytest.raises(ValueError, match="symmetry_tol"):
+            optimize_magnetic_gauge(g_sym_c128, bound, symmetry_tol=bad_tol)
+    # 1-band subspace in 2-orbital space: slightly perturbed out of C2-invariant v_+ subspace (~2e-6)
+    inv_s2 = 1.0 / math.sqrt(2.0)
+    v_sub = torch.tensor([[inv_s2], [inv_s2]], dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone()
+    v_sub[0, 0, 0] += 2e-6
+    v_sub[0, 1, 0] -= 2e-6
+    v_sub[0] = v_sub[0] / torch.linalg.vector_norm(v_sub[0])
+    g_pert = Tensor(data=v_sub, dims=(k2, orb2, IndexSpace.linear(1)))
+    with pytest.raises(ValueError, match="not closed under action"):
+        optimize_magnetic_gauge(g_pert, bound, symmetry_tol=1e-9)

@@ -82,8 +82,13 @@ from ..symbolics import (
     MomentumSpace,
 )
 from ..utils.devices import Device
-from .elements import PointGroupElement, PointGroupOpr
-from .finite import FinitePointGroup, _matrix_key
+from .elements import (
+    PointGroupElement,
+    PointGroupOpr,
+    element_identity_key,
+    is_identity_element,
+)
+from .finite import FinitePointGroup
 
 MagneticGroupType = Literal["I", "II", "III"]
 AntiunitaryClass = Literal["real", "kramers", "non_scalar"]
@@ -230,8 +235,7 @@ def _sympy_vec_to_np_float(vec: sy.MatrixBase, *, tol: float = 1e-10) -> np.ndar
 def _element_key(
     elem: PointGroupElement,
 ) -> tuple[tuple[float, ...], tuple[float, ...] | None]:
-    rot3_key = _matrix_key(elem.rotation3) if elem.rotation3 is not None else None
-    return (_matrix_key(elem.irrep), rot3_key)
+    return element_identity_key(elem)
 
 
 def _mag_elem_key(
@@ -504,9 +508,7 @@ def _order_magnetic_elements(
     unitary: list[MagneticPointElement] = []
     anti: list[MagneticPointElement] = []
     for elem in elements:
-        if not elem.antiunitary and _is_exact_zero_matrix(
-            elem.cartesian_matrix - sy.eye(elem.dim)
-        ):
+        if not elem.antiunitary and is_identity_element(elem.element):
             ident.append(elem)
         elif not elem.antiunitary:
             unitary.append(elem)
@@ -525,16 +527,32 @@ def _close_magnetic_generators(
     first = generators[0]
     axes = first.axes
     spin = first.spin
-    has_rot3 = first.element.rotation3 is not None
+    dim = len(axes)
+    any_rot3 = any(gen.element.rotation3 is not None for gen in generators)
+    all_rot3 = all(gen.element.rotation3 is not None for gen in generators)
+    if any_rot3 and not all_rot3:
+        if dim == 3:
+            generators = tuple(
+                gen
+                if gen.element.rotation3 is not None
+                else MagneticPointElement(
+                    gen.element.with_irrep(
+                        gen.element.irrep, rotation3=gen.element.irrep
+                    ),
+                    antiunitary=gen.antiunitary,
+                )
+                for gen in generators
+            )
+        else:
+            raise ValueError(
+                "All lower-dimensional generators must store rotation3, or none of them."
+            )
+    has_rot3 = any_rot3
     for gen in generators[1:]:
         if gen.axes != axes:
             raise ValueError("All generators must share the same ordered axes.")
         if gen.spin != spin:
             raise ValueError("All generators must share the same spin policy.")
-        if (gen.element.rotation3 is not None) != has_rot3:
-            raise ValueError("All generators must store rotation3, or none of them.")
-
-    dim = len(axes)
     ident_rot3 = sy.ImmutableDenseMatrix.eye(3) if has_rot3 else None
     identity = MagneticPointElement(
         element=PointGroupElement(
@@ -589,7 +607,27 @@ class MagneticPointGroup:
         if self.spin not in {"electron", "trivial"}:
             raise ValueError(f"spin must be 'electron' or 'trivial', got {self.spin!r}.")
         dim = len(self.axes)
-        has_rot3 = self.elements[0].element.rotation3 is not None
+        any_rot3 = any(elem.element.rotation3 is not None for elem in self.elements)
+        all_rot3 = all(elem.element.rotation3 is not None for elem in self.elements)
+        if any_rot3 and not all_rot3:
+            if dim == 3:
+                normalized_elems = tuple(
+                    elem
+                    if elem.element.rotation3 is not None
+                    else MagneticPointElement(
+                        elem.element.with_irrep(
+                            elem.element.irrep, rotation3=elem.element.irrep
+                        ),
+                        antiunitary=elem.antiunitary,
+                    )
+                    for elem in self.elements
+                )
+                object.__setattr__(self, "elements", normalized_elems)
+            else:
+                raise ValueError(
+                    "All lower-dimensional elements must store rotation3, or none of them."
+                )
+        has_rot3 = any_rot3
         seen: dict[
             tuple[tuple[float, ...], tuple[float, ...] | None, bool], MagneticPointElement
         ] = {}
@@ -602,8 +640,6 @@ class MagneticPointGroup:
                 raise ValueError("All elements must share the group's ordered axes.")
             if elem.spin != self.spin:
                 raise ValueError("All elements must share the group's spin policy.")
-            if (elem.element.rotation3 is not None) != has_rot3:
-                raise ValueError("All elements must store rotation3, or none of them.")
             if elem.cartesian_matrix.shape != (dim, dim):
                 raise ValueError("Element matrix shape must match axes dimension.")
             key = _mag_elem_key(elem)
@@ -652,11 +688,8 @@ class MagneticPointGroup:
 
     @property
     def contains_time_reversal(self) -> bool:
-        dim = len(self.axes)
-        eye = sy.eye(dim)
         return any(
-            e.antiunitary and _is_exact_zero_matrix(e.cartesian_matrix - eye)
-            for e in self.elements
+            e.antiunitary and is_identity_element(e.element) for e in self.elements
         )
 
     @property
@@ -670,10 +703,8 @@ class MagneticPointGroup:
     def unitary_point_group(self) -> FinitePointGroup:
         """Return the unitary subgroup :math:`H` as a :class:`FinitePointGroup`."""
         members = self.unitary_subgroup
-        dim = len(self.axes)
-        eye = sy.eye(dim)
         gens = tuple(
-            e.element for e in members if not _is_exact_zero_matrix(e.cartesian_matrix - eye)
+            e.element for e in members if not is_identity_element(e.element)
         )
         if not gens:
             gens = (members[0].element,)

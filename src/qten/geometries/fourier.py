@@ -78,6 +78,7 @@ from ..symbolics import (
     MomentumSpace,
     U1Basis,
     region_hilbert,
+    same_rays,
 )
 from ..linalg.tensors import Tensor
 from ..linalg.tensors import mapping_matrix
@@ -531,14 +532,33 @@ def _k_grid_slots(k_space: MomentumSpace, shape: tuple[int, ...]) -> np.ndarray 
     return linear
 
 
+class _RealSpaceOperatorCache(tuple):
+    """2-tuple ``(transformed, shape)`` tagged with the aligned Bloch ``HilbertSpace``."""
+
+    bloch_space: HilbertSpace
+
+    def __new__(
+        cls,
+        transformed: torch.Tensor,
+        shape: tuple[int, ...],
+        *,
+        bloch_space: HilbertSpace,
+    ) -> "_RealSpaceOperatorCache":
+        obj = super().__new__(cls, (transformed, shape))
+        obj.bloch_space = bloch_space
+        return obj
+
+
 def real_space_operator(
     operator: Tensor,
 ) -> tuple[torch.Tensor, tuple[int, ...]] | None:
     """One ``ifftn`` of a Bloch operator on a positive diagonal PBC mesh.
 
-    Returns ``(p_real, shape)`` with ``p_real`` shaped
-    ``(*shape, B, B)``. A mesh that is not a regular diagonal grid, or whose
-    momenta are not the full set of grid points, returns ``None``.
+    Aligns the column axis onto the row ``HilbertSpace`` before transforming.
+    Returns ``(p_real, shape)`` with ``p_real`` shaped ``(*shape, B, B)`` in
+    the row ``HilbertSpace`` ordering. A mesh that is not a regular diagonal
+    grid, whose momenta are not the full set of grid points, or whose band axes
+    do not span the same rays returns ``None``.
     """
     if operator.rank() != 3:
         return None
@@ -549,12 +569,16 @@ def real_space_operator(
         column_space, HilbertSpace
     ):
         return None
+    if not same_rays(row_space, column_space):
+        return None
     shape = _diagonal_mesh_shape(k_space)
     if shape is None:
         return None
     linear = _k_grid_slots(k_space, shape)
     if linear is None:
         return None
+    if column_space is not row_space and column_space != row_space:
+        operator = operator.align(2, row_space)
     data = operator.data
     if int(data.shape[0]) != int(k_space.dim):
         return None
@@ -568,7 +592,7 @@ def real_space_operator(
         )
         grid = ordered.reshape(*shape, *flat.shape[1:])
     transformed = torch.fft.ifftn(grid, dim=tuple(range(len(shape))))
-    return transformed, shape
+    return _RealSpaceOperatorCache(transformed, shape, bloch_space=row_space)
 
 
 def _phase_matrix(
@@ -597,21 +621,62 @@ def fourier_sandwich(
 ) -> Tensor:
     """``(Rᴴ operator R).mean(dim=0)`` without a dense ``(K, B, R)`` tensor.
 
-    A regular mesh reads the cached or freshly computed ``ifftn``. Any other
-    momentum set multiplies the length-``R`` phase kernel into the two Bloch
-    entries selected by ``b(r)`` and averages over ``k``.
+    Aligns ``operator.dims[2]`` onto ``operator.dims[1]`` (rejecting
+    incompatible band spaces) before applying either the cached/fresh ``ifftn``
+    fast path or the irregular-grid phase kernel fallback.
     """
     if operator.rank() != 3 or not isinstance(operator.dims[0], MomentumSpace):
         raise TypeError(
             "operator must have dims (MomentumSpace, HilbertSpace, HilbertSpace)."
         )
     bloch_space = operator.dims[1]
+    col_space = operator.dims[2]
     if not isinstance(bloch_space, HilbertSpace):
         raise TypeError("operator.dims[1] must be a HilbertSpace.")
+    if not isinstance(col_space, HilbertSpace):
+        raise TypeError("operator.dims[2] must be a HilbertSpace.")
+    if not same_rays(bloch_space, col_space):
+        raise ValueError(
+            "operator row and column HilbertSpaces must span the same rays."
+        )
     k_space = operator.dims[0]
-    bloch_idx, cells = region_bloch_map(bloch_space, region_space)
+    col_was_misaligned = col_space is not bloch_space and col_space != bloch_space
+    if col_was_misaligned:
+        operator = operator.align(2, bloch_space)
+
     count = int(region_space.dim)
-    cache = real_cache if real_cache is not None else real_space_operator(operator)
+    cache_bloch_space = bloch_space
+    cache: tuple[torch.Tensor, tuple[int, ...]] | None
+    if real_cache is not None:
+        if isinstance(real_cache, _RealSpaceOperatorCache):
+            if not same_rays(real_cache.bloch_space, bloch_space):
+                raise ValueError(
+                    "real_cache HilbertSpace does not span the same rays as operator."
+                )
+            cache_bloch_space = real_cache.bloch_space
+            cache = real_cache
+        elif col_was_misaligned:
+            # An untagged external (transformed, shape) tuple cannot certify
+            # whether it was built before or after aligning mismatched columns;
+            # recompute from the aligned operator instead of silently indexing
+            # a stale column ordering.
+            cache = real_space_operator(operator)
+        else:
+            transformed_ext, shape_ext = real_cache
+            if tuple(transformed_ext.shape[: len(shape_ext)]) != tuple(shape_ext) or (
+                tuple(transformed_ext.shape[len(shape_ext) :])
+                != (int(bloch_space.dim), int(bloch_space.dim))
+            ):
+                raise ValueError(
+                    "real_cache tensor shape does not match (shape, B, B)."
+                )
+            cache = real_cache
+    else:
+        cache = real_space_operator(operator)
+
+    bloch_idx, cells = region_bloch_map(
+        cache_bloch_space if cache is not None else bloch_space, region_space
+    )
     if count == 0:
         values = operator.data.new_zeros((0, 0))
     elif cache is not None:
@@ -656,8 +721,12 @@ def fourier_restrict_columns(columns: Tensor, region_space: HilbertSpace) -> Ten
     kernel = _phase_matrix(k_space, region_space, device=columns.device)
     rows = torch.as_tensor(bloch_idx, dtype=torch.long, device=columns.data.device)
     picked = columns.data.index_select(1, rows.to(columns.data.device))
-    phase = kernel.conj().to(device=picked.device, dtype=picked.dtype)
-    data = phase.unsqueeze(-1) * picked
+    if picked.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.complex64):
+        out_dtype = torch.complex64
+    else:
+        out_dtype = torch.complex128
+    phase = kernel.conj().to(device=picked.device, dtype=out_dtype)
+    data = phase.unsqueeze(-1) * picked.to(dtype=out_dtype)
     return Tensor(data=data, dims=(k_space, region_space, columns.dims[2]))
 
 

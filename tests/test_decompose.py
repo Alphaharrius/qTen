@@ -342,3 +342,91 @@ def testbatched_cpu_linalg_skips_gradients_and_non_cpu():
             assert out is data
     finally:
         torch.set_num_threads(previous)
+
+
+def test_matrix_exp_symbolic_covariance_identities_and_validation():
+    from qten.linalg.decompose import matrix_exp
+
+    orb = _space("exp_orb", 2)
+    orb_swapped = orb[[1, 0]]
+
+    # Diagonal analytic counterexample under swapped column basis
+    a_common = Tensor(
+        data=torch.diag(torch.tensor([1.0, -1.0], dtype=torch.float64)),
+        dims=(orb, orb),
+    )
+    a_swapped = a_common.align(-1, orb_swapped)
+    exp_ref = matrix_exp(a_common)
+    exp_swapped = matrix_exp(a_swapped)
+    assert exp_swapped.dims == (orb, orb_swapped)
+    assert torch.allclose(
+        exp_swapped.align(-1, orb).data,
+        exp_ref.data,
+        atol=1e-14,
+        rtol=1e-14,
+    )
+
+    # Randomized independent row, column, and batch permutations + identities
+    rng = torch.Generator().manual_seed(2026)
+    batch = _space("exp_k", 5)
+    batch_perm = batch[[3, 0, 4, 1, 2]]
+    orb4 = _space("exp_orb4", 4)
+    row_perm = orb4[[2, 0, 3, 1]]
+    col_perm = orb4[[1, 3, 0, 2]]
+
+    a_raw = torch.randn(5, 4, 4, dtype=torch.float64, generator=rng) * 0.4
+    a_t = Tensor(data=a_raw, dims=(batch, orb4, orb4))
+    a_p = a_t.align(0, batch_perm).align(-2, row_perm).align(-1, col_perm)
+
+    ea_ref = matrix_exp(a_t)
+    ea_p = matrix_exp(a_p)
+    assert ea_p.dims == a_p.dims
+    assert torch.allclose(
+        ea_p.align(0, batch).align(-2, orb4).align(-1, orb4).data,
+        ea_ref.data,
+        atol=1e-13,
+        rtol=1e-13,
+    )
+
+    # Identity: exp(A) @ exp(-A) == I under permuted symbolic bases
+    neg_a_p = Tensor(data=-a_p.data, dims=a_p.dims)
+    prod = (matrix_exp(a_p) @ matrix_exp(neg_a_p)).align(0, batch).align(-2, orb4).align(-1, orb4)
+    eye4 = torch.eye(4, dtype=torch.float64).expand(5, 4, 4)
+    assert torch.allclose(prod.data, eye4, atol=1e-13, rtol=1e-13)
+
+    # Unitarity of exp(-i t H) for Hermitian H under permuted symbolic bases
+    h_raw = torch.complex(
+        torch.randn(5, 4, 4, dtype=torch.float64, generator=rng),
+        torch.randn(5, 4, 4, dtype=torch.float64, generator=rng),
+    )
+    h_herm = 0.5 * (h_raw + h_raw.mH)
+    h_t = Tensor(data=h_herm, dims=(batch, orb4, orb4))
+    h_p = h_t.align(0, batch_perm).align(-2, row_perm).align(-1, col_perm)
+    u_p = matrix_exp(Tensor(data=-1j * 0.75 * h_p.data, dims=h_p.dims))
+    u_unit = u_p.h(-2, -1) @ u_p
+    eye4_c = torch.eye(4, dtype=torch.complex128).expand(5, 4, 4)
+    assert torch.allclose(u_unit.data, eye4_c, atol=1e-13, rtol=1e-13)
+
+    # Integer promotion, boolean rejection, non-finite rejection
+    a_int = Tensor(
+        data=torch.tensor([[0, 1], [0, 0]], dtype=torch.int64),
+        dims=(orb, orb),
+    )
+    exp_int = matrix_exp(a_int)
+    assert exp_int.data.dtype == torch.float64
+    assert torch.allclose(
+        exp_int.data,
+        torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=torch.float64),
+        atol=1e-14,
+    )
+
+    a_bool = Tensor(data=torch.eye(2, dtype=torch.bool), dims=(orb, orb))
+    with pytest.raises(TypeError, match="boolean"):
+        matrix_exp(a_bool)
+
+    a_nan = Tensor(
+        data=torch.tensor([[float("nan"), 0.0], [0.0, 1.0]], dtype=torch.float64),
+        dims=(orb, orb),
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        matrix_exp(a_nan)

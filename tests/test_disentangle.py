@@ -23,14 +23,18 @@ from qten.linalg.tensors import Tensor
 from qten.symbolics.hilbert_space import HilbertSpace, U1Basis
 from qten.symbolics.state_space import IndexSpace, MomentumSpace, brillouin_zone
 from qten.wannier import (
+    DisentangleStep,
     NeighborStencil,
     build_neighbor_stencil,
     disentangle_subspace,
     gauge_invariant_spread,
 )
-from qten._disentangle import (
-    _apply_psd_preconditioner,
+from qten.wannier._constraints import (
     _bind_transport_and_phases,
+    _post_cast_gate_ok,
+    _resolve_stencil_and_transport,
+)
+from qten.wannier._objective import (
     _eval_m_tot_and_omega,
     _eval_m_tot_and_omega_comp,
     _eval_omega_and_grad,
@@ -39,12 +43,13 @@ from qten._disentangle import (
     _grassmann_retract_polar,
     _pair_adjoint_edges,
     _polar_align_frame,
-    _post_cast_gate_ok,
     _precompute_complement_bias,
     _precompute_frozen_frozen_overlap,
     _precompute_frozen_operator,
+)
+from qten.wannier._preconditioner import (
+    _apply_psd_preconditioner,
     _prepare_psd_preconditioner,
-    _resolve_stencil_and_transport,
 )
 
 
@@ -962,7 +967,7 @@ def test_post_cast_final_acceptance_and_grad_honesty(monkeypatch: pytest.MonkeyP
         assert res["stop_reason"] != "grad_tol" or res["final_grad_norm"] <= 1e-12
 
     # Force a post-cast gate failure end-to-end and verify full rollback contract
-    monkeypatch.setattr("qten._disentangle._post_cast_gate_ok", lambda **_kw: False)
+    monkeypatch.setattr("qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False)
     r_rb = disentangle_subspace(
         outer,
         initial_frame=init,
@@ -2017,8 +2022,8 @@ def test_preconditioner_null_semantics_and_rollback_split(
         dims=(k_space, orbs, IndexSpace.linear(1)),
     )
     d_unit = Tensor(data=torch.ones((n_k, 2), dtype=torch.float64), dims=(k_space, outer.dims[2]))
-    monkeypatch.setattr("qten._disentangle._apply_psd_preconditioner", _fake_apply)
-    monkeypatch.setattr("qten._disentangle._post_cast_gate_ok", lambda **_kw: False)
+    monkeypatch.setattr("qten.wannier.disentangle._apply_psd_preconditioner", _fake_apply)
+    monkeypatch.setattr("qten.wannier.disentangle._post_cast_gate_ok", lambda **_kw: False)
     r_rb = disentangle_subspace(
         outer,
         initial_frame=init_big,
@@ -2247,7 +2252,7 @@ def test_complement_near_singular_and_singular_gauge_covariance(
             arr[k_i, 2, 1] = 1.0
         return Tensor(data=torch.tensor(arr, dtype=torch.float64), dims=(k_space, orbs, IndexSpace.linear(2)))
 
-    # P0-A: ill-conditioned overlap (sigma_min ~ 1.5e-6) under U(2) rotation
+    # Ill-conditioned overlap (sigma_min ~ 1.5e-6) under U(2) rotation
     init_a = _make_init((0.0, 1.4014314174806066, 1.4014314174806066))
     ang = 0.6
     rot_2 = torch.tensor(
@@ -2294,7 +2299,7 @@ def test_complement_near_singular_and_singular_gauge_covariance(
     orth_e = float(torch.linalg.matrix_norm(torch.matmul(aligned.mH, aligned) - eye2, ord="fro").amax().item())
     assert orth_e < 1e-14
 
-    # P0-B: singular overlap sign-flip covariance Y_0 vs -Y_0 across all representations
+    # Singular overlap sign-flip covariance Y_0 vs -Y_0 across all representations
     init_b = _make_init((0.0, 1.401431, 1.401431))
     init_b_neg = Tensor(data=-init_b.data, dims=init_b.dims)
     for rep in ("primal", "auto", "complement"):
@@ -2463,3 +2468,264 @@ def test_preconditioner_subnormal_complex_and_json_finite_telemetry(
     assert res_nf["stop_reason"] == "no_free_dimensions"
     assert res_nf["preconditioner_scale"] == 0.0
     assert res_nf["normalized_last_accepted_step"] is None
+
+
+def test_disentangle_on_step_and_snapshot_frame_contracts() -> None:
+    """Verify public DisentangleStep telemetry, detached clones, and zero-snapshot mode."""
+    import pickle
+
+    from qten.pointgroups.residuals import mesh_fractional_rows as pg_mesh_rows
+    from qten.symbolics.state_space import mesh_fractional_rows as sym_mesh_rows
+
+    assert pg_mesh_rows is sym_mesh_rows
+
+    _lat, k_space, orbs = _setup_lattice((4, 4), n_orb_per_site=2)
+    stencil = build_neighbor_stencil(k_space, orbs, scheme="shortest_shell", transport="periodic")
+    # Legacy pickle compatibility for NeighborStencil exposed via qten.wannier
+    rt_stencil = pickle.loads(pickle.dumps(stencil))
+    assert np.array_equal(rt_stencil.neighbors, stencil.neighbors)
+    assert np.allclose(rt_stencil.weights, stencil.weights)
+
+    n_k = len(k_space)
+    n_orb = len(orbs)
+    rng = np.random.default_rng(202605)
+    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(size=(n_k, n_orb, n_orb))
+    q_full, _ = np.linalg.qr(raw)
+    outer = Tensor(
+        data=torch.tensor(q_full[:, :, :3], dtype=torch.complex128),
+        dims=(k_space, orbs, IndexSpace.linear(3)),
+    )
+    init_primal = Tensor(
+        data=torch.tensor(q_full[:, :, :1], dtype=torch.complex128),
+        dims=(k_space, orbs, IndexSpace.linear(1)),
+    )
+    init_comp = Tensor(
+        data=torch.tensor(q_full[:, :, :2], dtype=torch.complex128),
+        dims=(k_space, orbs, IndexSpace.linear(2)),
+    )
+
+    for method in ("grassmann", "fixed_point"):
+        for rep, init_f in (("primal", init_primal), ("complement", init_comp)):
+            ref = disentangle_subspace(
+                outer,
+                initial_frame=init_f,
+                stencil=stencil,
+                transport="periodic",
+                method=method,
+                representation=rep,
+                max_iter=4,
+            )
+            assert ref["accepted_steps"] > 0
+
+            # 1. Default snapshot_frame=False emits scalar-only DisentangleStep with zero clones
+            events_scalar: list[DisentangleStep] = []
+            res_scalar = disentangle_subspace(
+                outer,
+                initial_frame=init_f,
+                stencil=stencil,
+                transport="periodic",
+                method=method,
+                representation=rep,
+                max_iter=4,
+                on_step=events_scalar.append,
+            )
+            assert len(events_scalar) == res_scalar["accepted_steps"]
+            assert [ev.iteration for ev in events_scalar] == list(
+                range(1, res_scalar["accepted_steps"] + 1)
+            )
+            assert all(ev.method == method for ev in events_scalar)
+            assert all(ev.representation == rep for ev in events_scalar)
+            assert all(ev.subspace is None and ev.reduced_state is None for ev in events_scalar)
+            if method == "grassmann":
+                assert all(
+                    ev.step_size is not None
+                    and ev.step_size > 0.0
+                    and ev.normalized_step_size is not None
+                    and ev.normalized_step_size > 0.0
+                    and ev.mixing is None
+                    for ev in events_scalar
+                )
+            else:
+                assert all(
+                    ev.step_size is None
+                    and ev.normalized_step_size is None
+                    and ev.mixing == pytest.approx(0.5)
+                    and ev.backtracks == 0
+                    for ev in events_scalar
+                )
+            assert [ev.omega_i for ev in events_scalar] == list(
+                res_scalar["omega_i_history"][1:]
+            )
+            assert torch.equal(res_scalar["subspace"].data, ref["subspace"].data)
+
+            # 2. snapshot_frame="reduced" gives detached clone; caller mutation cannot corrupt solver
+            events_red: list[DisentangleStep] = []
+
+            def _obs_red(ev: DisentangleStep, _buf: list[DisentangleStep] = events_red) -> None:
+                assert ev.subspace is None
+                assert isinstance(ev.reduced_state, Tensor)
+                ev.reduced_state.data.zero_()
+                _buf.append(ev)
+
+            res_red = disentangle_subspace(
+                outer,
+                initial_frame=init_f,
+                stencil=stencil,
+                transport="periodic",
+                method=method,
+                representation=rep,
+                max_iter=4,
+                on_step=_obs_red,
+                snapshot_frame="reduced",
+            )
+            assert len(events_red) == res_red["accepted_steps"]
+            assert torch.equal(res_red["subspace"].data, ref["subspace"].data)
+
+            # 3. snapshot_frame=True ("full") gives orthonormal full subspace + reduced detached clones
+            events_full: list[DisentangleStep] = []
+
+            def _obs_full(ev: DisentangleStep, _buf: list[DisentangleStep] = events_full) -> None:
+                assert isinstance(ev.reduced_state, Tensor)
+                assert isinstance(ev.subspace, Tensor)
+                assert ev.subspace.shape == init_f.shape
+                gram = torch.matmul(ev.subspace.data.mH, ev.subspace.data)
+                eye = torch.eye(init_f.shape[-1], dtype=gram.dtype)
+                assert float((gram - eye).abs().amax().item()) < 1e-10
+                ev.reduced_state.data.fill_(999.0)
+                ev.subspace.data.fill_(-999.0)
+                _buf.append(ev)
+
+            res_full = disentangle_subspace(
+                outer,
+                initial_frame=init_f,
+                stencil=stencil,
+                transport="periodic",
+                method=method,
+                representation=rep,
+                max_iter=4,
+                on_step=_obs_full,
+                snapshot_frame=True,
+            )
+            assert len(events_full) == res_full["accepted_steps"]
+            assert torch.equal(res_full["subspace"].data, ref["subspace"].data)
+
+    # 4. Invalid on_step / snapshot_frame arguments are rejected explicitly
+    with pytest.raises(TypeError, match="on_step"):
+        disentangle_subspace(
+            outer,
+            initial_frame=init_primal,
+            stencil=stencil,
+            transport="periodic",
+            on_step="not_callable",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="snapshot_frame"):
+        disentangle_subspace(
+            outer,
+            initial_frame=init_primal,
+            stencil=stencil,
+            transport="periodic",
+            snapshot_frame="invalid",  # type: ignore[arg-type]
+        )
+
+    # 5. Extreme PSD preconditioner scaling (D = 1e-170 * I): physical step overflows float64
+    #    so observer must report step_size=None (never 0.0) with finite normalized_step_size > 0.
+    d_tiny = Tensor(
+        data=torch.full((n_k, 3), 1e-170, dtype=torch.float64),
+        dims=(k_space, outer.dims[2]),
+    )
+    events_extreme: list[DisentangleStep] = []
+    res_extreme = disentangle_subspace(
+        outer,
+        initial_frame=init_primal,
+        stencil=stencil,
+        transport="periodic",
+        method="grassmann",
+        preconditioner=d_tiny,
+        max_iter=4,
+        on_step=events_extreme.append,
+    )
+    assert res_extreme["accepted_steps"] == 4
+    assert res_extreme["last_accepted_step"] is None
+    assert res_extreme["normalized_last_accepted_step"] is not None
+    assert len(events_extreme) == 4
+    for ev in events_extreme:
+        assert ev.method == "grassmann"
+        assert ev.step_size is None
+        assert ev.normalized_step_size is not None
+        assert math.isfinite(ev.normalized_step_size) and ev.normalized_step_size > 0.0
+        assert ev.mixing is None
+    assert events_extreme[-1].omega_i < events_extreme[0].omega_i
+    assert events_extreme[-1].normalized_step_size == pytest.approx(
+        res_extreme["normalized_last_accepted_step"]
+    )
+
+
+def test_disentangle_symmetric_on_step_and_shared_core() -> None:
+    """Verify disentangle_subspace_symmetric emits DisentangleStep events with detached clones."""
+    from qten.pointgroups import bind_symmetry, pointgroup
+    from qten.symbolics.state_space import mesh_fractional_rows
+    from qten.wannier import disentangle_subspace_symmetric
+
+    lat = Lattice(
+        basis=ImmutableDenseMatrix.eye(2),
+        shape=(4, 4),
+        unit_cell={"A": ImmutableDenseMatrix([0, 0])},
+    )
+    k_space = brillouin_zone(lat.dual)
+    o0 = Offset(ImmutableDenseMatrix([0, 0]), lat)
+    orbs = HilbertSpace.new([U1Basis.new(o0, i) for i in range(4)])
+    grp = pointgroup("C2", plane="xy", spin="trivial")
+    action = bind_symmetry(grp, k_space, orbs, fixpoint=o0)
+
+    # Build a smooth k-dependent C2-equivariant 2-band initial frame inside the 4-band orbital space
+    n_k = len(k_space)
+    k_frac = mesh_fractional_rows(k_space)
+    theta = 0.6 * np.cos(2.0 * np.pi * k_frac[:, 0]) + 0.4 * np.cos(2.0 * np.pi * k_frac[:, 1])
+    phi = 0.5 * np.cos(2.0 * np.pi * (k_frac[:, 0] + k_frac[:, 1]))
+    init_arr = np.zeros((n_k, 4, 2), dtype=np.complex128)
+    init_arr[:, 0, 0] = np.cos(theta)
+    init_arr[:, 2, 0] = np.sin(theta)
+    init_arr[:, 1, 1] = np.cos(phi)
+    init_arr[:, 3, 1] = np.sin(phi)
+
+    outer = Tensor(
+        data=torch.eye(4, dtype=torch.complex128).unsqueeze(0).expand(n_k, 4, 4).clone(),
+        dims=(k_space, orbs, IndexSpace.linear(4)),
+    )
+    init = Tensor(
+        data=torch.tensor(init_arr, dtype=torch.complex128),
+        dims=(k_space, orbs, IndexSpace.linear(2)),
+    )
+
+    events: list[DisentangleStep] = []
+
+    def _obs(ev: DisentangleStep) -> None:
+        assert ev.method == "symmetric_grassmann"
+        assert ev.representation == "primal"
+        assert ev.step_size is not None and ev.step_size > 0.0
+        assert ev.normalized_step_size == pytest.approx(ev.step_size)
+        assert ev.mixing is None
+        assert isinstance(ev.reduced_state, Tensor)
+        assert isinstance(ev.subspace, Tensor)
+        ev.reduced_state.data.zero_()
+        ev.subspace.data.zero_()
+        events.append(ev)
+
+    ref = disentangle_subspace_symmetric(
+        outer, init, action, transport="periodic", max_iter=5, grad_tol=1e-12
+    )
+    got = disentangle_subspace_symmetric(
+        outer,
+        init,
+        action,
+        transport="periodic",
+        max_iter=5,
+        grad_tol=1e-12,
+        on_step=_obs,
+        snapshot_frame=True,
+    )
+    assert ref["accepted_steps"] > 0
+    assert len(events) == got["accepted_steps"]
+    assert got["omega_i_after"] < got["omega_i_before"]
+    assert got["max_symmetry_residual"] < 1e-12
+    assert torch.equal(got["subspace"].data, ref["subspace"].data)

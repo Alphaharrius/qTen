@@ -324,3 +324,139 @@ def test_hermitize_diagonal_shift_trace_traceless_and_isfinite(
     i8_prom = diagonal_shift(i8_max, 1.0)
     assert i8_prom.data.dtype == torch.float64
     assert float(i8_prom.data.item()) == 128.0
+
+
+def test_solve_extreme_scales_autograd_and_symbolic_covariance():
+    orb = _space("solve_orb", 3)
+    orb_perm = orb[[2, 0, 1]]
+    rhs_sp = _space("solve_rhs", 2)
+    b_sp = _space("solve_b", 4)
+    b_perm = b_sp[[3, 1, 0, 2]]
+
+    # 1. Subnormal and huge scales on float64 and complex128
+    for dtype in (torch.float64, torch.complex128):
+        eye3 = torch.eye(3, dtype=dtype)
+        for scale in (1e-310, 1e-200, 1.0, 1e200):
+            a_t = Tensor(data=scale * eye3, dims=(orb, orb))
+            b_t = Tensor(data=scale * eye3, dims=(orb, orb))
+            x_t = solve(a_t, b_t)
+            assert x_t.data.dtype == dtype
+            assert bool(torch.isfinite(x_t.data).all().item())
+            assert torch.allclose(x_t.data, eye3, atol=1e-14, rtol=1e-14)
+
+    # 2. Mixed-scale batch + chunked vs unchunked equivalence
+    scales = torch.tensor([1e-310, 1e-200, 1.0, 1e200], dtype=torch.float64)
+    rng = torch.Generator().manual_seed(17)
+    base_a = torch.randn(4, 3, 3, dtype=torch.float64, generator=rng) + 3.0 * torch.eye(
+        3, dtype=torch.float64
+    )
+    base_x = torch.randn(4, 3, 2, dtype=torch.float64, generator=rng)
+    base_b = torch.matmul(base_a, base_x)
+    a_mix = Tensor(data=base_a * scales[:, None, None], dims=(b_sp, orb, orb))
+    b_mix = Tensor(data=base_b * scales[:, None, None], dims=(b_sp, orb, rhs_sp))
+    x_full = solve(a_mix, b_mix)
+    x_chunk = solve(a_mix, b_mix, chunk_size=1)
+    assert torch.allclose(x_full.data, base_x, atol=1e-12, rtol=1e-12)
+    assert torch.allclose(x_chunk.data, x_full.data, atol=1e-15, rtol=0.0)
+
+    # 3. Autograd gradients match analytical derivatives (-A^{-1} X, A^{-1})
+    a_g_raw = (
+        torch.tensor([[2.0, 0.5, 0.0], [0.5, 3.0, -0.2], [0.0, -0.2, 1.5]], dtype=torch.float64)
+        .requires_grad_(True)
+    )
+    b_g_raw = torch.tensor([[1.0, -2.0], [0.5, 1.5], [-1.0, 0.2]], dtype=torch.float64).requires_grad_(True)
+    x_g = solve(Tensor(data=a_g_raw, dims=(orb, orb)), Tensor(data=b_g_raw, dims=(orb, rhs_sp)))
+    loss = (x_g.data * x_g.data).sum()
+    loss.backward()
+    x_ref = torch.linalg.solve(a_g_raw.detach(), b_g_raw.detach())
+    dl_dx = 2.0 * x_ref
+    expected_grad_b = torch.linalg.solve(a_g_raw.detach().T, dl_dx)
+    expected_grad_a = -expected_grad_b @ x_ref.T
+    assert a_g_raw.grad is not None and b_g_raw.grad is not None
+    assert torch.allclose(b_g_raw.grad, expected_grad_b, atol=1e-13, rtol=1e-13)
+    assert torch.allclose(a_g_raw.grad, expected_grad_a, atol=1e-13, rtol=1e-13)
+
+    # 4. Symbolic row/batch permutation covariance against reference
+    a_ref_t = Tensor(data=base_a, dims=(b_sp, orb, orb))
+    b_ref_t = Tensor(data=base_b, dims=(b_sp, orb, rhs_sp))
+    a_perm_t = a_ref_t.align(0, b_perm).align(-2, orb_perm)
+    b_perm_t = b_ref_t.align(0, b_perm)
+    x_perm = solve(a_perm_t, b_perm_t).align(0, b_sp)
+    assert torch.allclose(x_perm.data, base_x, atol=1e-13, rtol=1e-13)
+
+
+def test_solve_zero_rhs_autograd_and_mixed_scale_rhs():
+    o2 = _space("solve_z_o2", 2)
+    b2 = _space("solve_z_b2", 2)
+
+    # 1. Exact gradient d(sum X)/dB == A^{-T} @ 1 when B == 0 (real and complex)
+    a_id = torch.eye(2, dtype=torch.float64, requires_grad=True)
+    b_zero = torch.zeros((2, 2), dtype=torch.float64, requires_grad=True)
+    x_zero = solve(Tensor(data=a_id, dims=(o2, o2)), Tensor(data=b_zero, dims=(o2, o2)))
+    x_zero.data.sum().backward()
+    assert b_zero.grad is not None
+    assert torch.allclose(b_zero.grad, torch.ones((2, 2), dtype=torch.float64), atol=1e-14)
+    assert a_id.grad is not None
+    assert torch.allclose(a_id.grad, torch.zeros((2, 2), dtype=torch.float64), atol=1e-14)
+
+    # 2. torch.autograd.gradcheck on zero RHS, partial-batch zero RHS, and complex RHS
+    a_mat = torch.tensor([[2.0, 0.3], [-0.4, 1.7]], dtype=torch.float64, requires_grad=True)
+    b_z = torch.zeros((2, 2), dtype=torch.float64, requires_grad=True)
+    assert torch.autograd.gradcheck(
+        lambda aa, bb: solve(Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))).data,
+        (a_mat, b_z),
+    )
+
+    a_batch = torch.stack(
+        [
+            torch.tensor([[2.0, 0.3], [-0.4, 1.7]], dtype=torch.float64),
+            torch.tensor([[1.5, -0.2], [0.1, 2.2]], dtype=torch.float64),
+        ]
+    ).requires_grad_(True)
+    b_part_zero = torch.stack(
+        [
+            torch.zeros((2, 2), dtype=torch.float64),
+            torch.tensor([[1.0, -0.5], [0.2, 0.8]], dtype=torch.float64),
+        ]
+    ).requires_grad_(True)
+    assert torch.autograd.gradcheck(
+        lambda aa, bb: solve(
+            Tensor(data=aa, dims=(b2, o2, o2)), Tensor(data=bb, dims=(b2, o2, o2))
+        ).data,
+        (a_batch, b_part_zero),
+    )
+
+    a_c = torch.tensor(
+        [[2.0 + 0.1j, 0.3 - 0.2j], [-0.4 + 0.1j, 1.7 - 0.3j]],
+        dtype=torch.complex128,
+        requires_grad=True,
+    )
+    b_c = torch.zeros((2, 2), dtype=torch.complex128, requires_grad=True)
+    assert torch.autograd.gradcheck(
+        lambda aa, bb: solve(Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))).data,
+        (a_c, b_c),
+    )
+
+    # 3. Mixed-scale RHS in a single matrix AND in a single column
+    eye2 = torch.eye(2, dtype=torch.float64)
+    b_diag_mix = torch.diag(torch.tensor([1e200, 1e-200], dtype=torch.float64))
+    x_diag_mix = solve(
+        Tensor(data=eye2, dims=(o2, o2)), Tensor(data=b_diag_mix, dims=(o2, o2))
+    )
+    assert float(x_diag_mix.data[0, 0].item()) == pytest.approx(1e200, rel=1e-14)
+    assert float(x_diag_mix.data[1, 1].item()) == pytest.approx(1e-200, rel=1e-14)
+
+    b_col_mix = torch.tensor([[1e200], [1e-200]], dtype=torch.float64)
+    x_col_mix = solve(
+        Tensor(data=eye2, dims=(o2, o2)), Tensor(data=b_col_mix, dims=(o2, _space("c1", 1)))
+    )
+    assert float(x_col_mix.data[0, 0].item()) == pytest.approx(1e200, rel=1e-14)
+    assert float(x_col_mix.data[1, 0].item()) == pytest.approx(1e-200, rel=1e-14)
+
+    # 4. Extreme-scale A with mixed subnormal columns
+    b_sub_mix = torch.diag(torch.tensor([1e-310, 1e-300], dtype=torch.float64))
+    x_sub_mix = solve(
+        Tensor(data=1e-310 * eye2, dims=(o2, o2)), Tensor(data=b_sub_mix, dims=(o2, o2))
+    )
+    assert float(x_sub_mix.data[0, 0].item()) == pytest.approx(1.0, rel=1e-12)
+    assert float(x_sub_mix.data[1, 1].item()) == pytest.approx(1e10, rel=1e-12)

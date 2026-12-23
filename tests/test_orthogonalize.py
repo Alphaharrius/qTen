@@ -301,3 +301,138 @@ def test_lowdin_join_enforces_rank_tolerance_and_validated_fast_path_limits():
     assert (
         float(torch.linalg.matrix_norm(w_diag.data.mH @ w_diag.data - eye2).item()) < 1e-14
     )
+
+
+def test_lowdin_validation_zero_matrix_and_extreme_scales():
+    row_sp = _space("row_ext", 2)
+    col_sp = _space("col_ext", 2)
+    c1 = _space("col_ext_a", 1)
+    c2 = _space("col_ext_b", 1)
+    eye2 = torch.eye(2, dtype=torch.float64)
+
+    # 1. Zero matrix rejected on svd, eigh, and lowdin_join (even with rank_tolerance=0)
+    zero_t = Tensor(data=torch.zeros((2, 2), dtype=torch.float64), dims=(row_sp, col_sp))
+    for method in ("svd", "eigh"):
+        with pytest.raises(RuntimeError, match="linearly dependent columns"):
+            lowdin_orthonormalize(zero_t, rank_tolerance=0.0, method=method)
+        for bad_tol in (float("nan"), float("inf"), -1e-6, True):
+            with pytest.raises(ValueError):
+                lowdin_orthonormalize(zero_t, rank_tolerance=bad_tol, method=method)
+
+    z1 = Tensor(data=torch.zeros((2, 1), dtype=torch.float64), dims=(row_sp, c1))
+    z2 = Tensor(data=torch.zeros((2, 1), dtype=torch.float64), dims=(row_sp, c2))
+    with pytest.raises(RuntimeError, match="linearly dependent columns"):
+        lowdin_join(z1, z2, rank_tolerance=0.0)
+    for bad_tol in (float("nan"), float("inf"), -1.0, True):
+        with pytest.raises(ValueError):
+            lowdin_join(z1, z2, rank_tolerance=bad_tol)
+        with pytest.raises(ValueError):
+            lowdin_join(z1, z2, diag_tol=bad_tol)
+    for bad_btol in (float("nan"), float("inf"), 0.0, -0.1, True):
+        with pytest.raises(ValueError):
+            lowdin_join(z1, z2, block_tol=bad_btol)
+
+    # 2. Non-finite inputs and boolean dtype rejected
+    nan_t = Tensor(
+        data=torch.tensor([[1.0, float("nan")], [0.0, 1.0]], dtype=torch.float64),
+        dims=(row_sp, col_sp),
+    )
+    for method in ("svd", "eigh"):
+        with pytest.raises(ValueError, match="non-finite"):
+            lowdin_orthonormalize(nan_t, method=method)
+    with pytest.raises(ValueError, match="non-finite"):
+        lowdin_join(
+            Tensor(data=nan_t.data[:, 1:], dims=(row_sp, c1)),
+            Tensor(data=eye2[:, :1], dims=(row_sp, c2)),
+        )
+    with pytest.raises(ValueError, match="non-finite"):
+        lowdin_join(
+            Tensor(data=eye2[:, :1], dims=(row_sp, c1)),
+            Tensor(data=nan_t.data[:, 1:], dims=(row_sp, c2)),
+        )
+
+    bool_t = Tensor(data=torch.eye(2, dtype=torch.bool), dims=(row_sp, col_sp))
+    for method in ("svd", "eigh"):
+        with pytest.raises(TypeError, match="boolean"):
+            lowdin_orthonormalize(bool_t, method=method)
+    with pytest.raises(TypeError, match="boolean"):
+        lowdin_join(
+            Tensor(data=bool_t.data[:, :1], dims=(row_sp, c1)),
+            Tensor(data=bool_t.data[:, 1:], dims=(row_sp, c2)),
+        )
+
+    # 3. Integer inputs promote cleanly to float64
+    int_t = Tensor(data=torch.eye(2, dtype=torch.int64) * 3, dims=(row_sp, col_sp))
+    for method in ("svd", "eigh"):
+        res_int = lowdin_orthonormalize(int_t, method=method)
+        assert res_int.data.dtype == torch.float64
+        assert torch.allclose(res_int.data, eye2, atol=1e-14)
+
+    # 4. Extreme scales 1e-200 and 1e+200 (real and complex)
+    for dtype in (torch.float64, torch.complex128):
+        eye_d = torch.eye(2, dtype=dtype)
+        for scale in (1e-200, 1e200):
+            scaled_t = Tensor(data=scale * eye_d, dims=(row_sp, col_sp))
+            for method in ("svd", "eigh"):
+                got = lowdin_orthonormalize(scaled_t, rank_tolerance=0.0, method=method)
+                assert got.data.dtype == dtype
+                assert torch.allclose(got.data, eye_d, atol=1e-14)
+            got_j = lowdin_join(
+                Tensor(data=scale * eye_d[:, :1], dims=(row_sp, c1)),
+                Tensor(data=scale * eye_d[:, 1:], dims=(row_sp, c2)),
+                rank_tolerance=0.0,
+            )
+            assert got_j.data.dtype == dtype
+            assert torch.allclose(got_j.data, eye_d, atol=1e-14)
+
+        # Preserve absolute Gram eigenvalue threshold semantics when rank_tolerance > 0
+        tiny_t = Tensor(data=1e-200 * eye_d, dims=(row_sp, col_sp))
+        huge_t = Tensor(data=1e200 * eye_d, dims=(row_sp, col_sp))
+        for method in ("svd", "eigh"):
+            with pytest.raises(RuntimeError, match="linearly dependent columns"):
+                lowdin_orthonormalize(tiny_t, rank_tolerance=1e-12, method=method)
+            got_huge = lowdin_orthonormalize(huge_t, rank_tolerance=1e-12, method=method)
+            assert torch.allclose(got_huge.data, eye_d, atol=1e-14)
+        with pytest.raises(RuntimeError, match="linearly dependent columns"):
+            lowdin_join(
+                Tensor(data=1e-200 * eye_d[:, :1], dims=(row_sp, c1)),
+                Tensor(data=1e-200 * eye_d[:, 1:], dims=(row_sp, c2)),
+                rank_tolerance=1e-12,
+            )
+
+    # 5. Mixed batch in lowdin_join: normal items use fast path, extreme items use fallback
+    b_sp = _space("b_mix", 3)
+    left_mix = torch.stack(
+        [
+            torch.tensor([[1.0], [0.0]], dtype=torch.float64),
+            1e200 * torch.tensor([[1.0], [0.0]], dtype=torch.float64),
+            1e-200 * torch.tensor([[1.0], [0.0]], dtype=torch.float64),
+        ],
+        dim=0,
+    )
+    right_mix = torch.stack(
+        [
+            torch.tensor([[0.01], [math.sqrt(1.0 - 0.01**2)]], dtype=torch.float64),
+            1e200 * torch.tensor([[0.0], [1.0]], dtype=torch.float64),
+            1e-200 * torch.tensor([[0.0], [1.0]], dtype=torch.float64),
+        ],
+        dim=0,
+    )
+    st_mix: dict[str, Any] = {}
+    joined_all = lowdin_join(
+        Tensor(data=left_mix, dims=(b_sp, row_sp, c1)),
+        Tensor(data=right_mix, dims=(b_sp, row_sp, c2)),
+        rank_tolerance=0.0,
+        chunk_size=3,
+        stats=st_mix,
+    )
+    joined_chunked = lowdin_join(
+        Tensor(data=left_mix, dims=(b_sp, row_sp, c1)),
+        Tensor(data=right_mix, dims=(b_sp, row_sp, c2)),
+        rank_tolerance=0.0,
+        chunk_size=1,
+    )
+    assert st_mix["fast"] == 1 and st_mix["fallback"] == 2
+    assert torch.allclose(joined_all.data, joined_chunked.data, atol=1e-14)
+    gram_mix = joined_all.data.mH @ joined_all.data
+    assert torch.allclose(gram_mix, eye2.expand(3, 2, 2), atol=1e-13)

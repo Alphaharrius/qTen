@@ -529,7 +529,7 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
     assert torch.autograd.gradcheck(_fn_proj_op, (p_g, w_g.detach().clone().requires_grad_(True)))
 
 
-def test_audit_regressions_high_level_gather_dtypes_inference_and_chunk_convert(
+def test_high_level_gather_dtypes_inference_and_chunk_convert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
@@ -537,7 +537,7 @@ def test_audit_regressions_high_level_gather_dtypes_inference_and_chunk_convert(
     n_k = k_space.dim
     idx1 = IndexSpace.linear(1)
 
-    # 1. P1 #1: High-level overlap / apply_left / transport_operator gather & align momentum axes
+    # 1. High-level overlap / apply_left / transport_operator gather & align momentum axes
     frac2 = np.asarray(k_space.fractional_coords(), dtype=np.float64)
     grid2 = np.rint(frac2 * 2.0).astype(np.int64) % 2
     lookup2 = {tuple(int(v) for v in row): i for i, row in enumerate(grid2)}
@@ -689,7 +689,7 @@ def test_audit_regressions_high_level_gather_dtypes_inference_and_chunk_convert(
     assert ov_2d.shape == (2, 2, 1, 1)
     assert torch.allclose(ov_2d, torch.zeros_like(ov_2d), atol=1e-14)
 
-    # 2. P1 #3: Reject explicit real dtype with complex inputs/transport & fix nested mixed precision
+    # 2. Reject explicit real dtype with complex inputs/transport & fix nested mixed precision
     x_real = torch.ones((n_k, 2, 1), dtype=torch.float64)
     x_imag = 1j * x_real
     with pytest.raises(TypeError, match="discard imaginary"):
@@ -733,7 +733,7 @@ def test_audit_regressions_high_level_gather_dtypes_inference_and_chunk_convert(
     ref_op = torch.matmul(torch.matmul(t_ref, p_32[dst].to(torch.float64)), t_ref.mH)
     assert torch.allclose(op_mix, ref_op, atol=1e-6, rtol=0.0)
 
-    # 3. P2 #4: Inference tensors work without version counters; log_norm_bound is None
+    # 3. Inference tensors work without version counters; log_norm_bound is None
     with torch.inference_mode():
         w_inf = _random_isometry(n_k, 2, 1, seed=65).clone()
         t_inf = ProjectedTransport(
@@ -752,7 +752,7 @@ def test_audit_regressions_high_level_gather_dtypes_inference_and_chunk_convert(
                 check_orthonormal=True,
             )
 
-    # 4. P2 #6: _gather_isometry gathers the chunk BEFORE dtype conversion
+    # 4. _gather_isometry gathers the chunk BEFORE dtype conversion
     w_big_32 = _random_isometry(16, 4, 2, seed=67).to(torch.complex64)
     lat16 = Lattice(
         basis=ImmutableDenseMatrix.eye(2),

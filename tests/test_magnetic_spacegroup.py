@@ -731,7 +731,7 @@ def test_placed_point_group_roundtrip_and_2d_rotation3_distinction() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Audit regressions: low-dim rotation3 restriction, INT64_MIN overflow, noncanonical IV
+# Edge-case regressions: low-dim rotation3 restriction, INT64_MIN overflow, noncanonical Type IV
 # ---------------------------------------------------------------------------
 
 

@@ -19,7 +19,9 @@ import torch
 
 from ..geometries.boundary import PeriodicBoundary
 from ..geometries.spatials import AffineSpace, Lattice, Offset
+from ..linalg._numerics import require_finite_tensor, validate_nonneg_finite
 from ..linalg.tensors import Tensor
+from ..symbolics import same_rays
 from ..symbolics.hilbert_space import HilbertSpace, U1Basis
 from ..symbolics.state_space import IndexSpace, MomentumBlockSpace, MomentumSpace
 from ..utils.devices import Device
@@ -632,11 +634,13 @@ class MagneticOrbitalRep:
                 raise ValueError(
                     f"Matrix #{idx} has shape {tuple(mt.shape)}, expected ({self.dim}, {self.dim})."
                 )
+            require_finite_tensor(mt, f"MagneticOrbitalRep matrix #{idx}")
             norm_mats.append(mt)
         object.__setattr__(self, "matrices", tuple(norm_mats))
 
     def verify(self, *, tol: float = 1e-8) -> float:
         """Verify unitarity and projective / corepresentation closure on ``G_r``."""
+        tol_f = validate_nonneg_finite(tol, "tol")
         order = self.site_symmetry.order
         n_u = self.site_symmetry.n_unitary
         mul = self.site_symmetry.local_mul_table
@@ -646,10 +650,11 @@ class MagneticOrbitalRep:
         max_err = 0.0
         for i in range(order):
             mi = self.matrices[i]
+            require_finite_tensor(mi, f"Site-symmetry matrix #{i}")
             u_err = float(torch.linalg.matrix_norm(mi.mH @ mi - eye, ord="fro").item()) / scale
-            if u_err > tol:
+            if not math.isfinite(u_err) or u_err > tol_f:
                 raise ValueError(
-                    f"Site-symmetry matrix #{i} is not unitary (err={u_err:.3e} > tol={tol:.3e})."
+                    f"Site-symmetry matrix #{i} is not unitary (err={u_err:.3e} > tol={tol_f:.3e})."
                 )
             max_err = max(max_err, u_err)
             eps_i = i >= n_u
@@ -659,10 +664,10 @@ class MagneticOrbitalRep:
                 lhs = mi @ (mj.conj() if eps_i else mj)
                 rhs = complex(omega[i, j]) * self.matrices[ij]
                 err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").item()) / scale
-                if err > tol:
+                if not math.isfinite(err) or err > tol_f:
                     raise ValueError(
                         f"Site-symmetry representation fails closure at ({i}, {j}) "
-                        f"(err={err:.3e} > tol={tol:.3e})."
+                        f"(err={err:.3e} > tol={tol_f:.3e})."
                     )
                 max_err = max(max_err, err)
         return max_err
@@ -696,6 +701,7 @@ class MagneticOrbitalRep:
         tol: float = 1e-8,
     ) -> "MagneticOrbitalRep":
         """Build a :class:`MagneticOrbitalRep` from an offset-free local orbital :class:`HilbertSpace`."""
+        tol_f = validate_nonneg_finite(tol, "tol")
         basis = site_symmetry.space_group.frame.basis
         basis_inv = sy.ImmutableDenseMatrix(sy.simplify(basis.inv()))
 
@@ -707,7 +713,28 @@ class MagneticOrbitalRep:
         u_tr: torch.Tensor | None = None
         if site_symmetry.has_antiunitary:
             if tr_unitary is not None:
-                u_tr = tr_unitary.data.to(dtype=torch.complex128)
+                if tr_unitary.rank() != 2:
+                    raise ValueError(
+                        f"tr_unitary must be a rank-2 Tensor, got rank {tr_unitary.rank()}."
+                    )
+                if not same_rays(tr_unitary.dims[0], local_space) or not same_rays(
+                    tr_unitary.dims[1], local_space
+                ):
+                    raise ValueError(
+                        "tr_unitary row and column spaces must span the same rays as local_space."
+                    )
+                tr_al = tr_unitary
+                if tr_al.dims[0] != local_space:
+                    tr_al = tr_al.align(0, local_space)
+                if tr_al.dims[1] != local_space:
+                    # Antiunitary transformation acts antilinearly on the ket (column) axis:
+                    # U' = P^H U P^* = ( (P^H U)^* P )^*.
+                    tr_al = Tensor(
+                        data=tr_al.data.conj(), dims=tr_al.dims
+                    ).align(1, local_space)
+                    tr_al = Tensor(data=tr_al.data.conj(), dims=tr_al.dims)
+                require_finite_tensor(tr_al.data, "tr_unitary")
+                u_tr = tr_al.data.to(dtype=torch.complex128)
             else:
                 u_tr = build_time_reversal_unitary(local_space).data.to(dtype=torch.complex128)
 
@@ -739,7 +766,7 @@ class MagneticOrbitalRep:
             spinful=is_spinful,
             label=label,
         )
-        rep.verify(tol=tol)
+        rep.verify(tol=tol_f)
         return rep
 
     @classmethod
@@ -858,6 +885,7 @@ class InducedBandRep:
 
     def verify_cocycle(self, *, convention: str = "type_ii", tol: float = 1e-10) -> float:
         """Exhaustively verify ``U_i(j q) U_j(q)^{(*)} == Omega(i, j; q) U_{ij}(q)``."""
+        tol_f = validate_nonneg_finite(tol, "tol")
         sg = self.space_group
         order = sg.order
         sewings = [self.sewing(g, convention=convention).data for g in range(order)]
@@ -877,10 +905,10 @@ class InducedBandRep:
                 om = self.factor_system(i, j).data.view(-1, 1, 1)
                 rhs = om * sewings[ij]
                 err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
-                if not math.isfinite(err) or err > tol:
+                if not math.isfinite(err) or err > tol_f:
                     raise ValueError(
                         f"Induced band representation failed twisted cocycle at ({i}, {j}) "
-                        f"(err={err:.3e} > tol={tol:.3e})."
+                        f"(err={err:.3e} > tol={tol_f:.3e})."
                     )
                 max_err = max(max_err, err)
         return max_err
@@ -923,12 +951,13 @@ class InducedBandRep:
         """Decompose this induced band representation into projective irreps and coreps at ``k_index``."""
         from .corep import _extract_invariant_irrep_blocks
 
+        tol_f = validate_nonneg_finite(tol, "tol")
         k_i = int(k_index) % int(self._q_mesh.shape[0])
         if little_group is not None:
-            irreps = little_group.unitary_irreps(tol=min(tol, 1e-8))
+            irreps = little_group.unitary_irreps(tol=min(tol_f, 1e-8))
             u_g_indices = little_group.unitary_group_indices
             coreps_info = tuple(
-                herring_wigner_indicator(little_group, irr, tol=tol) for irr in irreps
+                herring_wigner_indicator(little_group, irr, tol=tol_f) for irr in irreps
             )
             n_u = little_group.n_unitary
         else:
@@ -959,7 +988,7 @@ class InducedBandRep:
                     arr[int(u_mul[h, x]), x] = complex(u_om[h, x])
                 left_reg.append(torch.from_numpy(arr))
             raw_irreps = _extract_invariant_irrep_blocks(
-                left_reg, u_om, u_mul, tol=min(tol, 1e-8), seed=0
+                left_reg, u_om, u_mul, tol=min(tol_f, 1e-8), seed=0
             )
             irreps = tuple(
                 ProjectiveIrrep(
@@ -1028,7 +1057,7 @@ class InducedBandRep:
             )
             m_int = int(round(val.real))
             err = abs(val - complex(m_int, 0.0))
-            if m_int < 0 or err > max(tol, 1e-4):
+            if not math.isfinite(err) or m_int < 0 or err > max(tol_f, 1e-4):
                 raise ValueError(
                     f"Non-integer multiplicity {val!r} for irrep {irr.label} at k_index={k_i}."
                 )

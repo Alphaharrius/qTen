@@ -121,20 +121,35 @@ def _extract_momentum_mesh(
     if isinstance(k_axis, MomentumBlockSpace):
         block = lazy_momentum_block(k_axis)
         if block is not None:
+            left_recip = block.left_space.extract(ReciprocalLattice)
             if (
                 block.left_space is not block.right_space
                 and block.left_space != block.right_space
             ):
-                raise ValueError(
-                    "MomentumBlockSpace for transport must pair identical left and right momentum spaces."
+                right_recip = block.right_space.extract(ReciprocalLattice)
+                same_mesh = (
+                    left_recip.basis == right_recip.basis
+                    and left_recip.lattice.boundaries == right_recip.lattice.boundaries
+                    and int(block.left_space.dim) == int(block.right_space.dim)
+                    and bool(
+                        np.allclose(
+                            np.asarray(block.left_space.fractional_coords(), dtype=np.float64),
+                            np.asarray(block.right_space.fractional_coords(), dtype=np.float64),
+                            atol=1e-12,
+                        )
+                    )
                 )
+                if not same_mesh:
+                    raise ValueError(
+                        "MomentumBlockSpace for transport must pair identical left and right momentum spaces."
+                    )
             if not np.array_equal(block.left_idx, block.right_idx):
                 raise ValueError(
                     "MomentumBlockSpace for transport must be diagonal in momentum (left_idx == right_idx)."
                 )
             base = np.asarray(block.left_space.fractional_coords(), dtype=np.float64)
             rows = base[np.asarray(block.left_idx, dtype=np.int64)]
-            return rows, block.left_space.extract(ReciprocalLattice)
+            return rows, left_recip
         elems = list(k_axis.elements())
         if not elems:
             raise ValueError("MomentumBlockSpace must not be empty.")
@@ -142,9 +157,15 @@ def _extract_momentum_mesh(
         for pair in elems:
             k_left, k_right = pair
             if k_left != k_right:
-                raise ValueError(
-                    "MomentumBlockSpace for transport must be diagonal in momentum."
+                same_k = (
+                    k_left.space.basis == k_right.space.basis
+                    and k_left.space.lattice.boundaries == k_right.space.lattice.boundaries
+                    and k_left.rep == k_right.rep
                 )
+                if not same_k:
+                    raise ValueError(
+                        "MomentumBlockSpace for transport must be diagonal in momentum."
+                    )
             left_list.append(k_left)
         recip = left_list[0].space
         coords = np.empty((len(left_list), recip.dim), dtype=np.float64)

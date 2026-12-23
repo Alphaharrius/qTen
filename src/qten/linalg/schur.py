@@ -10,16 +10,63 @@ from __future__ import annotations
 import math
 from typing import Any, Literal
 
+import numpy as np
 import torch
 
-from ..symbolics import same_rays
+from ..symbolics import MomentumBlockSpace, MomentumSpace, same_rays
+from ..symbolics.state_space import lazy_momentum_block
 from ._parallel import batched_cpu_linalg
 from .ops import (
+    _batch_axis_matches,
     _batch_matrix_norm,
     _common_torch_device,
     _safe_vector_norm,
 )
 from .tensors import Tensor
+
+
+def _is_lattice_bridged_schur_axis(
+    a_ax: Any, b_ax: Any, c_ax: Any, d_ax: Any
+) -> bool:
+    """Return True if ``(a, b, c, d)`` form a valid diagonal lattice-inference Schur bridge.
+
+    Specifically: ``a`` lives on ``MomentumSpace(A)``, ``d`` lives on ``MomentumSpace(D)``
+    with the same reciprocal basis, periodic boundaries, and fractional k-ordering as ``A``,
+    ``b`` lives on ``MomentumBlockSpace(left=A, right=D)``, and ``c`` lives on
+    ``MomentumBlockSpace(left=D, right=A)``.
+    """
+    if not (
+        isinstance(a_ax, MomentumSpace)
+        and isinstance(d_ax, MomentumSpace)
+        and isinstance(b_ax, MomentumBlockSpace)
+        and isinstance(c_ax, MomentumBlockSpace)
+    ):
+        return False
+    if not _batch_axis_matches(a_ax, d_ax):
+        return False
+    if not (_batch_axis_matches(a_ax, b_ax) and _batch_axis_matches(a_ax, c_ax)):
+        return False
+    bb = lazy_momentum_block(b_ax)
+    cb = lazy_momentum_block(c_ax)
+    if bb is not None and cb is not None:
+        n_k = int(a_ax.dim)
+        id_idx = np.arange(n_k, dtype=bb.left_idx.dtype)
+        return (
+            (bb.left_space is a_ax or bb.left_space == a_ax)
+            and (bb.right_space is d_ax or bb.right_space == d_ax)
+            and (cb.left_space is d_ax or cb.left_space == d_ax)
+            and (cb.right_space is a_ax or cb.right_space == a_ax)
+            and bool(np.array_equal(bb.left_idx, id_idx))
+            and bool(np.array_equal(bb.right_idx, id_idx))
+            and bool(np.array_equal(cb.left_idx, id_idx))
+            and bool(np.array_equal(cb.right_idx, id_idx))
+        )
+    return (
+        (b_ax.left() is a_ax or b_ax.left() == a_ax)
+        and (b_ax.right() is d_ax or b_ax.right() == d_ax)
+        and (c_ax.left() is d_ax or c_ax.left() == d_ax)
+        and (c_ax.right() is a_ax or c_ax.right() == a_ax)
+    )
 
 
 def schur_complement(
@@ -124,6 +171,10 @@ def schur_complement(
 
     for axis in range(rank_ - 2):
         target = a.dims[axis]
+        if _is_lattice_bridged_schur_axis(
+            target, b.dims[axis], c.dims[axis], d.dims[axis]
+        ):
+            continue
         if b.dims[axis] is not target and b.dims[axis] != target:
             b = b.align(axis, target)
         if c.dims[axis] is not target and c.dims[axis] != target:

@@ -148,6 +148,9 @@ is the real-space line stabilizer of a vector.
 twirls an operator (no \(\chi\) needed).
 [`hermiticity_error`][qten.pointgroups.residuals.hermiticity_error],
 [`point_group_symmetry_error`][qten.pointgroups.residuals.point_group_symmetry_error],
+[`time_reversal_partner`][qten.pointgroups.residuals.time_reversal_partner],
+[`spinless_time_reversal_error`][qten.pointgroups.residuals.spinless_time_reversal_error],
+[`polish_spinless_time_reversal`][qten.pointgroups.residuals.polish_spinless_time_reversal],
 [`time_reversal_error`][qten.pointgroups.residuals.time_reversal_error], and
 [`polish_symmetry`][qten.pointgroups.residuals.polish_symmetry] measure and
 clean a Bloch operator. Time reversal is optional.
@@ -177,9 +180,12 @@ from .residuals import (
     point_group_average as point_group_average,
     point_group_subspace_error as point_group_subspace_error,
     point_group_symmetry_error as point_group_symmetry_error,
+    polish_spinless_time_reversal as polish_spinless_time_reversal,
     polish_symmetry as polish_symmetry,
+    spinless_time_reversal_error as spinless_time_reversal_error,
     time_reversal_average as time_reversal_average,
     time_reversal_error as time_reversal_error,
+    time_reversal_partner as time_reversal_partner,
     time_reversal_unitary as time_reversal_unitary,
 )
 from .ops import (

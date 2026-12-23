@@ -1,4 +1,4 @@
-"""Tests for Phase 3C: 1651 MSG catalog, Wyckoff orbits, site symmetry, MEBRs,
+"""Tests for 1651 MSG catalog, Wyckoff orbits, site symmetry, MEBRs,
 non-Cartesian PointGroupBasis, arbitrary low-dim embeddings, and unit-cell relabeling.
 """
 
@@ -403,14 +403,14 @@ def test_arbitrary_tilted_low_dim_embedding_and_unit_cell_relabeling_covariance(
 
 
 # ---------------------------------------------------------------------------
-# 5. Audit Regressions: P0-4 (Certified MagneticEBR) & P1-3 (spglib Guard)
+# 5. Elementary Band Representation Certification & spglib Consistency Guard Tests
 # ---------------------------------------------------------------------------
 
 
 def test_p0_4_ebr_elementarity_three_state_classification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-4 regression: distinguish 'elementary', 'composite', and 'unknown' induced BRs."""
+    """Distinguish 'elementary', 'composite', and 'unknown' induced band representations."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lat = Lattice(
         basis=ImmutableDenseMatrix([[1, 0], [0, 1]]),
@@ -489,7 +489,7 @@ def test_p0_4_ebr_elementarity_three_state_classification(
 
 
 def test_p1_3_spglib_silent_misidentification_guard() -> None:
-    """P1-3 regression: catch corrupted spglib UNI 282/284 database entries and UNI 283 identify failure."""
+    """Guard against corrupted spglib UNI 282/284 database entries and UNI 283 identify failure."""
     # Neighbors UNI 281 and 285 round-trip cleanly with full verification enabled.
     for ok_uni in (281, 285):
         sg_ok = magnetic_spacegroup_from_database(ok_uni)

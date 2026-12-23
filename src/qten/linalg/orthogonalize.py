@@ -36,17 +36,121 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import torch
 
 from ..symbolics import IndexSpace
+from ._numerics import (
+    require_finite_tensor,
+    validate_nonneg_finite,
+    validate_pos_finite,
+)
 from ._parallel import batched_cpu_linalg
-from .decompose import svd
 from .tensors import Tensor, cat
 
 _MAX_FAST_BLOCK_TOL = 0.03
 _MAX_FAST_DIAG_TOL = 1e-12
+_SUBNORMAL_THRESHOLD = 1e-300
+_SUBNORMAL_BOOST = 2.0**512
+_SAFE_FAST_SCALE_MIN = 1e-10
+_SAFE_FAST_SCALE_MAX = 1e10
+
+
+def _batch_component_scale(x: torch.Tensor) -> torch.Tensor:
+    """Per-matrix max ``(|Re|, |Im|)`` scale with shape ``(n_batch,)``."""
+    with torch.no_grad():
+        if x.is_complex():
+            return torch.maximum(x.real.abs(), x.imag.abs()).amax(dim=(-2, -1))
+        return x.abs().amax(dim=(-2, -1))
+
+
+def _normalize_batch_matrices(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Scale each matrix in ``(n_batch, n_row, n_col)`` to max component 1.
+
+    Raises ``RuntimeError`` if any matrix is identically zero. Uses real-component
+    division with subnormal boosting so inputs from ``1e-310`` to ``1e300``
+    never underflow or overflow.
+    """
+    scale = _batch_component_scale(x)
+    if bool((scale == 0).any().item()):
+        raise RuntimeError(
+            "Lowdin orthonormalization encountered linearly dependent columns: "
+            "minimum Gram eigenvalue=0.000000e+00."
+        )
+    subnormal_mask = scale < _SUBNORMAL_THRESHOLD
+    has_subnormal = bool(subnormal_mask.any().item())
+    if x.is_complex():
+        x_src = x.resolve_conj().resolve_neg()
+        if x_src.stride(-1) != 1:
+            x_src = x_src.contiguous()
+        x_real = torch.view_as_real(x_src)
+        s = scale[:, None, None, None]
+        if has_subnormal:
+            m = subnormal_mask[:, None, None, None]
+            s_boost = (scale * _SUBNORMAL_BOOST)[:, None, None, None]
+            x_real_norm = torch.where(
+                m,
+                (x_real * _SUBNORMAL_BOOST) / s_boost,
+                x_real / torch.where(m, torch.ones_like(s), s),
+            )
+        else:
+            x_real_norm = x_real / s
+        return torch.view_as_complex(x_real_norm.contiguous()), scale
+
+    s = scale[:, None, None]
+    if has_subnormal:
+        m = subnormal_mask[:, None, None]
+        s_boost = (scale * _SUBNORMAL_BOOST)[:, None, None]
+        x_norm = torch.where(
+            m,
+            (x * _SUBNORMAL_BOOST) / s_boost,
+            x / torch.where(m, torch.ones_like(s), s),
+        )
+    else:
+        x_norm = x / s
+    return x_norm, scale
+
+
+def _check_scaled_gram_rank(
+    scale: torch.Tensor,
+    min_scaled: torch.Tensor,
+    *,
+    is_singular_value: bool,
+    rank_tolerance: float,
+) -> None:
+    """Enforce exact absolute Gram eigenvalue > ``rank_tolerance`` in log-space."""
+    with torch.no_grad():
+        if not bool(torch.isfinite(min_scaled).all().item()):
+            raise RuntimeError(
+                "Lowdin orthonormalization produced non-finite spectrum."
+            )
+        min_s_val = float(min_scaled.amin().item())
+        if min_s_val <= 0.0:
+            raise RuntimeError(
+                "Lowdin orthonormalization encountered linearly dependent columns: "
+                "minimum Gram eigenvalue=0.000000e+00."
+            )
+        if rank_tolerance == 0.0:
+            return
+        log_scale = torch.log(scale)
+        log_min = torch.log(min_scaled)
+        log_gram = (
+            2.0 * (log_scale + log_min)
+            if is_singular_value
+            else 2.0 * log_scale + log_min
+        )
+        worst_log = float(log_gram.amin().item())
+        if not math.isfinite(worst_log) or worst_log <= math.log(rank_tolerance):
+            display = (
+                0.0
+                if worst_log < -745.0
+                else (float("inf") if worst_log > 709.0 else math.exp(worst_log))
+            )
+            raise RuntimeError(
+                "Lowdin orthonormalization encountered linearly dependent columns: "
+                f"minimum Gram eigenvalue={display:.6e}."
+            )
 
 
 def _lowdin_eigh_flat(
@@ -57,7 +161,7 @@ def _lowdin_eigh_flat(
     rank_tolerance: float,
     chunk_size: int | None,
 ) -> torch.Tensor:
-    """Chunked Hermitian ``eigh(X^H X)^{-1/2}`` on ``(n_batch, n_row, n_col)``."""
+    """Chunked scale-safe Hermitian ``eigh(X^H X)^{-1/2}`` on ``(n_batch, n_row, n_col)``."""
     n_batch, n_row, n_col = int(flat.shape[0]), int(flat.shape[1]), int(flat.shape[2])
     if n_batch == 0 or n_col == 0:
         return flat.to(dtype=out_dtype).clone()
@@ -65,19 +169,22 @@ def _lowdin_eigh_flat(
     step = n_batch if chunk_size is None else int(chunk_size)
     for st in range(0, n_batch, step):
         en = min(n_batch, st + step)
-        x = flat[st:en].to(dtype=work_dtype)
+        x_raw = flat[st:en].to(dtype=work_dtype)
+        x, scale = _normalize_batch_matrices(x_raw)
         gram = torch.matmul(x.mH, x)
         gram = 0.5 * (gram + gram.mH)
         ev, vec = batched_cpu_linalg(torch.linalg.eigh, gram)
-        cur_min = float(ev[..., 0].amin().item())
-        if cur_min <= rank_tolerance:
-            raise RuntimeError(
-                "Lowdin orthonormalization encountered linearly dependent columns: "
-                f"minimum Gram eigenvalue={cur_min:.6e}."
-            )
+        _check_scaled_gram_rank(
+            scale,
+            ev[..., 0],
+            is_singular_value=False,
+            rank_tolerance=rank_tolerance,
+        )
         xv = torch.matmul(x, vec)
         xv.mul_(torch.rsqrt(ev).unsqueeze(-2))
-        out[st:en] = torch.matmul(xv, vec.mH).to(dtype=out_dtype)
+        w = torch.matmul(xv, vec.mH)
+        require_finite_tensor(w, "Lowdin eigh output")
+        out[st:en] = w.to(dtype=out_dtype)
     return out
 
 
@@ -179,8 +286,7 @@ def lowdin_orthonormalize(
             "Input tensor must have at least two dimensions for Lowdin "
             "orthonormalization."
         )
-    if rank_tolerance < 0:
-        raise ValueError("rank_tolerance must be non-negative.")
+    rank_tol = validate_nonneg_finite(rank_tolerance, "rank_tolerance")
     if method not in ("svd", "eigh"):
         raise ValueError(
             f"Unknown Lowdin method {method!r}; expected 'svd' or 'eigh'."
@@ -192,6 +298,11 @@ def lowdin_orthonormalize(
             f"chunk_size must be a positive integer or None, got {chunk_size!r}."
         )
 
+    data = tensor.data
+    if data.dtype == torch.bool:
+        raise TypeError("lowdin_orthonormalize does not accept boolean tensors.")
+    require_finite_tensor(data, "lowdin_orthonormalize input")
+
     if tensor.dims[-1].dim > tensor.dims[-2].dim:
         minimum_gram_eigenvalue = 0.0
         raise RuntimeError(
@@ -199,31 +310,45 @@ def lowdin_orthonormalize(
             f"minimum Gram eigenvalue={minimum_gram_eigenvalue:.6e}."
         )
 
+    out_dtype = (
+        data.dtype
+        if (data.is_floating_point() or data.is_complex())
+        else torch.float64
+    )
+    work_dtype = torch.complex128 if data.is_complex() else torch.float64
+    batch_shape = data.shape[:-2]
+    n_batch = math.prod(batch_shape) if batch_shape else 1
+    n_row, n_col = int(data.shape[-2]), int(data.shape[-1])
+
     if method == "eigh":
-        data = tensor.data
-        batch_shape = data.shape[:-2]
-        n_batch = math.prod(batch_shape) if batch_shape else 1
-        n_row, n_col = int(data.shape[-2]), int(data.shape[-1])
-        work_dtype = torch.complex128 if data.is_complex() else torch.float64
         out_flat = _lowdin_eigh_flat(
             data.reshape(n_batch, n_row, n_col),
             work_dtype=work_dtype,
-            out_dtype=data.dtype,
-            rank_tolerance=float(rank_tolerance),
+            out_dtype=out_dtype,
+            rank_tolerance=rank_tol,
             chunk_size=chunk_size,
         )
         return Tensor(data=out_flat.reshape(data.shape), dims=tensor.dims)
 
-    decomposition = svd(tensor, full_matrices=False)
-    minimum_singular_value = cast(float, decomposition.S.amin().item())
-    minimum_gram_eigenvalue = minimum_singular_value**2
-    if minimum_gram_eigenvalue <= rank_tolerance:
-        raise RuntimeError(
-            "Lowdin orthonormalization encountered linearly dependent columns: "
-            f"minimum Gram eigenvalue={minimum_gram_eigenvalue:.6e}."
-        )
+    if n_batch == 0 or n_col == 0:
+        return Tensor(data=data.to(dtype=out_dtype).clone(), dims=tensor.dims)
 
-    return decomposition.U @ decomposition.Vh
+    flat = data.reshape(n_batch, n_row, n_col).to(dtype=work_dtype)
+    x_norm, scale = _normalize_batch_matrices(flat)
+    u_mat, s_vals, vh_mat = batched_cpu_linalg(
+        lambda m: torch.linalg.svd(m, full_matrices=False), x_norm
+    )
+    _check_scaled_gram_rank(
+        scale,
+        s_vals[..., -1],
+        is_singular_value=True,
+        rank_tolerance=rank_tol,
+    )
+    out_w = torch.matmul(u_mat, vh_mat)
+    require_finite_tensor(out_w, "Lowdin svd output")
+    return Tensor(
+        data=out_w.to(dtype=out_dtype).reshape(data.shape), dims=tensor.dims
+    )
 
 
 def lowdin_join(
@@ -242,7 +367,7 @@ def lowdin_join(
     (\(\|D_1\|_F, \|D_2\|_F \le \min(\text{diag\_tol}, 10^{-12})\) for
     \(D_1 = A^\dagger A - I, D_2 = B^\dagger B - I\)), their cross-overlap is
     small (\(\|A^\dagger B\|_F < \min(\text{block\_tol}, 0.03)\)), and the
-    conservative Weyl eigenvalue lower bound
+    conservative eigenvalue perturbation lower bound
     \(1 - \max(\|D_1\|_F, \|D_2\|_F) - \|A^\dagger B\|_F > \text{rank\_tolerance}\)
     holds, a block binomial series (orders 0, 2, or 4) evaluates
     \([A, B](G)^{-1/2}\) without full-matrix eigendecomposition or full-tensor
@@ -257,7 +382,7 @@ def lowdin_join(
         column axis (last dimension).
     rank_tolerance : float, default=1e-12
         Minimum allowed Gram eigenvalue enforced on both the fast path (via
-        the conservative Weyl lower bound) and the exact ``eigh`` fallback.
+        the conservative eigenvalue lower bound) and the exact ``eigh`` fallback.
     chunk_size : int, default=512
         Batch chunk size for processing flattened leading axes.
     block_tol : float, default=0.03
@@ -284,16 +409,13 @@ def lowdin_join(
             "lowdin_join expects two tensors of identical rank >= 2, "
             f"got ranks {rank_} and {right.rank()}."
         )
-    if rank_tolerance < 0:
-        raise ValueError("rank_tolerance must be non-negative.")
+    rank_tol = validate_nonneg_finite(rank_tolerance, "rank_tolerance")
     if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size < 1:
         raise ValueError(
             f"chunk_size must be a positive integer, got {chunk_size!r}."
         )
-    if block_tol <= 0:
-        raise ValueError("block_tol must be positive.")
-    if diag_tol < 0:
-        raise ValueError("diag_tol must be non-negative.")
+    block_tol_f = validate_pos_finite(block_tol, "block_tol")
+    diag_tol_f = validate_nonneg_finite(diag_tol, "diag_tol")
 
     for axis in range(rank_ - 1):
         if (
@@ -304,7 +426,14 @@ def lowdin_join(
 
     left_data = left.data
     right_data = right.data.to(device=left_data.device)
+    if left_data.dtype == torch.bool or right_data.dtype == torch.bool:
+        raise TypeError("lowdin_join does not accept boolean tensors.")
+    require_finite_tensor(left_data, "lowdin_join left")
+    require_finite_tensor(right_data, "lowdin_join right")
+
     out_dtype = torch.promote_types(left_data.dtype, right_data.dtype)
+    if not (out_dtype.is_floating_point or out_dtype.is_complex):
+        out_dtype = torch.float64
     work_dtype = (
         torch.complex128
         if (left_data.is_complex() or right_data.is_complex())
@@ -363,7 +492,7 @@ def lowdin_join(
             nonempty.reshape(n_batch, n_row, n_tot),
             work_dtype=work_dtype,
             out_dtype=out_dtype,
-            rank_tolerance=float(rank_tolerance),
+            rank_tolerance=rank_tol,
             chunk_size=chunk_size,
         )
         if stats is not None:
@@ -387,9 +516,9 @@ def lowdin_join(
     eye1 = torch.eye(n1, dtype=work_dtype, device=left_data.device)
     eye2 = torch.eye(n2, dtype=work_dtype, device=left_data.device)
 
-    eff_block_tol = min(float(block_tol), _MAX_FAST_BLOCK_TOL)
-    eff_diag_tol = min(float(diag_tol), _MAX_FAST_DIAG_TOL)
-    eff_rank_tol = float(rank_tolerance)
+    eff_block_tol = min(block_tol_f, _MAX_FAST_BLOCK_TOL)
+    eff_diag_tol = min(diag_tol_f, _MAX_FAST_DIAG_TOL)
+    eff_rank_tol = rank_tol
 
     fast_count = 0
     fallback_count = 0
@@ -403,11 +532,51 @@ def lowdin_join(
         a = left_flat[st:en].to(dtype=work_dtype)
         b = right_flat[st:en].to(dtype=work_dtype)
 
-        g11 = torch.matmul(a.mH, a)
+        sa = _batch_component_scale(a)
+        sb = _batch_component_scale(b)
+        safe_scale_mask = (
+            (sa >= _SAFE_FAST_SCALE_MIN)
+            & (sa <= _SAFE_FAST_SCALE_MAX)
+            & (sb >= _SAFE_FAST_SCALE_MIN)
+            & (sb <= _SAFE_FAST_SCALE_MAX)
+        )
+        n_safe = int(safe_scale_mask.sum().item())
+        if n_safe == 0:
+            x_fb = torch.cat((a, b), dim=-1)
+            out[st:en] = _lowdin_eigh_flat(
+                x_fb,
+                work_dtype=work_dtype,
+                out_dtype=out_dtype,
+                rank_tolerance=eff_rank_tol,
+                chunk_size=None,
+            )
+            fallback_count += chunk_len
+            continue
+
+        if n_safe < chunk_len:
+            extreme_mask = ~safe_scale_mask
+            x_ext = torch.cat((a[extreme_mask], b[extreme_mask]), dim=-1)
+            out[st:en][extreme_mask] = _lowdin_eigh_flat(
+                x_ext,
+                work_dtype=work_dtype,
+                out_dtype=out_dtype,
+                rank_tolerance=eff_rank_tol,
+                chunk_size=None,
+            )
+            fallback_count += chunk_len - n_safe
+            a_safe = a[safe_scale_mask]
+            b_safe = b[safe_scale_mask]
+            safe_indices = torch.nonzero(safe_scale_mask, as_tuple=False).squeeze(-1)
+        else:
+            a_safe = a
+            b_safe = b
+            safe_indices = None
+
+        g11 = torch.matmul(a_safe.mH, a_safe)
         g11 = 0.5 * (g11 + g11.mH)
-        g22 = torch.matmul(b.mH, b)
+        g22 = torch.matmul(b_safe.mH, b_safe)
         g22 = 0.5 * (g22 + g22.mH)
-        c_mat = torch.matmul(a.mH, b)
+        c_mat = torch.matmul(a_safe.mH, b_safe)
 
         d1 = g11 - eye1
         d2 = g22 - eye2
@@ -427,13 +596,13 @@ def lowdin_join(
         )
         n_fast = int(fast_mask.sum().item())
         if n_fast > 0:
-            if n_fast == chunk_len:
-                a_f, b_f = a, b
+            if n_fast == n_safe:
+                a_f, b_f = a_safe, b_safe
                 d1_f, d2_f, c_f = d1, d2, c_mat
                 c_fro_f, d1_fro_f, d2_fro_f = c_fro, d1_fro, d2_fro
             else:
-                a_f = a[fast_mask]
-                b_f = b[fast_mask]
+                a_f = a_safe[fast_mask]
+                b_f = b_safe[fast_mask]
                 d1_f = d1[fast_mask]
                 d2_f = d2[fast_mask]
                 c_f = c_mat[fast_mask]
@@ -454,11 +623,16 @@ def lowdin_join(
             w1_f, w2_f = _apply_block_binomial(
                 a_f, b_f, d1_f, d2_f, c_f, order=order_used
             )
-            if n_fast == chunk_len:
+            if safe_indices is None and n_fast == chunk_len:
                 out[st:en, :, :n1] = w1_f.to(dtype=out_dtype)
                 out[st:en, :, n1:] = w2_f.to(dtype=out_dtype)
-            else:
+            elif safe_indices is None:
                 out[st:en][fast_mask] = torch.cat((w1_f, w2_f), dim=-1).to(
+                    dtype=out_dtype
+                )
+            else:
+                fast_idx = safe_indices[fast_mask]
+                out[st:en][fast_idx] = torch.cat((w1_f, w2_f), dim=-1).to(
                     dtype=out_dtype
                 )
             fast_count += n_fast
@@ -468,17 +642,18 @@ def lowdin_join(
                 else max(max_order, int(order_used))
             )
 
-        n_fb = chunk_len - n_fast
+        n_fb = n_safe - n_fast
         if n_fb > 0:
-            if n_fb == chunk_len:
+            if n_fb == n_safe:
                 g11_fb, g22_fb, c_fb = g11, g22, c_mat
-                x_fb = torch.cat((a, b), dim=-1)
+                x_fb = torch.cat((a_safe, b_safe), dim=-1)
+                fb_mask = None
             else:
                 fb_mask = ~fast_mask
                 g11_fb = g11[fb_mask]
                 g22_fb = g22[fb_mask]
                 c_fb = c_mat[fb_mask]
-                x_fb = torch.cat((a[fb_mask], b[fb_mask]), dim=-1)
+                x_fb = torch.cat((a_safe[fb_mask], b_safe[fb_mask]), dim=-1)
 
             gram_fb = torch.empty(
                 (n_fb, n_tot, n_tot), dtype=work_dtype, device=left_data.device
@@ -490,7 +665,7 @@ def lowdin_join(
             gram_fb = 0.5 * (gram_fb + gram_fb.mH)
             ev, vec = batched_cpu_linalg(torch.linalg.eigh, gram_fb)
             cur_min = float(ev[..., 0].amin().item())
-            if cur_min <= float(rank_tolerance):
+            if not math.isfinite(cur_min) or cur_min <= eff_rank_tol:
                 raise RuntimeError(
                     "Lowdin orthonormalization encountered linearly dependent columns: "
                     f"minimum Gram eigenvalue={cur_min:.6e}."
@@ -498,10 +673,15 @@ def lowdin_join(
             xv = torch.matmul(x_fb, vec)
             xv.mul_(torch.rsqrt(ev).unsqueeze(-2))
             w_fb = torch.matmul(xv, vec.mH).to(dtype=out_dtype)
-            if n_fb == chunk_len:
+            if safe_indices is None and fb_mask is None:
                 out[st:en] = w_fb
-            else:
+            elif safe_indices is None:
+                assert fb_mask is not None
                 out[st:en][fb_mask] = w_fb
+            elif fb_mask is None:
+                out[st:en][safe_indices] = w_fb
+            else:
+                out[st:en][safe_indices[fb_mask]] = w_fb
             fallback_count += n_fb
 
     if stats is not None:

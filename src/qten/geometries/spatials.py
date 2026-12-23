@@ -544,7 +544,8 @@ class Lattice(AbstractLattice["Offset"]):
             )
 
         elements = self.boundaries.representatives()
-        unit_cell_sites = tuple(self.unit_cell.values())
+        sorted_unit_cell = sorted(self.unit_cell.items(), key=lambda item: str(item[0]))
+        unit_cell_sites = tuple(site for _, site in sorted_unit_cell)
         return tuple(
             Offset(rep=ImmutableDenseMatrix(element + site.rep), space=self)
             for element in elements

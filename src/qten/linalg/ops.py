@@ -32,6 +32,7 @@ from typing import Any, Literal
 import numpy as np
 import torch
 
+from ..geometries import ReciprocalLattice
 from ..symbolics import (
     BroadcastSpace,
     HilbertSpace,
@@ -42,6 +43,7 @@ from ..symbolics import (
     same_rays,
 )
 from ..symbolics.state_space import lazy_momentum_block
+from ._mb_tensor import MomentumBlockTensor
 from ._validation import require_finite_tensor as _require_finite_tensor
 from ._numerics import (
     coarsest_precision_dtype,
@@ -50,6 +52,7 @@ from ._numerics import (
     validate_nonneg_finite,
 )
 from ._parallel import batched_cpu_linalg
+from .decompose import eigh
 from .tensors import Tensor
 
 
@@ -140,66 +143,110 @@ def _align_square_operator(tensor: Tensor[Any], fn_name: str) -> Tensor[Any]:
     return tensor.align(-1, dim0)
 
 
+def _same_reciprocal_mesh_meta(
+    left_sp: MomentumSpace, right_sp: MomentumSpace
+) -> bool:
+    """Return True if two MomentumSpaces share reciprocal basis and boundaries."""
+    if left_sp is right_sp:
+        return True
+    try:
+        r_l = left_sp.extract(ReciprocalLattice)
+        r_r = right_sp.extract(ReciprocalLattice)
+    except (AttributeError, KeyError, NotImplementedError, TypeError, ValueError):
+        return True
+    return bool(
+        r_l.basis == r_r.basis and r_l.lattice.boundaries == r_r.lattice.boundaries
+    )
+
+
+def _momentum_space_pair_matches(a: MomentumSpace, b: MomentumSpace) -> bool:
+    if a is b:
+        return True
+    if int(a.dim) != int(b.dim):
+        return False
+    if not _same_reciprocal_mesh_meta(a, b):
+        return False
+    try:
+        a_coords = np.asarray(a.fractional_coords(), dtype=float)
+        b_coords = np.asarray(b.fractional_coords(), dtype=float)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return a_coords.shape == b_coords.shape and bool(
+        np.allclose(a_coords, b_coords, atol=1e-12)
+    )
+
+
+def _block_coords_and_left_space(
+    block_ax: MomentumBlockSpace,
+) -> tuple[MomentumSpace, np.ndarray, np.ndarray] | None:
+    """Extract ``(left_space, left_coords, right_coords)`` without materialization."""
+    block = lazy_momentum_block(block_ax)
+    if block is not None:
+        try:
+            l_coords = np.asarray(block.left_space.fractional_coords(), dtype=float)[
+                block.left_idx
+            ]
+            r_coords = np.asarray(block.right_space.fractional_coords(), dtype=float)[
+                block.right_idx
+            ]
+        except (AttributeError, TypeError, ValueError, IndexError):
+            return None
+        return block.left_space, l_coords, r_coords
+    try:
+        left_sp = block_ax.left()
+        right_sp = block_ax.right()
+        l_coords = np.asarray(left_sp.fractional_coords(), dtype=float)
+        r_coords = np.asarray(right_sp.fractional_coords(), dtype=float)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return left_sp, l_coords, r_coords
+
+
 def _batch_axis_matches(op_ax: StateSpace[Any], iso_ax: StateSpace[Any]) -> bool:
     """Return True if batch axes align without reordering or MomentumSpace materialization."""
     if iso_ax is op_ax:
         return True
     if isinstance(iso_ax, MomentumSpace) and isinstance(op_ax, MomentumSpace):
-        if int(iso_ax.dim) != int(op_ax.dim):
-            return False
-        try:
-            iso_coords = np.asarray(iso_ax.fractional_coords(), dtype=float)
-            op_coords = np.asarray(op_ax.fractional_coords(), dtype=float)
-        except (AttributeError, TypeError, ValueError):
-            return False
-        return iso_coords.shape == op_coords.shape and bool(
-            np.allclose(iso_coords, op_coords, atol=1e-12)
-        )
+        return _momentum_space_pair_matches(op_ax, iso_ax)
     if isinstance(iso_ax, MomentumBlockSpace) and isinstance(op_ax, MomentumSpace):
-        block = lazy_momentum_block(iso_ax)
-        if block is not None:
-            if (
-                int(block.left_idx.shape[0]) != int(op_ax.dim)
-                or int(block.right_idx.shape[0]) != int(op_ax.dim)
-            ):
-                return False
-            if block.left_space is op_ax and block.right_space is op_ax:
-                target_idx = np.arange(int(op_ax.dim), dtype=block.left_idx.dtype)
-                return bool(
-                    np.array_equal(block.left_idx, target_idx)
-                    and np.array_equal(block.right_idx, target_idx)
-                )
-            try:
-                l_coords = np.asarray(block.left_space.fractional_coords(), dtype=float)[
-                    block.left_idx
-                ]
-                r_coords = np.asarray(block.right_space.fractional_coords(), dtype=float)[
-                    block.right_idx
-                ]
-                op_coords = np.asarray(op_ax.fractional_coords(), dtype=float)
-            except (AttributeError, TypeError, ValueError, IndexError):
-                return False
-            return (
-                l_coords.shape == op_coords.shape
-                and r_coords.shape == op_coords.shape
-                and bool(np.allclose(l_coords, op_coords, atol=1e-12))
-                and bool(np.allclose(r_coords, op_coords, atol=1e-12))
-            )
-        if int(iso_ax.dim) != int(op_ax.dim):
+        info = _block_coords_and_left_space(iso_ax)
+        if info is None:
+            return False
+        left_sp, l_coords, r_coords = info
+        if int(l_coords.shape[0]) != int(op_ax.dim) or not _same_reciprocal_mesh_meta(
+            left_sp, op_ax
+        ):
             return False
         try:
-            left_coords = np.asarray(iso_ax.left().fractional_coords(), dtype=float)
-            right_coords = np.asarray(iso_ax.right().fractional_coords(), dtype=float)
             op_coords = np.asarray(op_ax.fractional_coords(), dtype=float)
         except (AttributeError, TypeError, ValueError):
             return False
         return (
-            left_coords.shape == op_coords.shape
-            and right_coords.shape == op_coords.shape
-            and bool(np.allclose(left_coords, op_coords, atol=1e-12))
-            and bool(np.allclose(right_coords, op_coords, atol=1e-12))
+            l_coords.shape == op_coords.shape
+            and r_coords.shape == op_coords.shape
+            and bool(np.allclose(l_coords, op_coords, atol=1e-12))
+            and bool(np.allclose(r_coords, op_coords, atol=1e-12))
         )
-    if isinstance(iso_ax, MomentumSpace) or isinstance(op_ax, MomentumSpace):
+    if isinstance(op_ax, MomentumBlockSpace) and isinstance(iso_ax, MomentumSpace):
+        return _batch_axis_matches(iso_ax, op_ax)
+    if isinstance(op_ax, MomentumBlockSpace) and isinstance(iso_ax, MomentumBlockSpace):
+        info_a = _block_coords_and_left_space(op_ax)
+        info_b = _block_coords_and_left_space(iso_ax)
+        if info_a is None or info_b is None:
+            return False
+        la_sp, la_c, ra_c = info_a
+        lb_sp, lb_c, rb_c = info_b
+        if not _same_reciprocal_mesh_meta(la_sp, lb_sp):
+            return False
+        return (
+            la_c.shape == lb_c.shape
+            and ra_c.shape == rb_c.shape
+            and bool(np.allclose(la_c, lb_c, atol=1e-12))
+            and bool(np.allclose(ra_c, rb_c, atol=1e-12))
+        )
+    if isinstance(iso_ax, (MomentumSpace, MomentumBlockSpace)) or isinstance(
+        op_ax, (MomentumSpace, MomentumBlockSpace)
+    ):
         return False
     return iso_ax == op_ax and list(iso_ax.elements()) == list(op_ax.elements())
 
@@ -207,24 +254,87 @@ def _batch_axis_matches(op_ax: StateSpace[Any], iso_ax: StateSpace[Any]) -> bool
 def _hilbert_order_matches(op_ax: StateSpace[Any], iso_ax: StateSpace[Any]) -> bool:
     if iso_ax is op_ax:
         return True
-    if isinstance(iso_ax, MomentumSpace) or isinstance(op_ax, MomentumSpace):
+    if isinstance(iso_ax, (MomentumSpace, MomentumBlockSpace)) or isinstance(
+        op_ax, (MomentumSpace, MomentumBlockSpace)
+    ):
         return False
     return iso_ax == op_ax and list(iso_ax.elements()) == list(op_ax.elements())
 
 
+def _resolve_project_batch_axis(
+    op_ax: StateSpace[Any],
+    left_ax: StateSpace[Any],
+    right_ax: StateSpace[Any],
+) -> StateSpace[Any] | None:
+    """Return output batch axis for ``L^H O R`` without materializing momenta, or ``None``."""
+    l_is_block = isinstance(left_ax, MomentumBlockSpace)
+    r_is_block = isinstance(right_ax, MomentumBlockSpace)
+    if not l_is_block and not r_is_block:
+        if _batch_axis_matches(op_ax, left_ax) and _batch_axis_matches(op_ax, right_ax):
+            return op_ax
+        return None
+    if not isinstance(op_ax, MomentumSpace):
+        return None
+    if not _batch_axis_matches(op_ax, left_ax) or not _batch_axis_matches(op_ax, right_ax):
+        return None
+    n_k = int(op_ax.dim)
+
+    if isinstance(left_ax, MomentumBlockSpace) and isinstance(right_ax, MomentumBlockSpace):
+        lb = lazy_momentum_block(left_ax)
+        rb = lazy_momentum_block(right_ax)
+        if lb is None or rb is None:
+            return None
+        if int(lb.right_space.dim) != n_k or int(rb.right_space.dim) != n_k:
+            return None
+        id_idx = np.arange(n_k, dtype=lb.right_idx.dtype)
+        if not (np.array_equal(lb.right_idx, id_idx) and np.array_equal(rb.right_idx, id_idx)):
+            return None
+        if lb.right_space is rb.right_space or lb.right_space == rb.right_space:
+            return lb.right_space
+        return MomentumBlockSpace.from_indexed_pairs(
+            lb.right_space, rb.right_space, lb.right_idx, rb.right_idx
+        )
+
+    if isinstance(left_ax, MomentumBlockSpace):
+        lb = lazy_momentum_block(left_ax)
+        if lb is None or int(lb.right_space.dim) != n_k:
+            return None
+        id_idx = np.arange(n_k, dtype=lb.right_idx.dtype)
+        if not np.array_equal(lb.right_idx, id_idx):
+            return None
+        if lb.right_space is op_ax or lb.right_space == op_ax:
+            return op_ax
+        return left_ax.transposed()
+
+    if isinstance(right_ax, MomentumBlockSpace):
+        rb = lazy_momentum_block(right_ax)
+        if rb is None or int(rb.right_space.dim) != n_k:
+            return None
+        id_idx = np.arange(n_k, dtype=rb.right_idx.dtype)
+        if not np.array_equal(rb.right_idx, id_idx):
+            return None
+        if rb.right_space is op_ax or rb.right_space == op_ax:
+            return op_ax
+        return right_ax
+
+    return None
+
+
 def _fast_project_aligned(
     operator: Tensor[Any], left: Tensor[Any], right: Tensor[Any]
-) -> tuple[Tensor[Any], Tensor[Any]] | None:
+) -> tuple[Tensor[Any], Tensor[Any], tuple[StateSpace[Any], ...]] | None:
     """Align non-momentum contraction axes when batch axes match without K materialization."""
     rank_ = operator.rank()
     if left.rank() != rank_ or right.rank() != rank_:
         return None
+    out_batch_dims: list[StateSpace[Any]] = []
     for axis in range(rank_ - 2):
-        if not (
-            _batch_axis_matches(operator.dims[axis], left.dims[axis])
-            and _batch_axis_matches(operator.dims[axis], right.dims[axis])
-        ):
+        resolved = _resolve_project_batch_axis(
+            operator.dims[axis], left.dims[axis], right.dims[axis]
+        )
+        if resolved is None:
             return None
+        out_batch_dims.append(resolved)
 
     op_left, op_right = operator.dims[-2], operator.dims[-1]
     l_in, r_in = left.dims[-2], right.dims[-2]
@@ -252,7 +362,7 @@ def _fast_project_aligned(
         or int(operator.data.shape[-1]) != int(right_al.data.shape[-2])
     ):
         return None
-    return left_al, right_al
+    return left_al, right_al, tuple(out_batch_dims)
 
 
 def isfinite(tensor: Tensor[Any]) -> Tensor[Any]:
@@ -275,6 +385,96 @@ def hermitize(tensor: Tensor[Any]) -> Tensor[Any]:
     if input_finite and not bool(torch.isfinite(out).all().item()):
         raise RuntimeError(f"hermitize output overflowed target dtype {out_dtype}.")
     return Tensor(data=out, dims=target.dims)
+
+
+def spectral_projector(
+    operator: Tensor[Any],
+    *,
+    n_occ: int | None = None,
+    threshold: float | None = None,
+    zero_tol: float = 1e-11,
+    require_gap: bool = False,
+    gap_tol: float = 1e-12,
+) -> Tensor[Any]:
+    r"""Build a Hermitian spectral projector ``P = W diag(f(E)) W†`` in aligned dims.
+
+    Aligns the last two Hilbert axes to a common row basis before computing
+    :func:`~qten.linalg.decompose.eigh`, guaranteeing strict Hermiticity
+    (``P† = P``) and idempotency (``P² = P``).
+
+    Uniqueness & symbolic basis covariance
+    --------------------------------------
+    - In ``threshold`` / default ``zero_tol`` mode, whenever the cutoff avoids
+      the spectrum, the occupied spectral subspace is uniquely determined by
+      ``operator`` and strictly covariant under independent row/column symbolic
+      basis permutations.
+    - In fixed-rank ``n_occ`` mode (``0 < n_occ < n_orb``), the rank-``n_occ``
+      lowest-energy spectral projector is unique (and basis-permutation
+      covariant) **only** when a nonzero spectral gap separates the occupied
+      and unoccupied manifolds, :math:`E_{n_{\mathrm{occ}}} - E_{n_{\mathrm{occ}}-1} > 0`.
+      When ``n_occ`` cuts inside a degenerate eigenspace, ``eigh`` returns a
+      valid Hermitian idempotent projector onto *one* lowest-energy subspace of
+      rank ``n_occ``, whose gauge within the degenerate manifold is not uniquely
+      fixed by ``operator``. Pass ``require_gap=True`` to reject degenerate
+      ``n_occ`` cuts explicitly.
+
+    Selection modes (mutually exclusive):
+    - ``n_occ is not None``: occupy the lowest ``n_occ`` eigenstates at every
+      leading batch index (``0 <= n_occ <= n_orb``).
+    - ``threshold is not None``: occupy eigenstates satisfying ``E < threshold``.
+    - Default (both ``None``): occupy strictly negative eigenstates
+      ``E < -zero_tol``.
+    """
+    if n_occ is not None and threshold is not None:
+        raise ValueError("Provide at most one of n_occ or threshold.")
+    if not isinstance(require_gap, bool):
+        raise ValueError(f"require_gap must be a bool, got {require_gap!r}.")
+    tol = validate_nonneg_finite(zero_tol, "zero_tol")
+    g_tol = validate_nonneg_finite(gap_tol, "gap_tol")
+    if threshold is not None:
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            raise ValueError(f"threshold must be a finite number, got {threshold!r}.")
+        thresh_val = float(threshold)
+        if not math.isfinite(thresh_val):
+            raise ValueError(f"threshold must be finite, got {threshold!r}.")
+    else:
+        thresh_val = -tol
+
+    aligned = _align_square_operator(operator, "spectral_projector")
+    _require_finite_tensor(aligned.data, "operator")
+    n_orb = int(aligned.shape[-1])
+    if n_occ is not None:
+        if isinstance(n_occ, bool) or not isinstance(n_occ, int) or not (0 <= n_occ <= n_orb):
+            raise ValueError(f"n_occ must be an int in [0, {n_orb}], got {n_occ!r}.")
+
+    evals_t, evecs_t = eigh(aligned)
+    if n_occ is not None:
+        if require_gap and 0 < n_occ < n_orb:
+            gaps = (evals_t.data.real[..., n_occ] - evals_t.data.real[..., n_occ - 1])
+            min_gap = float(gaps.amin().item()) if gaps.numel() else float("inf")
+            if min_gap <= g_tol:
+                raise ValueError(
+                    f"spectral_projector(n_occ={n_occ}, require_gap=True) cuts through a "
+                    f"degenerate or near-degenerate subspace: min gap = {min_gap:.3e} <= "
+                    f"gap_tol = {g_tol:.3e}."
+                )
+        if n_occ == 0:
+            out_dtype = (
+                aligned.data.dtype
+                if (aligned.data.is_floating_point() or aligned.data.is_complex())
+                else torch.float64
+            )
+            return Tensor(
+                data=torch.zeros(aligned.data.shape, dtype=out_dtype, device=aligned.data.device),
+                dims=aligned.dims,
+            )
+        occ_vecs = evecs_t[..., :n_occ]
+        return hermitize(occ_vecs @ occ_vecs.h(-2, -1))
+
+    evals_real = evals_t.data.real
+    occ_mask = (evals_real < thresh_val).to(dtype=evecs_t.data.dtype)
+    weighted = Tensor(data=evecs_t.data * occ_mask.unsqueeze(-2), dims=evecs_t.dims)
+    return hermitize(weighted @ evecs_t.h(-2, -1))
 
 
 def diagonal_shift(
@@ -477,21 +677,82 @@ def solve(
 
     a_flat = a_data.reshape(n_batch, p, p)
     b_flat = b_mat.reshape(n_batch, p, n_rhs)
-    out = torch.empty((n_batch, p, n_rhs), dtype=out_dtype, device=target_device)
     step = n_batch if chunk_size is None else int(chunk_size)
+    chunks: list[torch.Tensor] = []
+
+    extreme_lo = 1e-250
+    extreme_hi = 1e250
+
+    def _pow2_exponents(scale: torch.Tensor) -> torch.Tensor:
+        """Exact power-of-two exponent shift only for extreme nonzero scales.
+
+        Normal-range scales (``[1e-250, 1e250]``) and exact zeros receive
+        exponent ``0`` so normal solves incur zero scaling overhead/rounding
+        and zero RHS entries preserve exact autograd derivatives ``dX/dB``.
+        """
+        need = (scale > 0) & ((scale < extreme_lo) | (scale > extreme_hi))
+        if not bool(need.any().item()):
+            return torch.zeros(scale.shape, dtype=torch.int32, device=scale.device)
+        safe = torch.where(need, scale, torch.ones_like(scale))
+        _, exp2 = torch.frexp(safe)
+        return torch.where(
+            need,
+            -exp2.to(dtype=torch.int32),
+            torch.zeros_like(exp2, dtype=torch.int32),
+        )
+
+    def _apply_pow2_scale(x: torch.Tensor, exp_shift: torch.Tensor) -> torch.Tensor:
+        """Multiply ``x`` by exact ``2 ** exp_shift`` in overflow-safe steps."""
+        if x.numel() == 0 or not bool((exp_shift != 0).any().item()):
+            return x
+        out_x = x
+        rem = exp_shift
+        while bool((rem != 0).any().item()):
+            cur = rem.clamp(-512, 512)
+            factor = torch.pow(2.0, cur.to(dtype=torch.float64))
+            out_x = out_x * factor
+            rem = rem - cur
+        return out_x
 
     for st in range(0, n_batch, step):
         en = min(n_batch, st + step)
         a_c = a_flat[st:en].to(dtype=work_dtype)
         b_c = b_flat[st:en].to(dtype=work_dtype)
-        x_c = torch.linalg.solve(a_c, b_c)
+        with torch.no_grad():
+            if a_c.is_complex():
+                s_a = torch.maximum(a_c.real.abs(), a_c.imag.abs()).amax(dim=(-2, -1))
+                s_b = (
+                    torch.maximum(b_c.real.abs(), b_c.imag.abs()).amax(dim=-2)
+                    if n_rhs > 0
+                    else torch.zeros(
+                        (en - st, 0), dtype=torch.float64, device=a_c.device
+                    )
+                )
+            else:
+                s_a = a_c.abs().amax(dim=(-2, -1))
+                s_b = (
+                    b_c.abs().amax(dim=-2)
+                    if n_rhs > 0
+                    else torch.zeros(
+                        (en - st, 0), dtype=torch.float64, device=a_c.device
+                    )
+                )
+            k_a = _pow2_exponents(s_a)  # (B,)
+            k_b = _pow2_exponents(s_b)  # (B, n_rhs)
+            k_out = k_a[:, None] - k_b  # (B, n_rhs)
+
+        a_norm = _apply_pow2_scale(a_c, k_a[:, None, None])
+        b_norm = _apply_pow2_scale(b_c, k_b[:, None, :])
+        x_norm = torch.linalg.solve(a_norm, b_norm)
+        x_c = _apply_pow2_scale(x_norm, k_out[:, None, :])
         if not bool(torch.isfinite(x_c).all().item()):
             raise RuntimeError("solve linear system produced non-finite values.")
         x_cast = x_c.to(dtype=out_dtype)
         if not bool(torch.isfinite(x_cast).all().item()):
             raise RuntimeError(f"solve output overflowed target dtype {out_dtype}.")
-        out[st:en] = x_cast
+        chunks.append(x_cast)
 
+    out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
     out_reshaped = out.reshape(*batch_shape, p, n_rhs)
     out_data = out_reshaped.squeeze(-1) if is_vec else out_reshaped
     return Tensor(data=out_data, dims=out_dims)
@@ -518,7 +779,7 @@ def project(
 
     aligned = _fast_project_aligned(operator, left, right_op)
     if aligned is not None:
-        left_al, right_al = aligned
+        left_al, right_al, out_batch_dims = aligned
         m = int(operator.data.shape[-2])
         n = int(operator.data.shape[-1])
         p = int(left_al.data.shape[-1])
@@ -552,10 +813,10 @@ def project(
                 else right_al.data.to(device=target_device, dtype=common_dtype)
             )
         data = (l_d.mH @ op_d) @ r_d if left_first else l_d.mH @ (op_d @ r_d)
-        return Tensor(
-            data=data,
-            dims=operator.dims[:-2] + (left_al.dims[-1], right_al.dims[-1]),
-        )
+        out_dims = out_batch_dims + (left_al.dims[-1], right_al.dims[-1])
+        if len(out_batch_dims) == 1 and isinstance(out_batch_dims[0], MomentumBlockSpace):
+            return MomentumBlockTensor(data=data, dims=out_dims)
+        return Tensor(data=data, dims=out_dims)
 
     m = int(operator.data.shape[-2])
     n = int(operator.data.shape[-1])
@@ -1090,17 +1351,30 @@ def verify_sector_decomposition(
             f"Complete sector decomposition requires total rank {n_orb}, got {total_rank}."
         )
 
+    if chunk is not None and (
+        isinstance(chunk, bool) or not isinstance(chunk, int) or chunk <= 0
+    ):
+        raise ValueError(f"chunk_k must be a positive int, got {chunk!r}.")
+
     flats = [
         f.data.detach().to(dtype=work_dtype).reshape(n_batch, n_orb, r)
         for f, r in zip(aligned, ranks, strict=True)
     ]
     device = ref.data.device
-    step = min(n_batch, 512) if chunk is None else min(n_batch, chunk)
 
     max_orth = 0.0
     check_comp = (require_complete is True) or (
         require_complete is None and total_rank == n_orb
     )
+    if n_batch == 0:
+        return {
+            "orthogonality_err": 0.0,
+            "completeness_err": 0.0 if check_comp else None,
+            "total_rank": int(total_rank),
+            "is_complete": bool(total_rank == n_orb),
+        }
+
+    step = min(n_batch, 512) if chunk is None else min(n_batch, chunk)
     comp_sq_sum = 0.0
     eye_n = (
         torch.eye(n_orb, dtype=work_dtype, device=device).unsqueeze(0)
@@ -1221,6 +1495,28 @@ def select_spectral_subspace(
     if rank is not None:
         if isinstance(rank, bool) or not isinstance(rank, int) or rank <= 0:
             raise ValueError(f"rank must be a positive int, got {rank!r}.")
+    if cutoff is not None:
+        if isinstance(cutoff, bool) or not isinstance(cutoff, (int, float)):
+            raise TypeError(f"cutoff must be a finite non-negative real number, got {cutoff!r}.")
+        c_check = float(cutoff)
+        if not math.isfinite(c_check) or c_check < 0.0:
+            raise ValueError(f"cutoff must be finite and >= 0, got {cutoff!r}.")
+    if energy_window is not None:
+        if (
+            not isinstance(energy_window, (tuple, list))
+            or len(energy_window) != 2
+            or isinstance(energy_window[0], bool)
+            or isinstance(energy_window[1], bool)
+        ):
+            raise TypeError(
+                f"energy_window must be a pair of finite real numbers, got {energy_window!r}."
+            )
+        lo_w, hi_w = float(energy_window[0]), float(energy_window[1])
+        if not (math.isfinite(lo_w) and math.isfinite(hi_w)) or lo_w > hi_w:
+            raise ValueError(f"Invalid energy_window {(lo_w, hi_w)!r}.")
+
+    if int(operator.data.shape[0]) == 0:
+        raise ValueError("select_spectral_subspace requires a non-empty momentum axis.")
 
     evals_t, evecs_t = _eigh(operator)
     evals = evals_t.data.real

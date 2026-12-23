@@ -1,7 +1,7 @@
 """Reciprocal-space finite-difference neighbor stencils and Bloch mesh helpers.
 
-Extracted into a standalone low-level module so :mod:`qten._disentangle`,
-:mod:`qten.linalg.symmetry`, and :mod:`qten.wannier` depend strictly downward
+Extracted into a standalone low-level module so :mod:`qten.wannier.spread`, :mod:`qten.wannier.localization`,
+:mod:`qten.wannier.disentangle`, and :mod:`qten.wannier.symmetric` depend strictly downward
 without circular imports. Public symbols remain re-exported from
 :mod:`qten.wannier`.
 """
@@ -16,16 +16,16 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .geometries import ReciprocalLattice
-from .geometries.transport import (
+from ..geometries import ReciprocalLattice
+from ..geometries.transport import (
     GeometryTransport,
     OrbitalEmbedding,
     PeriodicTransport,
     TransportSpec,
     resolve_transport,
 )
-from .linalg.tensors import Tensor
-from .symbolics import (
+from ..linalg.tensors import Tensor
+from ..symbolics import (
     HilbertSpace,
     IndexSpace,
     MomentumBlockSpace,
@@ -456,14 +456,14 @@ def _space_mesh(space: Any) -> tuple[np.ndarray, Any]:
             space.extract(ReciprocalLattice),
         )
     if isinstance(space, MomentumBlockSpace):
-        from .symbolics.state_space import lazy_momentum_block
+        from ..symbolics.state_space import lazy_momentum_block
 
         block = lazy_momentum_block(space)
         if block is not None:
             base = np.asarray(block.left_space.fractional_coords(), dtype=float)
             rows = base[np.asarray(block.left_idx, dtype=np.int64)]
             return rows, block.left_space.extract(ReciprocalLattice)
-    from .pointgroups.residuals import mesh_fractional_rows
+    from ..symbolics.state_space import mesh_fractional_rows
 
     momenta = [
         label[0] if isinstance(label, tuple) else label for label in space.elements()

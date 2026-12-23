@@ -9,10 +9,17 @@ three dimensions. Callers that want the hopping noise floor pass
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+
+from ._lattice_reduce import (
+    closest_lattice_shifts as _closest_lattice_shifts,
+    lll_reduce as _lll_reduce,
+    shortest_nonzero_lattice_length as _shortest_nonzero_lattice_length,
+)
 
 NOISE_FLOOR = 1e-10
 
@@ -25,20 +32,25 @@ def sig(value: float, digits: int = 6) -> float:
 
 
 def ws_inradius(basis: np.ndarray, shape: tuple[int, ...]) -> float:
-    """Radius of the sphere inscribed in the supercell Wigner–Seitz cell.
+    """Radius of the sphere inscribed in the supercell Wigner--Seitz cell.
 
-    ``L = A diag(N)`` and the radius is ``min ||L m|| / 2`` over nonzero
-    ``m`` in ``{-1, 0, 1}^d``.
+    Computes ``0.5 * lambda_1(L)`` where ``L = A diag(N)`` and ``lambda_1(L)``
+    is the exact shortest nonzero supercell lattice vector length found via LLL
+    basis reduction and sphere enumeration (basis-invariant under arbitrary
+    unimodular shears).
     """
-    metric = np.asarray(basis, dtype=float)
-    period = np.asarray(shape, dtype=float)
-    samples = np.stack(
-        np.meshgrid(*[(-1.0, 0.0, 1.0)] * len(shape), indexing="ij"),
-        axis=-1,
-    ).reshape(-1, len(shape))
-    steps = samples[np.any(samples != 0.0, axis=1)] * period
-    lengths = np.linalg.norm(metric @ steps.T, axis=0)
-    return 0.5 * float(np.min(lengths))
+    metric = np.asarray(basis, dtype=np.float64)
+    period = np.asarray(shape, dtype=np.float64)
+    if metric.ndim != 2 or metric.shape[1] != len(shape):
+        raise ValueError(
+            f"basis must have shape (D, {len(shape)}), got {metric.shape}."
+        )
+    if not (np.isfinite(metric).all() and np.isfinite(period).all()):
+        raise ValueError("basis and shape must be finite.")
+    if np.any(period <= 0.0):
+        raise ValueError(f"shape entries must be positive, got {shape!r}.")
+    supercell = metric @ np.diag(period)
+    return 0.5 * _shortest_nonzero_lattice_length(supercell)
 
 
 def cell_edge(basis: np.ndarray, shape: tuple[int, ...]) -> float:
@@ -51,12 +63,13 @@ def directional_period(
     shape: tuple[int, ...],
     direction: np.ndarray,
 ) -> float:
-    """Full Wigner–Seitz span ``2 r_ws`` along one cartesian direction.
+    """Full Wigner--Seitz span ``2 r_ws`` along one cartesian direction.
 
     ``r_ws`` is ``min_G |G|^2 / (2 |u · G|)`` over nonzero supercell vectors
     ``G``. When a lattice vector lies on the axis this span is that period.
     """
-    supercell = np.asarray(basis, dtype=float) @ np.diag(np.asarray(shape, dtype=float))
+    raw_supercell = np.asarray(basis, dtype=float) @ np.diag(np.asarray(shape, dtype=float))
+    supercell, _ = _lll_reduce(raw_supercell)
     dimension = int(supercell.shape[1])
     unit = np.asarray(direction, dtype=float)
     unit = unit / float(np.linalg.norm(unit))
@@ -89,29 +102,29 @@ def minimum_image_vectors(
     delta: np.ndarray,
     shape: tuple[int, ...],
 ) -> np.ndarray:
-    """Shortest supercell image of fractional displacements ``delta``.
+    """Exact shortest supercell image of fractional displacements ``delta``.
 
-    ``delta`` has shape ``(D, n)``. Images are ``delta + N m`` for
-    ``m`` in ``{-1, 0, 1}^D``. Equal distances keep the centered image.
+    ``delta`` has shape ``(D, n)``. Finds the exact integer supercell shift
+    ``m`` in ``Z^D`` minimizing ``||A (delta + N m)||_2`` via LLL reduction
+    and Fincke--Pohst sphere enumeration (provably complete for arbitrary
+    sheared cells and displacements). Equal distances keep the centered image.
     """
-    metric = np.asarray(basis, dtype=float)
-    vectors = np.array(delta, dtype=float, copy=True)
-    dimension = int(vectors.shape[0])
-    periods = np.asarray(shape, dtype=float).reshape(dimension, 1)
-    best = np.sum((metric @ vectors) ** 2, axis=0)
-    shifts = np.stack(
-        np.meshgrid(*([(-1.0, 0.0, 1.0)] * dimension), indexing="ij"),
-        axis=-1,
-    ).reshape(-1, dimension)
-    for shift in shifts:
-        if not np.any(shift):
-            continue
-        image = vectors + periods * shift.reshape(dimension, 1)
-        dist = np.sum((metric @ image) ** 2, axis=0)
-        closer = dist + 1e-18 < best
-        vectors[:, closer] = image[:, closer]
-        best = np.minimum(best, dist)
-    return vectors
+    metric = np.asarray(basis, dtype=np.float64)
+    vectors = np.array(delta, dtype=np.float64, copy=True)
+    if vectors.ndim != 2:
+        raise ValueError(f"delta must have shape (D, n), got {vectors.shape}.")
+    dimension, n_pts = int(vectors.shape[0]), int(vectors.shape[1])
+    if len(shape) != dimension:
+        raise ValueError(
+            f"shape length ({len(shape)}) must match delta rows ({dimension})."
+        )
+    if n_pts == 0:
+        return vectors
+    periods = np.asarray(shape, dtype=np.float64)
+    supercell = metric @ np.diag(periods)
+    targets_cart = metric @ vectors
+    shifts = _closest_lattice_shifts(supercell, targets_cart, prefer_zero_tie=True)
+    return vectors + periods[:, None] * shifts.astype(np.float64)
 
 
 def bin_max(radii: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -130,20 +143,47 @@ def bin_max(radii: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarr
     return keys[starts].astype(float), np.maximum.reduceat(kept, starts)
 
 
+def _fit_linear_if_identifiable(
+    x: np.ndarray, y: np.ndarray
+) -> tuple[float, float] | None:
+    """Fit ``y ~ slope * x + intercept`` only when design matrix ``[x, 1]`` has full rank 2."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    if x_arr.size < 2 or not (np.isfinite(x_arr).all() and np.isfinite(y_arr).all()):
+        return None
+    x_span = float(np.max(x_arr) - np.min(x_arr))
+    x_scale = max(1.0, float(np.max(np.abs(x_arr))))
+    if x_span <= 1e-12 * x_scale:
+        return None
+    design = np.column_stack([x_arr, np.ones_like(x_arr)])
+    if int(np.linalg.matrix_rank(design)) < 2:
+        return None
+    coef, _, _, _ = np.linalg.lstsq(design, y_arr, rcond=None)
+    slope, intercept = float(coef[0]), float(coef[1])
+    if not (math.isfinite(slope) and math.isfinite(intercept)):
+        return None
+    return slope, intercept
+
+
 def _slope_pair(
     radii: np.ndarray, values: np.ndarray
 ) -> tuple[float | None, float | None, int]:
     """Local ``kappa = -d ln A / dr`` and ``alpha = -d ln A / d ln r``."""
-    mask = (radii > 1e-8) & (values > 0.0)
+    mask = (radii > 1e-8) & (values > 0.0) & np.isfinite(radii) & np.isfinite(values)
     count = int(np.count_nonzero(mask))
     if count < 2:
         return None, None, count
-    fit_r = np.asarray(radii, dtype=float)[mask]
-    logs = np.log(np.asarray(values, dtype=float)[mask])
-    slope = float(np.polyfit(fit_r, logs, 1)[0])
+    fit_r = np.asarray(radii, dtype=np.float64)[mask]
+    logs = np.log(np.asarray(values, dtype=np.float64)[mask])
+    lin = _fit_linear_if_identifiable(fit_r, logs)
+    if lin is None:
+        return None, None, count
+    slope, _ = lin
     alpha = None
     if np.all(fit_r > 0.0):
-        alpha = sig(-float(np.polyfit(np.log(fit_r), logs, 1)[0]))
+        pow_lin = _fit_linear_if_identifiable(np.log(fit_r), logs)
+        if pow_lin is not None:
+            alpha = sig(-pow_lin[0])
     return sig(-slope), alpha, count
 
 
@@ -217,22 +257,26 @@ def slope_row(
 
 
 def radial_second_moment(displacements: np.ndarray, weights: np.ndarray) -> float:
-    """Marzari--Vanderbilt spread ``<r^2> - |<r>|^2`` of one orbital.
+    """Marzari--Vanderbilt spread ``<|r - <r>|^2>`` of one orbital.
 
     ``displacements`` has shape ``(D, n)`` and ``weights`` has shape ``(n,)``.
+    Evaluated in centered form to avoid catastrophic cancellation for large
+    coordinates.
     """
-    disp = np.asarray(displacements, dtype=float)
-    load = np.asarray(weights, dtype=float).reshape(-1)
+    disp = np.asarray(displacements, dtype=np.float64)
+    load = np.asarray(weights, dtype=np.float64).reshape(-1)
     if disp.ndim != 2 or disp.shape[1] != load.shape[0]:
         raise ValueError(
             f"displacements must have shape (D, {load.shape[0]}), got {disp.shape}"
         )
+    if not (np.isfinite(disp).all() and np.isfinite(load).all()):
+        raise ValueError("displacements and weights must be finite.")
     norm = float(load.sum())
     if norm <= 0.0:
         return 0.0
     center = (disp * load).sum(axis=1) / norm
-    second = float(np.sum(np.sum(disp**2, axis=0) * load) / norm)
-    return float(second - float(np.dot(center, center)))
+    shifted = disp - center[:, None]
+    return float(np.sum(np.sum(shifted**2, axis=0) * load) / norm)
 
 
 def window_overshoot(
@@ -351,39 +395,60 @@ def exponential_fit(
     window_order = np.argsort(radii[window], kind="mergesort")
     fit_radii = radii[window][window_order]
     logs = np.log(values[window][window_order])
-    slope, intercept = (float(coef) for coef in np.polyfit(fit_radii, logs, 1))
-    power_slope, power_intercept = (
-        float(coef) for coef in np.polyfit(np.log(fit_radii), logs, 1)
-    )
+
+    exp_fit = _fit_linear_if_identifiable(fit_radii, logs)
+    pow_fit = _fit_linear_if_identifiable(np.log(fit_radii), logs)
+    if exp_fit is None or pow_fit is None:
+        return result
+
+    slope, intercept = exp_fit
+    power_slope, power_intercept = pow_fit
+
+    fit_payload: dict[str, Any] = {
+        "xi": round(-1.0 / slope, 4) if slope < 0 else None,
+        "exponential_r2": round(_log_score(logs, slope * fit_radii + intercept), 4),
+        "power_alpha": round(-power_slope, 4),
+        "power_r2": round(
+            _log_score(logs, power_slope * np.log(fit_radii) + power_intercept), 4
+        ),
+        "fit_distance": fit_radii.tolist(),
+        "fit_exponential": np.exp(slope * fit_radii + intercept).tolist(),
+        "fit_power": np.exp(
+            power_slope * np.log(fit_radii) + power_intercept
+        ).tolist(),
+        "fit_slope": slope,
+        "fit_intercept": intercept,
+    }
+
     hybrid_design = np.column_stack(
         [np.ones_like(fit_radii), np.log(fit_radii), fit_radii]
     )
-    hybrid_coef, _, _, _ = np.linalg.lstsq(hybrid_design, logs, rcond=None)
-    hybrid_beta = -float(hybrid_coef[1])
-    hybrid_kappa = -float(hybrid_coef[2])
-    result.update(
-        {
-            "xi": round(-1.0 / slope, 4) if slope < 0 else None,
-            "exponential_r2": round(_log_score(logs, slope * fit_radii + intercept), 4),
-            "power_alpha": round(-power_slope, 4),
-            "power_r2": round(
-                _log_score(logs, power_slope * np.log(fit_radii) + power_intercept), 4
-            ),
-            "hybrid_beta": round(hybrid_beta, 4),
-            "hybrid_kappa": round(hybrid_kappa, 6),
-            "hybrid_r2": round(_log_score(logs, hybrid_design @ hybrid_coef), 4),
-            "fit_distance": fit_radii.tolist(),
-            "fit_exponential": np.exp(slope * fit_radii + intercept).tolist(),
-            "fit_power": np.exp(
-                power_slope * np.log(fit_radii) + power_intercept
-            ).tolist(),
-            "fit_hybrid": np.exp(hybrid_design @ hybrid_coef).tolist(),
-            "alpha_eff": [
-                round(hybrid_beta + hybrid_kappa * float(radius), 6)
-                for radius in fit_radii
-            ],
-            "fit_slope": slope,
-            "fit_intercept": intercept,
-        }
-    )
+    if int(np.linalg.matrix_rank(hybrid_design)) == 3:
+        hybrid_coef, _, _, _ = np.linalg.lstsq(hybrid_design, logs, rcond=None)
+        hybrid_beta = -float(hybrid_coef[1])
+        hybrid_kappa = -float(hybrid_coef[2])
+        fit_payload.update(
+            {
+                "hybrid_beta": round(hybrid_beta, 4),
+                "hybrid_kappa": round(hybrid_kappa, 6),
+                "hybrid_r2": round(_log_score(logs, hybrid_design @ hybrid_coef), 4),
+                "fit_hybrid": np.exp(hybrid_design @ hybrid_coef).tolist(),
+                "alpha_eff": [
+                    round(hybrid_beta + hybrid_kappa * float(radius), 6)
+                    for radius in fit_radii
+                ],
+            }
+        )
+    else:
+        fit_payload.update(
+            {
+                "hybrid_beta": None,
+                "hybrid_kappa": None,
+                "hybrid_r2": None,
+                "fit_hybrid": None,
+                "alpha_eff": None,
+            }
+        )
+
+    result.update(fit_payload)
     return result

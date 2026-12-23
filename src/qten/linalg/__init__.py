@@ -31,6 +31,8 @@ Decompositions
   Sandwiched operator projection ``L† H R``.
 - [`hermitize`][qten.linalg.ops.hermitize]
   Hermitian symmetrization along the final two axes.
+- [`spectral_projector`][qten.linalg.ops.spectral_projector]
+  Hermitian spectral projector ``W diag(f(E)) W†`` in aligned symbolic dims.
 - [`diagonal_shift`][qten.linalg.ops.diagonal_shift]
   Scalar identity shift along the final two square axes.
 - [`trace`][qten.linalg.ops.trace]
@@ -82,6 +84,7 @@ from .ops import (
     projector_distance as projector_distance,
     select_spectral_subspace as select_spectral_subspace,
     solve as solve,
+    spectral_projector as spectral_projector,
     subspace_overlap_svdvals as subspace_overlap_svdvals,
     trace as trace,
     traceless as traceless,
@@ -97,12 +100,10 @@ from .symmetry import (
     IsotypicBlock as IsotypicBlock,
     IsotypicDecomposition as IsotypicDecomposition,
     ManifoldOptResult as ManifoldOptResult,
-    SymmetricDisentangleResult as SymmetricDisentangleResult,
     SymmetryAdaptedBasis as SymmetryAdaptedBasis,
     align_representation_basis as align_representation_basis,
     antiunitary_intertwiner as antiunitary_intertwiner,
     classify_frobenius_schur_structure as classify_frobenius_schur_structure,
-    disentangle_subspace_symmetric as disentangle_subspace_symmetric,
     irrep_projector as irrep_projector,
     isotypic_decomposition as isotypic_decomposition,
     optimize_grassmann_symmetric as optimize_grassmann_symmetric,

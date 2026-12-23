@@ -136,46 +136,82 @@ def _momentum_match_indices(
     else:
         M, c = transform, None
 
-    precision = get_precision_config()
-    src_frac = np.asarray(src.fractional_coords(), dtype=precision.np_float)
-    mapped = src_frac @ M.T
+    src_frac = np.asarray(src.fractional_coords(), dtype=np.float64)
+    mapped = src_frac @ np.asarray(M, dtype=np.float64).T
     if c is not None:
-        mapped = mapped + c
+        mapped = mapped + np.asarray(c, dtype=np.float64)
     mapped_wrapped = mapped - np.floor(mapped)
 
     dest_recip = dest.extract(ReciprocalLattice)
-    boundary_np = np.array(
-        dest_recip.lattice.boundaries.basis.evalf(),
-        dtype=precision.np_float,
-    )
-    D = abs(int(round(np.linalg.det(boundary_np))))
-    mapped_scaled = np.rint(mapped_wrapped * D).astype(np.int64) % D
-    dest_frac = np.asarray(dest.fractional_coords(), dtype=precision.np_float)
-    dest_coords = np.rint(dest_frac * D).astype(np.int64) % D
+    dest_frac = np.asarray(dest.fractional_coords(), dtype=np.float64)
+    dest_wrapped = dest_frac - np.floor(dest_frac)
     dest_indices = np.arange(dest.dim, dtype=np.int64)
 
-    def _row_keys(arr: np.ndarray) -> np.ndarray:
-        arr_c = np.ascontiguousarray(arr)
-        return arr_c.view(np.dtype((np.void, arr_c.dtype.itemsize * arr_c.shape[1])))
-
-    src_keys = _row_keys(mapped_scaled).reshape(-1)
-    dest_keys = _row_keys(dest_coords).reshape(-1)
-    order = np.argsort(dest_keys)
-    sorted_dest_keys = dest_keys[order]
-
-    pos = np.searchsorted(sorted_dest_keys, src_keys)
-    in_range = pos < sorted_dest_keys.size
-    matched = np.zeros_like(in_range, dtype=bool)
-    matched[in_range] = sorted_dest_keys[pos[in_range]] == src_keys[in_range]
-    if not np.all(matched):
-        bad_idx = int(np.flatnonzero(~matched)[0])
-        gcoord = tuple(int(x) for x in mapped_scaled[bad_idx])
-        raise ValueError(
-            f"Source momentum maps to scaled coord {gcoord} (D={D}), "
-            f"not in destination BZ."
+    # Prefer per-axis diagonal periods over det(boundary) to preserve precision
+    # on large 3D meshes; fall back to det(boundary) for sheared cells.
+    diag_periods = dest_recip.diagonal_periods
+    if diag_periods is not None and len(diag_periods) == mapped_wrapped.shape[1]:
+        denoms = np.asarray(diag_periods, dtype=np.float64)
+        mod_ints = np.asarray(diag_periods, dtype=np.int64)
+    else:
+        boundary_np = np.array(
+            dest_recip.lattice.boundaries.basis.evalf(),
+            dtype=np.float64,
         )
+        D = abs(int(round(np.linalg.det(boundary_np))))
+        denoms = np.full(mapped_wrapped.shape[1], float(D), dtype=np.float64)
+        mod_ints = np.full(mapped_wrapped.shape[1], D, dtype=np.int64)
 
-    indices = dest_indices[order[pos]]
+    mapped_scaled_f = mapped_wrapped * denoms
+    dest_scaled_f = dest_wrapped * denoms
+    mapped_nearest = np.rint(mapped_scaled_f)
+    dest_nearest = np.rint(dest_scaled_f)
+    on_grid = np.allclose(
+        mapped_scaled_f, mapped_nearest, rtol=0.0, atol=1e-6
+    ) and np.allclose(dest_scaled_f, dest_nearest, rtol=0.0, atol=1e-6)
+
+    if on_grid:
+        mapped_scaled = np.mod(mapped_nearest.astype(np.int64), mod_ints)
+        dest_coords = np.mod(dest_nearest.astype(np.int64), mod_ints)
+
+        def _row_keys(arr: np.ndarray) -> np.ndarray:
+            arr_c = np.ascontiguousarray(arr)
+            return arr_c.view(np.dtype((np.void, arr_c.dtype.itemsize * arr_c.shape[1])))
+
+        src_keys = _row_keys(mapped_scaled).reshape(-1)
+        dest_keys = _row_keys(dest_coords).reshape(-1)
+        order = np.argsort(dest_keys)
+        sorted_dest_keys = dest_keys[order]
+
+        pos = np.searchsorted(sorted_dest_keys, src_keys)
+        in_range = pos < sorted_dest_keys.size
+        matched = np.zeros_like(in_range, dtype=bool)
+        matched[in_range] = sorted_dest_keys[pos[in_range]] == src_keys[in_range]
+        if not np.all(matched):
+            bad_idx = int(np.flatnonzero(~matched)[0])
+            gcoord = tuple(int(x) for x in mapped_scaled[bad_idx])
+            raise ValueError(
+                f"Source momentum maps to scaled coord {gcoord}, "
+                "not in destination BZ."
+            )
+        indices = dest_indices[order[pos]]
+    else:
+        # Non-grid momenta (e.g. path points): match by exact periodic torus tolerance
+        # rather than snapping distinct off-grid coordinates onto the same lattice point.
+        indices = np.empty(mapped_wrapped.shape[0], dtype=np.int64)
+        tol_match = 1e-8
+        for i in range(mapped_wrapped.shape[0]):
+            diff = np.abs(dest_wrapped - mapped_wrapped[i])
+            torus_diff = np.minimum(diff, 1.0 - diff)
+            max_comp = np.max(torus_diff, axis=1)
+            hits = np.flatnonzero(max_comp <= tol_match)
+            if hits.size == 0:
+                raise ValueError(
+                    f"Off-grid source momentum {tuple(float(x) for x in mapped_wrapped[i])} "
+                    "does not match any destination momentum within tolerance."
+                )
+            best_hit = int(hits[int(np.argmin(max_comp[hits]))])
+            indices[i] = dest_indices[best_hit]
 
     torch_device = device.torch_device() if device is not None else None
     return Tensor(
@@ -195,9 +231,10 @@ def _momentum_map(
     Batch-compute ``kspace.map(lambda k: raw_opr(k).fractional())``.
 
     *raw_opr* must be the **unwrapped** operator (e.g. ``lambda k: t @ k``).
-    Fractional wrapping is applied in bulk via numpy after the linear
-    transformation matrix has been determined by probing with ``d + 1``
-    reference momenta.
+    Fractional wrapping is applied in bulk via numpy in ``float64`` after the
+    linear transformation matrix has been determined by probing with ``d + 1``
+    reference momenta. Off-grid momenta retain their exact mapped coordinates
+    instead of snapping onto coarse grid points.
     """
     if kspace.dim == 0:
         return kspace
@@ -205,29 +242,36 @@ def _momentum_map(
     recip_lat = kspace.extract(ReciprocalLattice)
     dim = recip_lat.dim
     M, c, result_space = _probe_affine(raw_opr, recip_lat)
-    precision = get_precision_config()
     lazy_image = _lazy_mapped_momentum_space(kspace, M, c, result_space, dim)
     if lazy_image is not None:
         return lazy_image
-    k_frac = np.asarray(kspace.fractional_coords(), dtype=precision.np_float)
-    new_frac = k_frac @ M.T + c
+    k_frac = np.asarray(kspace.fractional_coords(), dtype=np.float64)
+    new_frac = k_frac @ np.asarray(M, dtype=np.float64).T + np.asarray(c, dtype=np.float64)
     new_frac_wrapped = new_frac - np.floor(new_frac)
 
     boundary_np = np.array(
         result_space.lattice.boundaries.basis.evalf(),
-        dtype=precision.np_float,
+        dtype=np.float64,
     )
     D = abs(int(round(np.linalg.det(boundary_np))))
-    grid_ints = np.rint(new_frac_wrapped * D).astype(np.int64) % D
+    scaled = new_frac_wrapped * float(D)
+    nearest = np.rint(scaled)
+    if np.allclose(scaled, nearest, rtol=0.0, atol=1e-6):
+        grid_ints = np.mod(nearest.astype(np.int64), D)
+        new_structure: OrderedDict[Momentum, int] = OrderedDict()
+        for i in range(kspace.dim):
+            rep = ImmutableDenseMatrix(
+                [sy.Rational(int(grid_ints[i, j]), D) for j in range(dim)]
+            )
+            new_structure[Momentum(rep=rep, space=result_space)] = i
+        return MomentumSpace(structure=restructure(new_structure))
 
-    new_structure: OrderedDict[Momentum, int] = OrderedDict()
-    for i in range(kspace.dim):
-        rep = ImmutableDenseMatrix(
-            [sy.Rational(int(grid_ints[i, j]), D) for j in range(dim)]
-        )
-        new_structure[Momentum(rep=rep, space=result_space)] = i
-
-    return MomentumSpace(structure=restructure(new_structure))
+    # Off-grid momenta: map each symbolic Momentum directly without grid snapping.
+    exact_structure: OrderedDict[Momentum, int] = OrderedDict()
+    for i, k_elem in enumerate(kspace.elements()):
+        mapped_k = raw_opr(k_elem).fractional()
+        exact_structure[mapped_k] = i
+    return MomentumSpace(structure=restructure(exact_structure))
 
 
 def _lazy_mapped_momentum_space(
@@ -1109,7 +1153,18 @@ def bandunfold(
 
     primitive_lattice = cast(Lattice, inverse_transform(folded_lattice))
 
-    folded_hilbert = cast(HilbertSpace, tensor.dims[2])
+    row_hilbert = cast(HilbertSpace, tensor.dims[1])
+    col_hilbert = cast(HilbertSpace, tensor.dims[2])
+    if row_hilbert != col_hilbert:
+        if row_hilbert.same_rays(col_hilbert):
+            tensor = tensor.align(1, col_hilbert)
+        else:
+            raise ValueError(
+                "bandunfold requires dims[1] and dims[2] to represent the same "
+                f"folded Hilbert space rays, got {row_hilbert!r} and {col_hilbert!r}."
+            )
+
+    folded_hilbert = col_hilbert
 
     primitive_reciprocal_lattice = primitive_lattice.dual
     primitive_k_space = brillouin_zone(primitive_reciprocal_lattice)

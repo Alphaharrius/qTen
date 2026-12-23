@@ -204,13 +204,22 @@ def _compute_wigner_seitz_plan(
     )
     periods = np.asarray(shape, dtype=float)
     enlarged = tuple(int(size * factor) for size, factor in zip(shape, scale))
-    images = np.stack(
-        np.meshgrid(*([np.array([-1, 0, 1])] * dim), indexing="ij"),
-        axis=-1,
-    ).reshape(-1, dim)
     shift = None
+    max_shift_norm = 0.0
     if orbital_offsets is not None:
         shift = orbital_offsets[None, :, :] - orbital_offsets[:, None, :]
+        if shift.size > 0:
+            max_shift_norm = float(
+                np.max(np.linalg.norm(shift @ basis.T, axis=-1))
+            )
+    from ..geometries._lattice_reduce import wigner_seitz_candidate_shifts
+
+    supercell = basis @ np.diag(periods)
+    images = wigner_seitz_candidate_shifts(
+        supercell,
+        basis @ (fourier_sign * mesh).T,
+        extra_radius=max_shift_norm,
+    )
     distances: list[np.ndarray] = []
     fine_indices: list[np.ndarray] = []
     for image in images:
@@ -546,11 +555,103 @@ def _restore_inverted_sublattice(
         return data
 
     count = int(data.shape[-1])
+    states = list(space.elements())
+
+    def _unit_cell_site_names(sublattice_key: tuple[sy.Expr, ...]) -> frozenset[str]:
+        """Return verified ``unit_cell`` site names whose fractional offset matches ``sublattice_key``."""
+        names: set[str] = set()
+        for idx in groups[sublattice_key]:
+            try:
+                off = cast(U1Basis, states[idx]).irrep_of(Offset)
+            except ValueError:
+                continue
+            lat_obj = off.space
+            if not isinstance(lat_obj, Lattice):
+                continue
+            for site_name, site_off in lat_obj.unit_cell.items():
+                if not isinstance(site_name, str):
+                    continue
+                frac_site = site_off.fractional()
+                site_key = tuple(
+                    sy.nsimplify(frac_site.rep[axis, 0]) % 1
+                    for axis in range(frac_site.dim)
+                )
+                if site_key == sublattice_key:
+                    names.add(site_name)
+        return frozenset(names)
+
+    def _internal_label_map(
+        indices: list[int], *, strip_site_names: frozenset[str] = frozenset()
+    ) -> dict[tuple[object, ...], int] | None:
+        mapping: dict[tuple[object, ...], int] = {}
+        for idx in indices:
+            key = tuple(
+                rep
+                for rep in states[idx].base
+                if not isinstance(rep, Offset)
+                and not (type(rep) is str and rep in strip_site_names)
+            )
+            if key in mapping:
+                # Duplicate non-offset quantum numbers on the same sublattice
+                # cannot be bijectively paired without guessing.
+                return None
+            mapping[key] = idx
+        return mapping
+
+    pairs: list[tuple[int, int]] | None = None
+    anchor_map = _internal_label_map(anchor)
+    partner_map = _internal_label_map(partner)
+    if (
+        anchor_map is not None
+        and partner_map is not None
+        and set(anchor_map.keys()) == set(partner_map.keys())
+    ):
+        pairs = [(anchor_map[key], partner_map[key]) for key in anchor_map]
+    else:
+        # Only strip string labels that match verified distinct unit_cell site
+        # identifiers for their own sublattice; never strip physical quantum
+        # numbers such as Spin or PointGroupBasis.
+        names_a = _unit_cell_site_names(anchor_key)
+        names_b = _unit_cell_site_names(partner_key)
+        strip_a = names_a - names_b
+        strip_b = names_b - names_a
+        if strip_a or strip_b:
+            a_stripped = _internal_label_map(anchor, strip_site_names=strip_a)
+            b_stripped = _internal_label_map(partner, strip_site_names=strip_b)
+            if (
+                a_stripped is not None
+                and b_stripped is not None
+                and set(a_stripped.keys()) == set(b_stripped.keys())
+            ):
+                pairs = [(a_stripped[key], b_stripped[key]) for key in a_stripped]
+
+    if pairs is None:
+        return data
+
     order = list(range(count))
-    for left, right in zip(anchor, partner, strict=True):
-        order[left], order[right] = order[right], order[left]
+    phase_ratios = [complex(1.0, 0.0)] * count
+    has_nonunit_phase = False
+    for left, right in pairs:
+        order[left] = right
+        order[right] = left
+        c_left = complex(sy.N(states[left].coef))
+        c_right = complex(sy.N(states[right].coef))
+        if abs(c_left - c_right) > 1e-12:
+            # Moving state `right` into slot `left` must preserve basis ray phase.
+            phase_ratios[left] = c_right / c_left
+            phase_ratios[right] = c_left / c_right
+            has_nonunit_phase = True
+
     permutation = torch.tensor(order, device=data.device)
     gauged = data.index_select(1, permutation).index_select(2, permutation)
+    if has_nonunit_phase:
+        if not torch.is_complex(gauged):
+            complex_dtype = (
+                torch.complex128 if gauged.dtype == torch.float64 else torch.complex64
+            )
+            gauged = gauged.to(complex_dtype)
+        p_vec = torch.tensor(phase_ratios, dtype=gauged.dtype, device=data.device)
+        gauged = p_vec.conj().view(1, -1, 1) * gauged * p_vec.view(1, 1, -1)
     # m = 0 exchanges the sites and leaves a real matrix real. Skipping the
     # phase also keeps the rectangular FFT path off torch.exp.
     if all(shift == 0 for shift in cell):

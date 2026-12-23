@@ -20,6 +20,10 @@ from ..geometries.fourier import (
     fourier_transform,
 )
 from ..linalg._mb_tensor import MomentumBlockTensor
+from ..linalg._numerics import (
+    require_finite_tensor,
+    validate_nonneg_finite,
+)
 from ..linalg._parallel import batched_cpu_linalg
 from ..linalg.tensors import Tensor
 from ..symbolics import (
@@ -30,6 +34,7 @@ from ..symbolics import (
     brillouin_zone,
     fractional_opr,
     rebase_opr,
+    same_rays,
 )
 from ..symbolics.state_space import (
     _reduced_momentum_pq,
@@ -311,22 +316,79 @@ def svd_projection(
         raise TypeError("The second dimension of target must be a HilbertSpace.")
     if not isinstance(source.dims[1], HilbertSpace):
         raise TypeError("The second dimension of source must be a HilbertSpace.")
+    svd_tol = validate_nonneg_finite(svd_threshold, "svd_threshold")
 
-    eps = torch.finfo(target.data.real.dtype).eps
+    if not same_rays(target.dims[1], source.dims[1]):
+        raise ValueError(
+            "target and source orbital HilbertSpaces must span the same rays."
+        )
+    if source.dims[0] is not target.dims[0] and source.dims[0] != target.dims[0]:
+        source = source.align(0, target.dims[0])
+    if source.dims[1] is not target.dims[1] and source.dims[1] != target.dims[1]:
+        source = source.align(1, target.dims[1])
+
+    if target.data.dtype == torch.bool or source.data.dtype == torch.bool:
+        raise TypeError("svd_projection does not accept boolean tensors.")
+    require_finite_tensor(target.data, "svd_projection target")
+    require_finite_tensor(source.data, "svd_projection source")
+
+    target_device = target.data.device
+    common_dtype = torch.promote_types(target.data.dtype, source.data.dtype)
+    if not (common_dtype.is_floating_point or common_dtype.is_complex):
+        common_dtype = torch.float64
+    target_data = target.data.to(device=target_device, dtype=common_dtype)
+    source_data = source.data.to(device=target_device, dtype=common_dtype)
+
+    work_dtype = torch.complex128 if common_dtype.is_complex else torch.float64
+    eps = torch.finfo(
+        torch.float32
+        if common_dtype in (torch.float32, torch.complex64)
+        else (
+            torch.float16
+            if common_dtype == torch.float16
+            else (
+                torch.bfloat16
+                if common_dtype == torch.bfloat16
+                else torch.float64
+            )
+        )
+    ).eps
+
+    def _safe_col_norms(data: torch.Tensor) -> torch.Tensor:
+        """Compute per-column 2-norms without squaring overflow/underflow."""
+        w = data.to(dtype=work_dtype)
+        if w.is_complex():
+            cmax = torch.maximum(w.real.abs(), w.imag.abs()).amax(dim=1, keepdim=True)
+        else:
+            cmax = w.abs().amax(dim=1, keepdim=True)
+        nz = cmax > 0
+        if not bool(nz.any().item()):
+            return cmax.squeeze(1)
+        sub = nz & (cmax < 1e-300)
+        boost = 2.0**512
+        safe_c = torch.where(nz, cmax, torch.ones_like(cmax))
+        scaled = torch.where(
+            sub,
+            (w * boost) / (safe_c * boost),
+            torch.where(nz, w / safe_c, torch.zeros_like(w)),
+        )
+        return torch.linalg.vector_norm(scaled, dim=1) * cmax.squeeze(1)
 
     def _valid_column_mask(data: torch.Tensor) -> torch.Tensor:
-        norms = (data.abs() ** 2).sum(dim=1)
-        if not norms.numel():
-            return torch.zeros_like(norms, dtype=torch.bool)
-        scale = norms.amax(dim=1, keepdim=True).clamp_min(1.0)
-        # Zero-padded columns are expected to have vanishing norm compared to
-        # genuine state columns. Use a noticeably looser threshold than machine
-        # epsilon so tiny numerical leakage does not resurrect padded bands.
-        tol = scale * (eps**0.5) * max(data.shape[1], 1) * 8
-        return norms > tol
+        col_norms = _safe_col_norms(data)
+        if not col_norms.numel():
+            return torch.zeros_like(col_norms, dtype=torch.bool)
+        global_scale = float(col_norms.amax().item())
+        if global_scale == 0.0:
+            return torch.zeros_like(col_norms, dtype=torch.bool)
+        # Scale-invariant relative threshold on column 2-norms so uniform
+        # rescalings (e.g. source *= 1e-5) preserve all genuine columns while
+        # still filtering machine-zero padded columns.
+        tol = global_scale * (eps**0.5) * (max(data.shape[1], 1) ** 0.5) * 8.0
+        return col_norms > tol
 
-    valid_target_mask = _valid_column_mask(target.data)
-    valid_source_mask = _valid_column_mask(source.data)
+    valid_target_mask = _valid_column_mask(target_data)
+    valid_source_mask = _valid_column_mask(source_data)
 
     def _pack_active_columns(
         data: torch.Tensor, mask: torch.Tensor
@@ -338,19 +400,38 @@ def svd_projection(
         return packed, packed_mask.sum(dim=1), order
 
     packed_target, target_counts, _ = _pack_active_columns(
-        target.data, valid_target_mask
+        target_data, valid_target_mask
     )
     packed_source, source_counts, source_order = _pack_active_columns(
-        source.data, valid_source_mask
+        source_data, valid_source_mask
     )
 
-    projected_packed = target.data.new_zeros(
-        target.data.shape[0],
-        target.data.shape[1],
-        source.data.shape[2],
+    projected_packed = target_data.new_zeros(
+        target_data.shape[0],
+        target_data.shape[1],
+        source_data.shape[2],
     )
     min_svd_val = float("inf")
     count_pairs = torch.stack((target_counts, source_counts), dim=1)
+
+    def _scale_matrices_for_svd(
+        mat: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        w = mat.to(dtype=work_dtype)
+        if w.is_complex():
+            s = torch.maximum(w.real.abs(), w.imag.abs()).amax(dim=(-2, -1))
+        else:
+            s = w.abs().amax(dim=(-2, -1))
+        nz = s > 0
+        sub = nz & (s < 1e-300)
+        boost = 2.0**512
+        safe_s = torch.where(nz, s, torch.ones_like(s))
+        w_scaled = torch.where(
+            sub[:, None, None],
+            (w * boost) / (safe_s * boost)[:, None, None],
+            torch.where(nz[:, None, None], w / safe_s[:, None, None], w),
+        )
+        return w_scaled, s
 
     for target_count, source_count in torch.unique(count_pairs, dim=0):
         n_target = int(target_count.item())
@@ -361,25 +442,29 @@ def svd_projection(
         pair_mask = (target_counts == target_count) & (source_counts == source_count)
         local_target = packed_target[pair_mask, :, :n_target]
         local_source = packed_source[pair_mask, :, :n_source]
-        overlap = local_target.conj().transpose(1, 2) @ local_source
+        lt_s, scale_t = _scale_matrices_for_svd(local_target)
+        ls_s, scale_s = _scale_matrices_for_svd(local_source)
+        overlap = lt_s.conj().transpose(1, 2) @ ls_s
         u_data, s_data, vh_data = batched_cpu_linalg(
             lambda matrix: torch.linalg.svd(matrix, full_matrices=False),
             overlap,
         )
         if s_data.numel():
-            min_svd_val = min(min_svd_val, float(s_data.min().item()))
+            s_phys = s_data * (scale_t * scale_s)[:, None]
+            min_svd_val = min(min_svd_val, float(s_phys.min().item()))
 
         # Match the Julia wannierprojection contract: ignore padded zero
         # columns, warn on small singular values, and always build the active
         # block from the full thin polar factor of the overlap. This preserves
         # the active source column count while giving an effective support of
         # min(rank(target), rank(source)) sectorwise.
-        projected_packed[pair_mask, :, :n_source] = local_target @ (u_data @ vh_data)
+        polar = (u_data @ vh_data).to(dtype=common_dtype)
+        projected_packed[pair_mask, :, :n_source] = local_target @ polar
 
-    projected_data = target.data.new_zeros(
-        target.data.shape[0],
-        target.data.shape[1],
-        source.data.shape[2],
+    projected_data = target_data.new_zeros(
+        target_data.shape[0],
+        target_data.shape[1],
+        source_data.shape[2],
     )
     projected_data.scatter_(
         2,
@@ -387,7 +472,7 @@ def svd_projection(
         projected_packed,
     )
 
-    if min_svd_val < svd_threshold:
+    if min_svd_val < svd_tol:
         warnings.warn(
             f"Precarious SVD projection with minimum singular value of {min_svd_val:.4g}",
             UserWarning,

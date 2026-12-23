@@ -27,6 +27,11 @@ import numpy as np
 import sympy as sy
 from sympy import ImmutableDenseMatrix
 
+from ._lattice_reduce import (
+    closest_lattice_shifts,
+    enumerate_lattice_points_within_radius,
+    lll_reduce,
+)
 from .spatials import AffineSpace, Lattice, Offset, OffsetType, ReciprocalLattice
 
 
@@ -143,6 +148,9 @@ def nearest_sites(
         If `n_nearest` is negative or if `center.dim` does not match
         lattice.dim.
     """
+    if isinstance(n_nearest, bool) or not isinstance(n_nearest, (int, np.integer)):
+        raise TypeError(f"n_nearest must be an integer, got {n_nearest!r}.")
+    n_nearest = int(n_nearest)
     if n_nearest < 0:
         raise ValueError(f"n_nearest must be non-negative, got {n_nearest}.")
     if center.dim != lattice.dim:
@@ -152,29 +160,43 @@ def nearest_sites(
     if n_nearest == 0:
         return ()
 
-    unit_cell_sites = tuple(lattice.unit_cell.values())
+    sorted_unit_cell = sorted(lattice.unit_cell.items(), key=lambda item: str(item[0]))
+    unit_cell_sites = tuple(site for _, site in sorted_unit_cell)
     total_sites = lattice.size * len(unit_cell_sites)
     center_rep = center.rebase(lattice).rep
-    origin_cell = tuple(
-        int(math.floor(float(center_rep[i, 0]))) for i in range(lattice.dim)
-    )
+    center_frac = np.array(center_rep.evalf(), dtype=np.float64).reshape(-1)
+    basis_np = np.array(lattice.basis.evalf(), dtype=np.float64)
+    l_red, u_mat = lll_reduce(basis_np)
+    site_fracs = [
+        np.array(site.rep.evalf(), dtype=np.float64).reshape(-1)
+        for site in unit_cell_sites
+    ]
+    site_origins_lll = [
+        tuple(
+            int(v)
+            for v in np.rint(
+                np.linalg.solve(l_red, basis_np @ (center_frac - s_frac))
+            ).astype(np.int64)
+        )
+        for s_frac in site_fracs
+    ]
 
     discovered: dict[Offset[Lattice], float] = {}
-    included_count = -1
-    stable_after_cutoff = False
     periods = lattice.diagonal_periods or lattice.invariant_factors
     max_local_radius = max(period // 2 for period in periods)
+    cutoff_distance: float | None = None
 
     for radius in range(max_local_radius + 1):
-        ranges = [range(cell - radius, cell + radius + 1) for cell in origin_cell]
-        for cell_offset in product(*ranges):
-            if radius and all(
-                abs(cell_offset[i] - origin_cell[i]) < radius
-                for i in range(lattice.dim)
-            ):
-                continue
-            cell_rep = ImmutableDenseMatrix(cell_offset)
-            for site in unit_cell_sites:
+        for site, origin_lll in zip(unit_cell_sites, site_origins_lll):
+            ranges = [range(c - radius, c + radius + 1) for c in origin_lll]
+            for z_tuple in product(*ranges):
+                if radius and all(
+                    abs(z_tuple[i] - origin_lll[i]) < radius
+                    for i in range(lattice.dim)
+                ):
+                    continue
+                cell_offset = u_mat @ np.asarray(z_tuple, dtype=np.int64)
+                cell_rep = ImmutableDenseMatrix(tuple(int(v) for v in cell_offset))
                 candidate = Offset(
                     rep=ImmutableDenseMatrix(cell_rep + site.rep), space=lattice
                 )
@@ -193,21 +215,30 @@ def nearest_sites(
             key=lambda item: (item[0], item[1]),
         )
         cutoff_distance = _cutoff_from_sites(local_sites, n_nearest)
-        if cutoff_distance is None:
-            continue
-
-        new_included_count = sum(
-            1
-            for distance, _ in local_sites
-            if distance < cutoff_distance
-            or math.isclose(distance, cutoff_distance, rel_tol=1e-9, abs_tol=1e-9)
-        )
-        if new_included_count == included_count:
-            stable_after_cutoff = True
+        if cutoff_distance is not None:
             break
-        included_count = new_included_count
 
-    if stable_after_cutoff or len(discovered) == total_sites:
+    if len(discovered) < total_sites and cutoff_distance is not None:
+        # Exact Fincke--Pohst sphere enumeration in the LLL-reduced basis
+        # guarantees no closer periodic neighbor is missed on sheared lattices.
+        search_radius = cutoff_distance + 1e-7
+        for site, s_frac in zip(unit_cell_sites, site_fracs):
+            target_cart = basis_np @ (s_frac - center_frac)
+            hits = enumerate_lattice_points_within_radius(
+                basis_np, target_cart, search_radius
+            )
+            for m_row in hits:
+                cell_rep = ImmutableDenseMatrix(tuple(int(v) for v in m_row))
+                candidate = Offset(
+                    rep=ImmutableDenseMatrix(cell_rep + site.rep), space=lattice
+                )
+                if candidate not in discovered:
+                    discovered[candidate] = center.distance(candidate)
+        sites_with_distances = sorted(
+            ((distance, site) for site, distance in discovered.items()),
+            key=lambda item: (item[0], item[1]),
+        )
+    elif len(discovered) == total_sites:
         sites_with_distances = sorted(
             ((distance, site) for site, distance in discovered.items()),
             key=lambda item: (item[0], item[1]),
@@ -374,9 +405,134 @@ def get_strip_region_2d(
     return tuple(sorted(region))
 
 
+def _snap_unit_torus(coords: np.ndarray) -> np.ndarray:
+    """Wrap fractional coordinates into ``[0, 1)``, snapping near-0/near-1 values to ``0.0``."""
+    out = np.mod(coords, 1.0)
+    near_zero = np.isclose(out, 0.0, atol=1e-12, rtol=0.0) | np.isclose(
+        out, 1.0, atol=1e-12, rtol=0.0
+    )
+    return np.where(near_zero, 0.0, out)
+
+
+def _frechet_1d_axis_candidates(
+    vals: np.ndarray, *, max_extra: int = 0
+) -> tuple[list[float], list[float]]:
+    """Return ``(global_minimizers, seed_candidates)`` of the 1D periodic least-squares center."""
+    n = int(vals.shape[0])
+    s = np.sort(vals)
+    sum_u = float(np.sum(s))
+    sum_sq = float(np.sum(s * s))
+    prefix = np.concatenate(([0.0], np.cumsum(s[:-1])))
+    j_arr = np.arange(n, dtype=np.float64)
+    means = (sum_u + j_arr) / float(n)
+    variances = sum_sq + 2.0 * prefix + j_arr - float(n) * means * means
+    min_var = float(np.min(variances))
+    tol = 1e-11 * max(1.0, abs(min_var))
+
+    order = np.argsort(variances, kind="mergesort")
+    global_mins: list[float] = []
+    seeds: list[float] = []
+    for idx in order:
+        c = float(_snap_unit_torus(np.array([means[idx]], dtype=np.float64))[0])
+        if variances[idx] <= min_var + tol:
+            if not any(abs(c - g) <= 1e-10 for g in global_mins):
+                global_mins.append(c)
+        if not any(abs(c - g) <= 1e-10 for g in seeds):
+            seeds.append(c)
+            if len(seeds) >= max(len(global_mins), max_extra) and variances[idx] > min_var + tol:
+                break
+    global_mins.sort()
+    return global_mins, seeds
+
+
+def _periodic_frechet_center(
+    wrapped_frac: np.ndarray, period_basis: np.ndarray
+) -> np.ndarray:
+    r"""Return a permutation-invariant periodic least-squares (Fréchet) center.
+
+    Minimizes :math:`F(c) = \sum_i d_{\mathrm{PBC}}(c, x_i)^2` in the metric
+    defined by ``period_basis``. Guaranteed globally optimal for 1D periodic
+    spaces (arbitrary ``n``) and multi-dimensional spaces with ``n**d <= 512``
+    via exhaustive critical-point enumeration; for larger high-dimensional sets
+    (``n**d > 512``), uses deterministic permutation-invariant multi-start
+    CVP-unwrapping local refinement (approximate periodic Fréchet center).
+    Tied minimizers are broken deterministically by lexicographic order in
+    ``[0, 1)^d``.
+    """
+    u_raw = _snap_unit_torus(np.asarray(wrapped_frac, dtype=np.float64))
+    n, d = int(u_raw.shape[0]), int(u_raw.shape[1])
+    if n == 1:
+        return u_raw[0]
+    # Canonicalize point order so floating-point evaluation is bit-for-bit permutation invariant.
+    u = u_raw[np.lexsort(u_raw.T[::-1])]
+
+    if d == 1:
+        global_mins, _ = _frechet_1d_axis_candidates(u[:, 0])
+        return np.array([global_mins[0]], dtype=np.float64)
+
+    basis = np.asarray(period_basis, dtype=np.float64)
+
+    def _pbc_obj(center: np.ndarray) -> float:
+        diffs_frac = (u - center).T  # (d, n)
+        shifts = closest_lattice_shifts(basis, basis @ diffs_frac)
+        disp_cart = basis @ (diffs_frac + shifts.astype(np.float64))
+        return float(np.sum(disp_cart * disp_cart))
+
+    def _refine_cvp(seed: np.ndarray) -> np.ndarray:
+        c = _snap_unit_torus(seed)
+        for _ in range(12):
+            diffs_frac = (u - c).T
+            shifts = closest_lattice_shifts(basis, basis @ diffs_frac)
+            unwrapped = u + shifts.T.astype(np.float64)
+            c_next = _snap_unit_torus(np.mean(unwrapped, axis=0))
+            if float(np.max(np.abs(c_next - c))) <= 1e-13:
+                return c_next
+            c = c_next
+        return c
+
+    seed_list: list[np.ndarray] = []
+    if n**d <= 512:
+        # Every interior stationary point lies on mean(u) + {0..n-1}^d / n (mod 1).
+        mean0 = np.mean(u, axis=0)
+        for shifts_m in product(range(n), repeat=d):
+            cand = _snap_unit_torus(
+                mean0 + np.asarray(shifts_m, dtype=np.float64) / float(n)
+            )
+            seed_list.append(cand)
+    else:
+        axis_seeds: list[list[float]] = []
+        for ax in range(d):
+            gmins, extra = _frechet_1d_axis_candidates(u[:, ax], max_extra=2)
+            axis_seeds.append(extra[: max(len(gmins), 2)])
+        for tup in product(*axis_seeds):
+            seed_list.append(_refine_cvp(np.asarray(tup, dtype=np.float64)))
+
+    # Deduplicate candidate set before exact PBC objective scoring.
+    unique_cands: list[np.ndarray] = []
+    for cand in seed_list:
+        c_snap = _snap_unit_torus(cand)
+        if not any(float(np.max(np.abs(c_snap - prev))) <= 1e-10 for prev in unique_cands):
+            unique_cands.append(c_snap)
+
+    scored = [(_pbc_obj(c), c) for c in unique_cands]
+    min_obj = min(obj for obj, _ in scored)
+    tol = 1e-11 * max(1.0, min_obj)
+    tied = [c for obj, c in scored if obj <= min_obj + tol]
+    tied.sort(key=lambda vec: tuple(float(x) for x in vec))
+    return tied[0]
+
+
 def center_of_region(region: tuple[OffsetType, ...]) -> OffsetType:
     """
     Return the arithmetic center of a non-empty region of offsets or momenta.
+
+    On periodic spaces (``Lattice`` and ``ReciprocalLattice``), computes a
+    permutation-invariant periodic Fréchet least-squares center minimizing
+    :math:`\\sum_i d_{\\mathrm{PBC}}(c, x_i)^2` (exact global optimum for 1D
+    and multi-dimensional sets with ``len(region) ** dim <= 512``, and
+    deterministic multi-start CVP local refinement for larger high-dimensional
+    sets, with lexicographic tie-breaking in ``[0, 1)^d``). Single-point and
+    identical-point regions preserve their exact symbolic coordinates.
 
     Parameters
     ----------
@@ -410,40 +566,79 @@ def center_of_region(region: tuple[OffsetType, ...]) -> OffsetType:
             raise TypeError("region entries must all belong to the same space.")
 
     if isinstance(first.space, Lattice):
-        boundary_basis = np.array(first.space.boundaries.basis.evalf(), dtype=float)
+        if all(point == first for point in region[1:]):
+            return first
+        boundary_sym = first.space.boundaries.basis
+        boundary_inv_sym = boundary_sym.inv()
+        boundary_basis = np.array(boundary_sym.evalf(), dtype=np.float64)
+        supercell_basis = (
+            np.array(first.space.basis.evalf(), dtype=np.float64) @ boundary_basis
+        )
         wrapped = np.stack(
             [
                 np.array(
-                    (first.space.boundaries.basis.inv() @ point.rep).evalf(),
-                    dtype=float,
+                    (boundary_inv_sym @ point.rep).evalf(),
+                    dtype=np.float64,
                 ).reshape(-1)
                 for point in region
             ]
         )
-        reference = wrapped[0]
-        unwrapped = wrapped.copy()
-        for i in range(1, len(region)):
-            delta = wrapped[i] - reference
-            unwrapped[i] = wrapped[i] - np.round(delta)
-
-        mean_boundary = unwrapped.mean(axis=0) % 1.0
+        mean_boundary = _periodic_frechet_center(wrapped, supercell_basis)
+        shifts = closest_lattice_shifts(
+            supercell_basis,
+            supercell_basis @ (_snap_unit_torus(wrapped) - mean_boundary).T,
+        )
+        total_rep = sy.zeros(first.dim, 1)
+        for i, point in enumerate(region):
+            shift_vec = ImmutableDenseMatrix([int(v) for v in shifts[:, i]])
+            total_rep += point.rep + boundary_sym @ shift_vec
+        mean_rep = ImmutableDenseMatrix(sy.simplify(total_rep / len(region)))
+        exact_center = point_type(rep=mean_rep, space=first.space)
+        exact_bdry = _snap_unit_torus(
+            np.array((boundary_inv_sym @ exact_center.rep).evalf(), dtype=np.float64).reshape(-1)
+        )
+        torus_diff = np.abs(exact_bdry - mean_boundary)
+        if float(np.max(np.minimum(torus_diff, 1.0 - torus_diff))) <= 1e-6:
+            return exact_center
         mean_rep_np = boundary_basis @ mean_boundary
-        mean_rep = ImmutableDenseMatrix([sy.nsimplify(x) for x in mean_rep_np])
-        return point_type(rep=mean_rep, space=first.space)
+        mean_rep_fb = ImmutableDenseMatrix(
+            [sy.nsimplify(float(x), rational=True, tolerance=1e-10) for x in mean_rep_np]
+        )
+        return point_type(rep=mean_rep_fb, space=first.space)
 
     if isinstance(first.space, ReciprocalLattice):
+        if all(point == first for point in region[1:]):
+            return cast(OffsetType, first.fractional())
+        recip_basis = np.array(first.space.basis.evalf(), dtype=np.float64)
         wrapped = np.stack(
-            [np.array(point.rep.evalf(), dtype=float).reshape(-1) for point in region]
+            [
+                np.array(point.rep.evalf(), dtype=np.float64).reshape(-1)
+                for point in region
+            ]
         )
-        reference = wrapped[0]
-        unwrapped = wrapped.copy()
-        for i in range(1, len(region)):
-            delta = wrapped[i] - reference
-            unwrapped[i] = wrapped[i] - np.round(delta)
-
-        mean_rep_np = unwrapped.mean(axis=0) % 1.0
-        mean_rep = ImmutableDenseMatrix([sy.nsimplify(x) for x in mean_rep_np])
-        return point_type(rep=mean_rep, space=first.space)
+        mean_rep_np = _periodic_frechet_center(wrapped, recip_basis)
+        shifts = closest_lattice_shifts(
+            recip_basis,
+            recip_basis @ (_snap_unit_torus(wrapped) - mean_rep_np).T,
+        )
+        total_rep = sy.zeros(first.dim, 1)
+        for i, point in enumerate(region):
+            shift_vec = ImmutableDenseMatrix([int(v) for v in shifts[:, i]])
+            total_rep += point.fractional().rep + shift_vec
+        mean_rep = ImmutableDenseMatrix(sy.simplify(total_rep / len(region)))
+        exact_center = cast(
+            OffsetType, point_type(rep=mean_rep, space=first.space).fractional()
+        )
+        exact_frac = _snap_unit_torus(
+            np.array(exact_center.rep.evalf(), dtype=np.float64).reshape(-1)
+        )
+        torus_diff = np.abs(exact_frac - mean_rep_np)
+        if float(np.max(np.minimum(torus_diff, 1.0 - torus_diff))) <= 1e-6:
+            return exact_center
+        mean_rep_fb = ImmutableDenseMatrix(
+            [sy.nsimplify(float(x), rational=True, tolerance=1e-10) for x in mean_rep_np]
+        )
+        return point_type(rep=mean_rep_fb, space=first.space)
 
     total = first.rep
     for point in region[1:]:

@@ -1711,3 +1711,159 @@ def test_bands_submodules_import_cleanly_in_fresh_processes():
     assert set(qten_bands.__all__) == expected_public
     assert hasattr(qten_bands, "_probe_affine")
     assert hasattr(qten_bands, "_restore_inverted_sublattice")
+
+
+def test_svd_projection_symbolic_covariance_scaling_and_mixed_precision(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from qten.bands import svd_projection
+    from qten.linalg import projector_distance
+
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    lattice = Lattice(
+        basis=ImmutableDenseMatrix([[1]]),
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(4)),
+        unit_cell={
+            "A": ImmutableDenseMatrix([0]),
+            "B": ImmutableDenseMatrix([sy.Rational(1, 2)]),
+        },
+    )
+    k_space = brillouin_zone(lattice.dual)
+    q_rev = np.array([[3], [2], [1], [0]], dtype=np.int32)
+    k_rev = MomentumSpace.from_rational_grid(lattice.dual, q_rev, (4,))
+    orb = HilbertSpace.new([U1Basis.new(lattice.at("A")), U1Basis.new(lattice.at("B"))])
+    orb_rev = HilbertSpace.new([U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))])
+    seed_col = HilbertSpace.new([U1Basis.new(lattice.at("A"))])
+
+    n_k = k_space.dim
+    target = Tensor(
+        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        dims=(k_space, orb, IndexSpace.linear(2)),
+    )
+    source = Tensor(
+        data=torch.tensor([[1.0], [0.0]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
+        dims=(k_space, orb, seed_col),
+    )
+
+    # 1. Single-column orbital permutation counterexample (infer_lattice=False and True)
+    source_orb_perm = source.align(1, orb_rev)
+    ref_plain = svd_projection(target, source, infer_lattice=False)
+    got_plain = svd_projection(target, source_orb_perm, infer_lattice=False)
+    assert float(projector_distance(ref_plain, got_plain, reduction="max")) < 1e-13
+
+    ref_inf = svd_projection(target, source, infer_lattice=True)
+    got_inf = svd_projection(target, source_orb_perm, infer_lattice=True)
+    assert float(torch.linalg.matrix_norm(ref_inf.data - got_inf.data).amax().item()) < 1e-13
+
+    # 2. Small source scaling (1e-5) must not drop genuine columns as zero padding
+    source_tiny = Tensor(data=source.data * 1e-5, dims=source.dims)
+    with pytest.warns(UserWarning, match="Precarious SVD projection"):
+        got_tiny = svd_projection(target, source_tiny, infer_lattice=False)
+    assert float(got_tiny.data.abs().max().item()) == pytest.approx(1.0, abs=1e-13)
+    assert float(projector_distance(ref_plain, got_tiny, reduction="max")) < 1e-13
+
+    # 3. Momentum permutation + orbital permutation + zero-padded column + mixed dtype
+    rng = torch.Generator().manual_seed(77)
+    raw_u = torch.complex(
+        torch.randn(n_k, 2, 2, dtype=torch.float64, generator=rng),
+        torch.randn(n_k, 2, 2, dtype=torch.float64, generator=rng),
+    )
+    q_u, _ = torch.linalg.qr(raw_u)
+    t_var = Tensor(data=q_u, dims=(k_space, orb, IndexSpace.linear(2)))
+    s_raw = torch.zeros((n_k, 2, 2), dtype=torch.float64)
+    s_raw[:, 0, 0] = torch.linspace(0.6, 1.0, n_k, dtype=torch.float64)
+    s_raw[:, 1, 0] = torch.linspace(0.2, 0.5, n_k, dtype=torch.float64)
+    # Column 1 is zero-padded
+    s_pad = Tensor(data=s_raw, dims=(k_space, orb, IndexSpace.linear(2)))
+    s_pad_perm = s_pad.align(0, k_rev).align(1, orb_rev)
+    s_pad_scaled = Tensor(data=s_pad_perm.data * 1e-5, dims=s_pad_perm.dims)
+
+    p_ref = svd_projection(t_var, s_pad, svd_threshold=0.0, infer_lattice=False)
+    p_perm = svd_projection(t_var, s_pad_perm, svd_threshold=0.0, infer_lattice=False)
+    p_scaled = svd_projection(t_var, s_pad_scaled, svd_threshold=0.0, infer_lattice=False)
+    assert p_ref.data.dtype == torch.complex128
+    assert float((p_ref.data[:, :, 1]).abs().max().item()) == 0.0
+    assert float((p_perm.data - p_ref.data).abs().max().item()) < 1e-13
+    assert float((p_scaled.data - p_ref.data).abs().max().item()) < 1e-13
+
+    # 4. Incompatible orbital HilbertSpace and invalid svd_threshold / non-finite input rejected
+    other_orb = HilbertSpace.new(
+        [
+            U1Basis.new(lattice.at("A"), ("orb", "p")),
+            U1Basis.new(lattice.at("B"), ("orb", "p")),
+        ]
+    )
+    with pytest.raises(ValueError, match="same rays"):
+        svd_projection(target, Tensor(data=source.data, dims=(k_space, other_orb, seed_col)))
+    for bad_thr in (float("nan"), float("inf"), -0.1, True):
+        with pytest.raises(ValueError, match="svd_threshold"):
+            svd_projection(target, source, svd_threshold=bad_thr)
+    bad_src = source.data.clone()
+    bad_src[0, 0, 0] = complex(float("nan"), 0.0)
+    with pytest.raises(ValueError, match="non-finite"):
+        svd_projection(target, Tensor(data=bad_src, dims=source.dims))
+
+
+def test_bandfillings_scale_covariance_and_nearest_bands_alignment():
+    from qten.bands import bandfillings
+
+    lattice = Lattice(
+        basis=ImmutableDenseMatrix([[1]]),
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(4)),
+        unit_cell={
+            "A": ImmutableDenseMatrix([0]),
+            "B": ImmutableDenseMatrix([sy.Rational(1, 2)]),
+        },
+    )
+    k_space = brillouin_zone(lattice.dual)
+    orb = HilbertSpace.new([U1Basis.new(lattice.at("A")), U1Basis.new(lattice.at("B"))])
+    orb_rev = HilbertSpace.new([U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))])
+    n_k = k_space.dim
+
+    # 1. bandfillings at tiny float32 scale (1e-7) must still fill 1 of 2 bands at f=0.5
+    base = torch.diag(torch.tensor([1.0, -1.0], dtype=torch.float32))
+    for scale in (1.0, 1e-7):
+        h_f32 = Tensor(
+            data=(scale * base).unsqueeze(0).expand(n_k, -1, -1).clone(),
+            dims=(k_space, orb, orb),
+        )
+        filled = bandfillings(h_f32, 0.5)
+        assert filled.dims[2].dim == 1
+
+    # Large constant energy shift should still distinguish non-degenerate bands in float64
+    h_shift = Tensor(
+        data=(1e5 * torch.eye(2, dtype=torch.float64) + torch.diag(torch.tensor([1.0, -1.0], dtype=torch.float64)))
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
+        dims=(k_space, orb, orb),
+    )
+    assert bandfillings(h_shift, 0.5).dims[2].dim == 1
+
+    with pytest.raises(ValueError):
+        bandfillings(h_shift, True)  # type: ignore[arg-type]
+
+    # 2. nearest_bands under swapped column HilbertSpace must find identical bands
+    h_diag = Tensor(
+        data=torch.diag(torch.tensor([0.0, 2.0], dtype=torch.complex128))
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
+        dims=(k_space, orb, orb),
+    )
+    h_diag_swapped = h_diag.align(2, orb_rev)
+    nb_ref = nearest_bands(h_diag, close_to=0.0, tol=0.5)
+    nb_sw = nearest_bands(h_diag_swapped, close_to=0.0, tol=0.5)
+    assert nb_ref.dims[1].dim == 1
+    assert nb_sw.dims[1].dim == 1
+    assert torch.allclose(nb_sw.data, nb_ref.data, atol=1e-14)
+
+    for bad_tol in (float("nan"), -0.1, True):
+        with pytest.raises(ValueError):
+            nearest_bands(h_diag, tol=bad_tol)
+    for bad_close in (float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            nearest_bands(h_diag, close_to=bad_close)

@@ -1,5 +1,6 @@
 """Band occupation counting, window selection, and bipartite entanglement entropy."""
 
+import math
 import numpy as np
 import torch
 from typing import (
@@ -12,7 +13,9 @@ from typing import (
     Union,
     cast,
 )
+from ..geometries import ReciprocalLattice
 from ..linalg import eigh
+from ..linalg._numerics import require_finite_tensor, validate_nonneg_finite
 from ..linalg.tensors import Tensor
 from ..precision import get_precision_config
 from ..symbolics import (
@@ -20,6 +23,7 @@ from ..symbolics import (
     IndexSpace,
     MomentumSpace,
     StateSpace,
+    same_rays,
 )
 
 
@@ -187,15 +191,19 @@ def assert_pure(
         If one or more momentum sectors have nonzero entropy.
     """
     kspace, _ = _validate_band_matrix_tensor(tensor, "assert_pure")
-    entropy = cast(Tensor, von_neumann(tensor, mode="per-k"))
-    if threshold < 0:
-        raise ValueError("assert_pure requires a non-negative threshold.")
+    require_finite_tensor(tensor.data, "tensor")
+    try:
+        tol = validate_nonneg_finite(threshold, "threshold")
+    except ValueError as exc:
+        raise ValueError(
+            f"assert_pure requires a non-negative threshold (got {threshold!r})."
+        ) from exc
     if isinstance(report_limit, bool) or not isinstance(report_limit, int):
         raise TypeError("assert_pure requires report_limit to be an integer.")
     if report_limit <= 0:
         raise ValueError("assert_pure requires a positive report_limit.")
 
-    tol = float(threshold)
+    entropy = cast(Tensor, von_neumann(tensor, mode="per-k"))
     violations = entropy.data > tol
     if not torch.any(violations):
         return
@@ -295,8 +303,14 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
         raise TypeError("The second dimension of the tensor must be a HilbertSpace.")
     if not isinstance(tensor.dims[2], HilbertSpace):
         raise TypeError("The third dimension of the tensor must be a HilbertSpace.")
-    if not (0.0 <= frac <= 1.0):
+    if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(float(frac)):
+        raise ValueError(f"Filling fraction must be a finite real number in [0, 1], got {frac!r}")
+    frac_f = float(frac)
+    if not (0.0 <= frac_f <= 1.0):
         raise ValueError(f"Filling fraction must be between 0 and 1, got {frac}")
+    if tensor.data.dtype == torch.bool:
+        raise TypeError("bandfillings does not accept boolean tensors.")
+    require_finite_tensor(tensor.data, "bandfillings input")
 
     kspace = cast(MomentumSpace, tensor.dims[0])
     band_space = cast(HilbertSpace, tensor.dims[1])
@@ -304,7 +318,7 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
 
     nk, nbands = eigvals.data.shape
     total_states = nk * nbands
-    target_fill = int(np.floor(frac * total_states + 1e-12))
+    target_fill = int(np.floor(frac_f * total_states + 1e-12))
 
     if target_fill <= 0:
         return Tensor(
@@ -320,9 +334,10 @@ def bandfillings(tensor: Tensor, frac: float) -> Tensor:
     flat_vals = eigvals.data.reshape(-1)
     threshold = torch.kthvalue(flat_vals, target_fill).values
     eps = torch.finfo(eigvals.data.dtype).eps
-    tol = (abs(threshold).clamp_min(1.0) * eps * max(nbands, 1) * 8).to(
-        eigvals.data.dtype
-    )
+    span = (flat_vals.max() - flat_vals.min()).abs()
+    tol = (
+        span * (eps * max(nbands, 1) * 8.0) + threshold.abs() * (eps * 4.0)
+    ).to(eigvals.data.dtype)
     filled = eigvals.data <= (threshold + tol)
 
     counts = filled.sum(dim=1)
@@ -586,6 +601,19 @@ def nearest_bands(
         raise TypeError("The second dimension of the tensor must be a HilbertSpace.")
     if not isinstance(h_k.dims[2], HilbertSpace):
         raise TypeError("The third dimension of the tensor must be a HilbertSpace.")
+    if isinstance(close_to, bool) or not isinstance(close_to, (int, float)) or not math.isfinite(float(close_to)):
+        raise ValueError(f"close_to must be a finite real number, got {close_to!r}.")
+    close_to_f = float(close_to)
+    tol_f = validate_nonneg_finite(tol, "tol")
+    if h_k.data.dtype == torch.bool:
+        raise TypeError("nearest_bands does not accept boolean tensors.")
+    require_finite_tensor(h_k.data, "nearest_bands h_k")
+    if not same_rays(h_k.dims[1], h_k.dims[2]):
+        raise ValueError(
+            "nearest_bands requires row and column HilbertSpaces to span the same rays."
+        )
+    if h_k.dims[2] is not h_k.dims[1] and h_k.dims[2] != h_k.dims[1]:
+        h_k = h_k.align(2, h_k.dims[1])
 
     kspace = cast(MomentumSpace, h_k.dims[0])
     if kspace.dim == 0:
@@ -616,21 +644,37 @@ def nearest_bands(
     target_arr = np.asarray(target_frac, dtype=precision.np_float)
     diff = k_frac - target_arr
     diff = diff - np.round(diff)
-    dist = np.linalg.norm(diff, axis=1)
+    try:
+        recip = kspace.extract(ReciprocalLattice)
+        recip_basis = np.array(recip.basis.evalf(), dtype=np.float64)
+        from ..geometries.decay import minimum_image_vectors
+
+        min_diff = minimum_image_vectors(
+            recip_basis, diff.T, tuple(1 for _ in range(dim))
+        )
+        cart_diff = recip_basis @ min_diff
+        dist = np.linalg.norm(cart_diff, axis=0)
+    except Exception:
+        dist = np.linalg.norm(diff, axis=1)
     best_row = int(np.argmin(dist))
     anchor_idx = int(k_indices[best_row])
 
     H_anchor = h_k.data[anchor_idx]
+    if not (H_anchor.is_floating_point() or H_anchor.is_complex()):
+        H_anchor = H_anchor.to(dtype=torch.float64)
+        h_data = h_k.data.to(dtype=torch.float64)
+    else:
+        h_data = h_k.data
     eigenvalues, eigenvectors = torch.linalg.eigh(H_anchor)
 
-    mask = (eigenvalues - close_to).abs() <= tol
+    mask = (eigenvalues - close_to_f).abs() <= tol_f
     selected = torch.nonzero(mask, as_tuple=False).flatten()
     n_selected = int(selected.numel())
 
     V = eigenvectors.index_select(-1, selected)  # (N, H)
     V_dag = V.conj().transpose(-2, -1)  # (H, N)
 
-    projected = torch.einsum("ia,kab,bj->kij", V_dag, h_k.data, V)
+    projected = torch.einsum("ia,kab,bj->kij", V_dag, h_data, V)
 
     out_space = IndexSpace.linear(n_selected)
     return Tensor(data=projected, dims=(kspace, out_space, out_space))

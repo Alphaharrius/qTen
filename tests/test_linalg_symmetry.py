@@ -1,4 +1,4 @@
-"""Tests for Phase 3D: Symmetry-adapted linear algebra, intertwiners,
+"""Tests for symmetry-adapted linear algebra, intertwiners,
 equivariant decompositions, Stiefel/Grassmann optimization, and symmetry-preserving SMV.
 
 Uses only generic toy models (2D square / 3D cubic lattices).
@@ -17,7 +17,6 @@ from qten.linalg import (
     align_representation_basis,
     antiunitary_intertwiner,
     classify_frobenius_schur_structure,
-    disentangle_subspace_symmetric,
     irrep_projector,
     isotypic_decomposition,
     optimize_grassmann_symmetric,
@@ -32,6 +31,7 @@ from qten.linalg import (
     unitary_intertwiner,
 )
 from qten.linalg.tensors import Tensor
+from qten.wannier import disentangle_subspace_symmetric
 from qten.phys.spin import Spin
 from qten.pointgroups import (
     MagneticOpr,
@@ -406,7 +406,7 @@ def test_symmetry_constrained_stiefel_grassmann_and_smv(
 
 
 # ---------------------------------------------------------------------------
-# 5. Audit Regression Tests: P0-1 (Subspace QR/Polar/SVD) & P0-2 (SMV Constraints)
+# 5. Subspace Decomposition & SMV Inclusion Constraint Tests
 # ---------------------------------------------------------------------------
 
 
@@ -429,7 +429,7 @@ def _build_spinless_c2_swapped_orbitals():
 def test_p0_1_subspace_symmetric_qr_polar_svd_exact_spectral_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-1 regression: non-idempotent averaged projector P_bar must use spectral subspace Q_s."""
+    """Non-idempotent averaged projector P_bar must use its leading spectral subspace Q_s."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orb, _sg, bound = _build_spinless_c2_swapped_orbitals()
     n_k = k_space.dim
@@ -459,7 +459,7 @@ def test_p0_1_subspace_symmetric_qr_polar_svd_exact_spectral_projection(
 def test_p0_2_symmetric_smv_strict_inclusion_and_real_telemetry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P0-2 regression: reject orthogonal outer/initial/frozen violations & verify telemetry."""
+    """Reject orthogonal outer/initial/frozen constraint violations and verify telemetry."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orb, _sg, bound = _build_spinless_c2_swapped_orbitals()
     n_k = k_space.dim
@@ -524,10 +524,10 @@ def test_p0_2_symmetric_smv_strict_inclusion_and_real_telemetry(
     assert res_zero_iter["max_symmetry_residual"] < 1e-13
 
 
-def test_p1_symmetric_smv_complex64_post_cast_gradient_consistency(
+def test_symmetric_smv_complex64_post_cast_gradient_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P1 regression: complex64 returned frame must recompute final_grad_norm and converged post-cast."""
+    """Regression: complex64 returned frame must recompute final_grad_norm and converged post-cast."""
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     _lat, k_space, orb, _sg, bound = _build_square_c4v_action(
         shape=(4, 4), spinful=True, group_type="II"
@@ -575,3 +575,183 @@ def test_p1_symmetric_smv_complex64_post_cast_gradient_consistency(
     )
     assert abs(res["final_grad_norm"] - recheck["final_grad_norm"]) < 1e-12
     assert res["converged"] is (res["final_grad_norm"] <= grad_tol)
+
+
+def test_projective_frobenius_schur_real_vs_complex_cocycle() -> None:
+    from qten.pointgroups.corep import ProjectiveIrrep
+
+    # 1. Z_2 with real cocycle Omega(g, g) = -1 and 1D irrep rho(g) = i -> indicator 0 ("complex")
+    mul_z2 = np.array([[0, 1], [1, 0]], dtype=np.int64)
+    irr_z2 = ProjectiveIrrep(
+        label="z2_proj",
+        dim=1,
+        matrices=(
+            torch.tensor([[1.0 + 0.0j]], dtype=torch.complex128),
+            torch.tensor([[1.0j]], dtype=torch.complex128),
+        ),
+        characters=(1.0 + 0.0j, 1.0j),
+        unitary_group_indices=(0, 1),
+    )
+    assert classify_frobenius_schur_structure(irr_z2, mul_table=mul_z2) == "complex"
+
+    # 2. D_2 spinorial representation {I, i sx, i sy, i sz} -> real cocycle, indicator -1 ("quaternionic")
+    mul_d2 = np.array(
+        [[0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0]], dtype=np.int64
+    )
+    i2 = torch.eye(2, dtype=torch.complex128)
+    sx = torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=torch.complex128)
+    sy_m = torch.tensor([[0.0, -1.0j], [1.0j, 0.0]], dtype=torch.complex128)
+    sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], dtype=torch.complex128)
+    d2_mats = (i2, 1j * sx, 1j * sy_m, 1j * sz)
+    irr_d2 = ProjectiveIrrep(
+        label="d2_spin",
+        dim=2,
+        matrices=d2_mats,
+        characters=tuple(complex(torch.trace(m).item()) for m in d2_mats),
+        unitary_group_indices=(0, 1, 2, 3),
+    )
+    assert classify_frobenius_schur_structure(irr_d2, mul_table=mul_d2) == "quaternionic"
+
+    # 3. Non-real complex factor system (Omega(g, g) = i) must be rejected as gauge-dependent
+    phase_4 = np.exp(1j * np.pi / 4.0)
+    irr_cplx_cocycle = ProjectiveIrrep(
+        label="z2_cplx_omega",
+        dim=1,
+        matrices=(
+            torch.tensor([[1.0 + 0.0j]], dtype=torch.complex128),
+            torch.tensor([[complex(phase_4)]], dtype=torch.complex128),
+        ),
+        characters=(1.0 + 0.0j, complex(phase_4)),
+        unitary_group_indices=(0, 1),
+    )
+    with pytest.raises(ValueError, match="non-real complex factor system"):
+        classify_frobenius_schur_structure(irr_cplx_cocycle, mul_table=mul_z2)
+
+
+def test_symmetry_preserving_svd_square_operator_column_permutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    _lat, k_space, orb, _sg, bound = _build_spinless_c2_swapped_orbitals()
+    orb_swapped = orb[[1, 0]]
+    n_k = k_space.dim
+
+    # Non-symmetric 2x2 Hermitian operator whose C2 average has exact singular values (3.0, 2.0)
+    h_raw = torch.tensor([[3.0, 0.5], [0.5, 2.0]], dtype=torch.complex128)
+    h_t = Tensor(
+        data=h_raw.unsqueeze(0).expand(n_k, -1, -1).clone(),
+        dims=(k_space, orb, orb),
+    )
+    h_swapped = h_t.align(2, orb_swapped)
+    h_avg_ref = bound.average_operator(h_t, hermitize=False)
+
+    u_ref, s_ref, vh_ref = symmetry_preserving_svd(h_t, bound, symmetrize=True)
+    u_sw, s_sw, vh_sw = symmetry_preserving_svd(h_swapped, bound, symmetrize=True)
+
+    assert torch.allclose(s_sw.data, s_ref.data, atol=1e-13, rtol=1e-13)
+    rec_sw = u_sw.data @ (s_sw.data.unsqueeze(-1).to(torch.complex128) * vh_sw.data)
+    assert float((rec_sw - h_avg_ref.data).abs().max().item()) < 1e-13
+
+
+def test_align_representation_basis_joint_unitary_and_antiunitary() -> None:
+    torch.manual_seed(13)
+    raw = torch.randn(4, 4, dtype=torch.complex128) + 1j * torch.randn(4, 4, dtype=torch.complex128)
+    u_rot, _ = torch.linalg.qr(raw)
+
+    eye4 = torch.eye(4, dtype=torch.complex128)
+    o_diag = torch.diag(torch.tensor([1.0, 1.0, -1.0, -1.0], dtype=torch.complex128))
+    isy = torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.complex128)
+    t_diag = torch.block_diag(isy, isy)
+
+    # Apply a general complex unitary basis rotation: O' = U O U^H, T' = U T U^T
+    o_rot = u_rot @ o_diag @ u_rot.mH
+    t_rot = u_rot @ t_diag @ u_rot.T
+
+    amb = IndexSpace.linear(4)
+    v1 = Tensor(data=eye4, dims=(amb, IndexSpace.linear(4)))
+    v2 = Tensor(data=u_rot.clone(), dims=(amb, IndexSpace.linear(4)))
+
+    aligned = align_representation_basis(
+        v1, v2, [eye4, o_rot], tr_operator=t_rot, seed=0, tol=1e-10
+    )
+    va = aligned.data
+    u_res = float(torch.linalg.matrix_norm(va.mH @ o_rot @ va - v1.data.mH @ o_rot @ v1.data).item())
+    tr_res = float(
+        torch.linalg.matrix_norm(va.mH @ t_rot @ va.conj() - v1.data.mH @ t_rot @ v1.data.conj()).item()
+    )
+    assert u_res < 1e-12
+    assert tr_res < 1e-12
+
+
+def test_manifold_optimizers_validation_outer_contract_and_complex64_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qten.pointgroups.corep import compute_projective_irreps
+
+    monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
+    _lat, k_space, orb, _sg, bound = _build_spinless_c2_swapped_orbitals()
+    n_k = k_space.dim
+    inv_sqrt2 = 1.0 / float(np.sqrt(2.0))
+    v_plus = Tensor(
+        data=torch.tensor([[inv_sqrt2], [inv_sqrt2]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
+        dims=(k_space, orb, IndexSpace.linear(1)),
+    )
+    v_minus = Tensor(
+        data=torch.tensor([[inv_sqrt2], [-inv_sqrt2]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
+        dims=(k_space, orb, IndexSpace.linear(1)),
+    )
+    eye2 = Tensor(
+        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        dims=(k_space, orb, IndexSpace.linear(2)),
+    )
+    sew = [bound.induced_sewing(v_plus, g) for g in range(bound.order)]
+
+    def _quad_loss(w: Tensor) -> torch.Tensor:
+        return (w.data.abs() ** 2).sum() * 0.0 + (w.data[:, 0, :].abs() ** 2).mean()
+
+    # 1. Reject NaN/invalid sym_tol, grad_tol, step_size, and non-orthonormal/incompatible outer
+    for bad_tol in (float("nan"), float("inf"), -1e-6, True):
+        with pytest.raises(ValueError):
+            optimize_grassmann_symmetric(v_plus, bound, _quad_loss, sym_tol=bad_tol)
+        with pytest.raises(ValueError):
+            optimize_stiefel_symmetric(v_plus, bound, sew, _quad_loss, sym_tol=bad_tol)
+
+    bad_outer = Tensor(data=2.0 * eye2.data, dims=eye2.dims)
+    with pytest.raises(ValueError, match="orthonormal"):
+        optimize_grassmann_symmetric(v_plus, bound, _quad_loss, outer=bad_outer)
+
+    with pytest.raises(ValueError, match="contained in outer"):
+        optimize_grassmann_symmetric(v_minus, bound, _quad_loss, outer=v_plus)
+
+    # 2. compute_projective_irreps rejects NaN tol
+    lg = bound.little_group(0)
+    with pytest.raises(ValueError, match="tol"):
+        compute_projective_irreps(lg, tol=float("nan"))
+
+    # 3. complex64 post-cast telemetry matches actual returned frame
+    v64 = Tensor(data=v_plus.data.to(torch.complex64), dims=v_plus.dims)
+    sew64 = [bound.induced_sewing(v64, g) for g in range(bound.order)]
+    res_gr = optimize_grassmann_symmetric(
+        v64, bound, _quad_loss, outer=eye2, max_iter=3, grad_tol=1e-7, sym_tol=1e-4
+    )
+    assert res_gr["frame"].data.dtype == torch.complex64
+    w_ret = res_gr["frame"].data.to(torch.complex128)
+    eye1 = torch.eye(1, dtype=torch.complex128).unsqueeze(0)
+    actual_orth = float(torch.linalg.matrix_norm(w_ret.mH @ w_ret - eye1, ord="fro").amax().item())
+    assert abs(res_gr["max_orth_error"] - actual_orth) < 1e-13
+    assert res_gr["converged"] is (res_gr["final_grad_norm"] <= 1e-7)
+
+    res_st = optimize_stiefel_symmetric(
+        v64, bound, sew64, _quad_loss, max_iter=3, grad_tol=1e-7, sym_tol=1e-4
+    )
+    assert res_st["frame"].data.dtype == torch.complex64
+    w_st = res_st["frame"].data.to(torch.complex128)
+    actual_orth_st = float(torch.linalg.matrix_norm(w_st.mH @ w_st - eye1, ord="fro").amax().item())
+    assert abs(res_st["max_orth_error"] - actual_orth_st) < 1e-13
+    assert res_st["converged"] is (res_st["final_grad_norm"] <= 1e-7)
