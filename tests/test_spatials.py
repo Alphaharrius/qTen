@@ -289,11 +289,15 @@ def test_reciprocal_lattice_contains_sampled_momenta_mod_reciprocal_lattice_vect
     reciprocal = lattice.dual
 
     sampled = Momentum(
+        rep=ImmutableDenseMatrix([sy.Rational(3, 4), sy.Rational(1, 2)]),
+        space=reciprocal,
+    )
+    swapped_axis = Momentum(
         rep=ImmutableDenseMatrix([sy.Rational(1, 2), sy.Rational(3, 4)]),
         space=reciprocal,
     )
     off_grid = Momentum(
-        rep=ImmutableDenseMatrix([sy.Rational(1, 3), sy.Rational(3, 4)]),
+        rep=ImmutableDenseMatrix([sy.Rational(1, 3), sy.Rational(1, 2)]),
         space=reciprocal,
     )
     non_canonical = Momentum(
@@ -302,8 +306,10 @@ def test_reciprocal_lattice_contains_sampled_momenta_mod_reciprocal_lattice_vect
     )
 
     assert sampled in reciprocal
+    assert swapped_axis not in reciprocal
     assert off_grid not in reciprocal
     assert non_canonical in reciprocal
+    assert all(point in reciprocal for point in reciprocal.cartes())
 
 
 def test_cartes_tensor():

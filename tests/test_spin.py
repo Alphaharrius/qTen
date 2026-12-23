@@ -370,16 +370,15 @@ def test_spinful_hilbert_repr_rejects_nonunit_basis_coefficients():
 
 def test_spinful_hilbert_repr_rejects_duplicate_physical_rays():
     site = _site()
-    space = HilbertSpace.new(
-        [
-            U1Basis(sy.Integer(1), (site, Spin.up)),
-            U1Basis(sy.Integer(-1), (site, Spin.up)),
-            U1Basis(sy.Integer(1), (site, Spin.down)),
-            U1Basis(sy.Integer(-1), (site, Spin.down)),
-        ]
-    )
     with pytest.raises(ValueError, match="unique physical rays"):
-        spinful_hilbert_opr_repr(_c2z().fixpoint_at(site), space)
+        HilbertSpace.new(
+            [
+                U1Basis(sy.Integer(1), (site, Spin.up)),
+                U1Basis(sy.Integer(-1), (site, Spin.up)),
+                U1Basis(sy.Integer(1), (site, Spin.down)),
+                U1Basis(sy.Integer(-1), (site, Spin.down)),
+            ]
+        )
 
 
 def test_spinful_hilbert_repr_rejects_symbolic_gauge_phase():

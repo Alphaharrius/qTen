@@ -198,13 +198,21 @@ def _contract_gather_indices(
                     device=device,
                 ),
             )
+        idx_i64 = np.asarray(idx, dtype=np.int64)
+        if idx_i64.size == 0:
+            return cast(
+                torch.LongTensor,
+                torch.empty((0,), dtype=torch.long, device=device),
+            )
+        unique_src_idx, inverse = np.unique(idx_i64, return_inverse=True)
+        used_space = cast(MomentumSpace, src_space[unique_src_idx])
         try:
-            order = embedding_order(src_space, momentum_space)
+            order = embedding_order(used_space, momentum_space)
         except ValueError as exc:
             raise ValueError(
                 "The momentum-resolved operand is missing a momentum required by the contract space."
             ) from exc
-        mapped = np.asarray(order, dtype=np.int64)[idx.astype(np.int64, copy=False)]
+        mapped = np.asarray(order, dtype=np.int64)[inverse]
         return cast(
             torch.LongTensor,
             torch.as_tensor(mapped, dtype=torch.long, device=device),

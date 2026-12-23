@@ -14,7 +14,7 @@ from qten.bands import get_band_transform
 from qten.geometries.boundary import PeriodicBoundary
 from qten.geometries.fourier import fourier_kernel
 from qten.geometries.basis_transform import BasisTransform
-from qten.geometries.spatials import KPointSet, Lattice, Momentum, Offset
+from qten.geometries.spatials import AffineSpace, KPointSet, Lattice, Momentum, Offset
 from qten.linalg.tensors import Tensor
 from qten.phys import Spin
 from qten.pointgroups import (
@@ -366,3 +366,81 @@ def test_space_group_irreps_requires_table_for_each_hsp():
     )
     with pytest.raises(KeyError, match="X"):
         space_group_irreps(seed, group, kpts, {"Gamma": {"A1": (1, 1)}})
+
+
+def test_seitz_inv_non_orthogonal_and_anisotropic_bases():
+    # Triangular lattice basis: C6 in direct coordinates is integer [[1, 1], [-1, 0]],
+    # so double conjugation by B during inv() would corrupt both irrep and offset.
+    c6 = next(
+        e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6
+    )
+    tri_basis = ImmutableDenseMatrix([[1, sy.Rational(1, 2)], [0, sy.sqrt(3) / 2]])
+    tri_aff = AffineSpace(basis=tri_basis)
+    cart_2d = AffineSpace(basis=ImmutableDenseMatrix.eye(2))
+    tau = Offset(
+        ImmutableDenseMatrix([[sy.Rational(1, 3)], [sy.Rational(1, 6)]]), tri_aff
+    )
+    op = PointGroupOpr.seitz(c6, tau)
+    op_inv = op.inv()
+
+    assert op_inv.offset.space == tri_aff
+    assert sy.simplify(op_inv.g.irrep - ImmutableDenseMatrix([[0, -1], [1, 1]])).equals(
+        sy.zeros(2)
+    )
+    assert op_inv.g.rotation3 == c6.inv().rotation3
+
+    left_id = op_inv @ op
+    right_id = op @ op_inv
+    for prod in (left_id, right_id):
+        assert sy.simplify(prod.g.irrep - sy.eye(2)).equals(sy.zeros(2))
+        assert sy.simplify(prod.offset.rep).equals(sy.zeros(2, 1))
+        assert prod.g.rotation3 == ImmutableDenseMatrix.eye(3)
+
+    # Commutes with rebasing to Cartesian coordinates.
+    rebased_inv = op_inv.rebase(cart_2d)
+    inv_rebased = op.rebase(cart_2d).inv()
+    assert sy.simplify(rebased_inv.g.irrep - inv_rebased.g.irrep).equals(sy.zeros(2))
+    assert sy.simplify(rebased_inv.offset.rep - inv_rebased.offset.rep).equals(
+        sy.zeros(2, 1)
+    )
+
+    # Action round-trip on an arbitrary non-origin point.
+    pt = Offset(
+        ImmutableDenseMatrix([[sy.Rational(2, 5)], [sy.Rational(-3, 7)]]), tri_aff
+    )
+    assert sy.simplify((op_inv @ (op @ pt)).rep - pt.rep).equals(sy.zeros(2, 1))
+    assert sy.simplify((op @ (op_inv @ pt)).rep - pt.rep).equals(sy.zeros(2, 1))
+
+    # Lattice-backed Seitz operator (wrapped Offset on periodic boundary) also inverts cleanly.
+    tri_lat = Lattice(
+        basis=tri_basis,
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(3, 3)),
+        unit_cell={"A": ImmutableDenseMatrix([[0], [0]])},
+    )
+    op_lat = PointGroupOpr.seitz(
+        c6,
+        Offset(
+            ImmutableDenseMatrix([[sy.Rational(1, 3)], [sy.Rational(1, 6)]]), tri_lat
+        ),
+    )
+    op_lat_inv = op_lat.inv()
+    assert sy.simplify((op_lat @ op_lat_inv).g.irrep - sy.eye(2)).equals(sy.zeros(2))
+    assert sy.simplify((op_lat @ op_lat_inv).offset.fractional().rep).equals(
+        sy.zeros(2, 1)
+    )
+    assert sy.simplify((op_lat_inv @ op_lat).offset.fractional().rep).equals(
+        sy.zeros(2, 1)
+    )
+
+    # Non-orthogonal anisotropic 2D basis with C4 (demonstrating B^{-1} R B != R).
+    aniso = AffineSpace(basis=ImmutableDenseMatrix([[2, 1], [0, 1]]))
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
+    op_a = PointGroupOpr.seitz(
+        c4,
+        Offset(ImmutableDenseMatrix([[sy.Rational(1, 4)], [sy.Rational(1, 2)]]), aniso),
+    )
+    for prod in (op_a @ op_a.inv(), op_a.inv() @ op_a):
+        assert sy.simplify(prod.g.irrep - sy.eye(2)).equals(sy.zeros(2))
+        assert sy.simplify(prod.offset.rep).equals(sy.zeros(2, 1))

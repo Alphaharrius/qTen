@@ -29,7 +29,7 @@ import sympy as sy
 
 from ..abstracts import HasBase, Operable
 from ..geometries import AffineSpace, Momentum, Offset
-from ..phys.spin import Spin, as_spin
+from ..phys._spin_types import Spin, as_spin
 from ..symbolics import Opr, U1Basis
 from ..validations import need_validation
 from ..validations.symbolics import check_invertibility, check_numerical
@@ -355,36 +355,24 @@ class PointGroupElement(Opr):
         r"""
         Return the order of this represented group element.
 
-        The order is the smallest positive integer `n` such that \(G^n = I\),
-        where \(G\) is `irrep` and \(I\) is the identity matrix of matching size.
-
-        Parameters
-        ----------
-        max_order : int, default 128
-            Maximum positive exponent to test during the exact search.
-
-        Returns
-        -------
-        int
-            The smallest positive exponent for which the represented matrix
-            returns to the identity.
-
-        Raises
-        ------
-        ValueError
-            If no finite order is found within the bounded exact search.
-
-        Notes
-        -----
-        This computes the order of the matrix image under the representation.
-        For a faithful representation, this equals the abstract group-element
-        order; otherwise it may be smaller.
+        The order is the smallest positive integer `n` such that \(G^n = I\)
+        and (when ``rotation3`` is set) \(R_3^n = I_3\).
         """
         ident = sy.ImmutableDenseMatrix.eye(self.irrep.rows)
         power = ident
+        rot3_ident = (
+            sy.ImmutableDenseMatrix.eye(3) if self.rotation3 is not None else None
+        )
+        rot3_power = rot3_ident
         for n in range(1, max_order + 1):
             power = sy.ImmutableDenseMatrix(sy.simplify(power @ self.irrep))
-            if power.equals(ident):
+            if self.rotation3 is not None and rot3_power is not None:
+                rot3_power = sy.ImmutableDenseMatrix(
+                    sy.simplify(rot3_power @ self.rotation3)
+                )
+                if power.equals(ident) and rot3_power.equals(rot3_ident):
+                    return n
+            elif power.equals(ident):
                 return n
         raise ValueError(
             f"Failed to determine a finite group order within max_order={max_order} "
@@ -533,16 +521,26 @@ def _(left: PointGroupElement, right: PointGroupElement) -> PointGroupElement:
         )
     left_irrep = _embed_irrep_to_axes(left.irrep, left.axes, merged)
     right_irrep = _embed_irrep_to_axes(right.irrep, right.axes, merged)
+    left_rot3 = (
+        left.rotation3
+        if left.rotation3 is not None
+        else (left_irrep if len(merged) == 3 and left.irrep.shape == (3, 3) else None)
+    )
+    right_rot3 = (
+        right.rotation3
+        if right.rotation3 is not None
+        else (right_irrep if len(merged) == 3 and right.irrep.shape == (3, 3) else None)
+    )
     if (left.rotation3 is None) != (right.rotation3 is None):
-        raise ValueError(
-            "Cannot compose point-group elements unless both store rotation3 "
-            "or neither does. A missing rotation3 is not the identity."
-        )
+        if left_rot3 is None or right_rot3 is None:
+            raise ValueError(
+                "Cannot compose point-group elements unless both store rotation3 "
+                "or neither does. A missing rotation3 is not the identity."
+            )
     rotation3 = None
-    if left.rotation3 is not None and right.rotation3 is not None:
-        rotation3 = sy.ImmutableDenseMatrix(
-            sy.simplify(left.rotation3 @ right.rotation3)
-        )
+    if left.rotation3 is not None or right.rotation3 is not None:
+        assert left_rot3 is not None and right_rot3 is not None
+        rotation3 = sy.ImmutableDenseMatrix(sy.simplify(left_rot3 @ right_rot3))
     return PointGroupElement(
         irrep=sy.ImmutableDenseMatrix(sy.simplify(left_irrep @ right_irrep)),
         axes=merged,
@@ -823,13 +821,12 @@ class PointGroupOpr(Opr, HasBase[AffineSpace]):
 
     def inv(self) -> "PointGroupOpr":
         r"""Return \(\{R\mid\tau\}^{-1}=\{R^{-1}\mid-R^{-1}\tau\}\)."""
-        linear = PointGroupOpr(self.g.inv()).rebase(self.offset.space)
-        mapped = linear @ self.offset
+        g_inv = self.g.inv()
         neg = Offset(
-            sy.ImmutableDenseMatrix(-mapped.rep),
-            mapped.space,
+            sy.ImmutableDenseMatrix(sy.simplify(-(g_inv.irrep @ self.offset.rep))),
+            self.offset.space,
         )
-        return PointGroupOpr._from_parts(linear.g, neg)
+        return PointGroupOpr._from_parts(g_inv, neg)
 
 
 @Operable.__matmul__.register
@@ -848,9 +845,13 @@ def _(left: PointGroupOpr, right: PointGroupOpr) -> PointGroupOpr:
 
 @PointGroupOpr.register(PointGroupBasis)
 def _(t: PointGroupOpr, f: PointGroupBasis) -> Multiple[PointGroupBasis]:
-    """Apply an affine wrapper to a point-group basis through its linear part."""
-
-    return cast(Multiple[PointGroupBasis], t.g @ f)
+    """Apply an affine wrapper to a Cartesian polynomial basis through its Cartesian linear part."""
+    basis = sy.ImmutableDenseMatrix(t.offset.space.basis)
+    dim = basis.rows
+    if basis == sy.ImmutableDenseMatrix.eye(dim):
+        return cast(Multiple[PointGroupBasis], t.g @ f)
+    cart_irrep = sy.ImmutableDenseMatrix(sy.simplify(basis @ t.g.irrep @ basis.inv()))
+    return cast(Multiple[PointGroupBasis], t.g.with_irrep(cart_irrep) @ f)
 
 
 @lru_cache(
@@ -1019,3 +1020,56 @@ def _(opr: PointGroupOpr, psi: U1Basis) -> U1Basis:
     if any(as_spin(rep) is not None for rep in psi.base):
         _reject_spinful_matmul("PointGroupOpr")
     return _orbital_u1basis(opr, psi)
+
+
+def element_identity_key(
+    element: PointGroupElement,
+) -> tuple[tuple[float, ...], tuple[float, ...] | None]:
+    r"""Canonical identity key for a linear :class:`PointGroupElement`.
+
+    Normalizes 3D ``rotation3=None`` to ``irrep`` so explicit and implicit 3D
+    representations of the same operation match without double-counting, while
+    preserving distinct 3D lifts for lower-dimensional operations (such as 2D
+    :math:`\sigma_z` vs :math:`E`, or :math:`C_{2x}` vs :math:`\sigma_{xz}`).
+    """
+    irrep_key = tuple(round(float(sy.N(entry)), 6) for entry in element.irrep)
+    if element.rotation3 is not None:
+        rot3_key: tuple[float, ...] | None = tuple(
+            round(float(sy.N(entry)), 6) for entry in element.rotation3
+        )
+    elif element.irrep.shape == (3, 3):
+        rot3_key = irrep_key
+    else:
+        rot3_key = None
+    return irrep_key, rot3_key
+
+
+def is_identity_element(element: PointGroupElement) -> bool:
+    """Return True iff ``element`` is the identity on both ``irrep`` and ``rotation3``."""
+    ident = sy.ImmutableDenseMatrix.eye(element.irrep.rows)
+    if not sy.simplify(element.irrep - ident).equals(sy.zeros(*element.irrep.shape)):
+        return False
+    if element.rotation3 is not None:
+        eye3 = sy.ImmutableDenseMatrix.eye(3)
+        if not sy.simplify(element.rotation3 - eye3).equals(sy.zeros(3, 3)):
+            return False
+    return True
+
+
+def seitz_identity_key(
+    opr: PointGroupOpr,
+) -> tuple[tuple[float, ...], tuple[float, ...] | None, tuple[object, ...]]:
+    r"""Canonical identity key for ``{R | tau}`` modulo primitive-cell translations.
+
+    Delegates the linear key to :func:`element_identity_key` so
+    :class:`FinitePointGroup`, :class:`MagneticPointGroup`,
+    :class:`SpaceGroup`, and :class:`MagneticSpaceGroup` share one operation
+    identity contract.
+    """
+    irrep_key, rot3_key = element_identity_key(opr.g)
+    tau = opr.offset.fractional()
+    tau_key = []
+    for i in range(tau.dim):
+        value = sy.nsimplify(sy.simplify(tau.rep[i, 0]))
+        tau_key.append(0 if value == 0 else value)
+    return irrep_key, rot3_key, tuple(tau_key)

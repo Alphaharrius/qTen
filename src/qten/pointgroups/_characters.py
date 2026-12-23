@@ -17,7 +17,7 @@ projectors use the element-wise hat-table section instead.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence, cast
 
 import numpy as np
 import sympy as sy
@@ -226,19 +226,16 @@ def character_table(mult: np.ndarray) -> tuple[np.ndarray, list[list[int]]]:
 
 
 def _group_multiplication_table(group: FinitePointGroup) -> np.ndarray:
-    from .finite import _matrix_key
+    from .elements import PointGroupElement, element_identity_key
 
     elements = group.elements()
-    index = {_matrix_key(element.irrep): i for i, element in enumerate(elements)}
+    index = {element_identity_key(element): i for i, element in enumerate(elements)}
     order = len(elements)
     table = np.empty((order, order), dtype=int)
     for i, left in enumerate(elements):
         for j, right in enumerate(elements):
-            table[i, j] = index[
-                _matrix_key(
-                    sy.ImmutableDenseMatrix(sy.simplify(left.irrep @ right.irrep))
-                )
-            ]
+            product = cast(PointGroupElement, left @ right)
+            table[i, j] = index[element_identity_key(product)]
     return table
 
 
@@ -613,7 +610,13 @@ def compute_ordinary_irreps(group: FinitePointGroup) -> dict[str, Any]:
     conjugacy = group.conjugacy_classes()
     labels = [
         _live_class_label(
-            matrix=sy.ImmutableDenseMatrix(sy.simplify(elements[members[0]].irrep)),
+            matrix=sy.ImmutableDenseMatrix(
+                sy.simplify(
+                    elements[members[0]].rotation3
+                    if elements[members[0]].rotation3 is not None
+                    else elements[members[0]].irrep
+                )
+            ),
             order=elements[members[0]].group_order(),
             class_index=class_index,
             is_identity=0 in members,

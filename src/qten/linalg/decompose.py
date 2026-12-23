@@ -42,6 +42,7 @@ from typing import NamedTuple, overload
 import torch
 
 from ..symbolics import IndexSpace, same_rays
+from ._numerics import require_finite_tensor
 from ._parallel import batched_cpu_linalg
 from .tensors import Tensor
 
@@ -634,11 +635,58 @@ def svdvals(tensor: Tensor) -> Tensor:
 def matrix_exp(tensor: Tensor) -> Tensor:
     """Matrix exponential of the last two axes.
 
-    Those axes must be square and span the same rays. Leading dims are kept.
+    Those axes must be square and span the same rays. The column axis is
+    aligned to the row axis before exponentiation so the result is covariant
+    under independent symbolic basis permutations, and then restored to the
+    input's column ordering. Leading dims are kept. Integer inputs are
+    promoted to ``float64``; boolean and non-finite inputs are rejected.
     """
     if tensor.rank() < 2:
         raise ValueError(f"matrix_exp requires rank >= 2, got {tensor.rank()}.")
     row_dim, col_dim = tensor.dims[-2], tensor.dims[-1]
     if row_dim.dim != col_dim.dim or not same_rays(row_dim, col_dim):
         raise ValueError("matrix_exp requires square axes that span the same rays.")
-    return Tensor(data=torch.linalg.matrix_exp(tensor.data), dims=tensor.dims)
+    if tensor.data.dtype == torch.bool:
+        raise TypeError("matrix_exp does not accept boolean tensors.")
+    aligned = tensor if row_dim is col_dim else tensor.align(-1, row_dim)
+    data = aligned.data
+    if not (data.is_floating_point() or data.is_complex()):
+        data = data.to(dtype=torch.float64)
+    require_finite_tensor(data, "matrix_exp input")
+    exp_data = batched_cpu_linalg(torch.linalg.matrix_exp, data)
+    require_finite_tensor(exp_data, "matrix_exp output")
+    result = Tensor(data=exp_data, dims=aligned.dims)
+    return result if row_dim is col_dim else result.align(-1, col_dim)
+
+
+class SLogDet(NamedTuple):
+    """Result container for :func:`slogdet`."""
+
+    sign: Tensor
+    logabsdet: Tensor
+
+
+def slogdet(tensor: Tensor) -> SLogDet:
+    """Compute sign and log-absolute determinant over the last two square axes.
+
+    The column axis is aligned to the row axis prior to evaluation so the
+    determinant sign is invariant under symbolic basis permutation. Integer and
+    boolean inputs are promoted to ``float64`` to avoid silent truncation.
+    """
+    if tensor.rank() < 2:
+        raise ValueError(f"slogdet requires rank >= 2, got {tensor.rank()}.")
+    dim0, dim1 = tensor.dims[-2], tensor.dims[-1]
+    if not same_rays(dim0, dim1):
+        raise ValueError(
+            "slogdet requires the last two dimensions to span the same Hilbert space."
+        )
+    aligned = tensor if dim0 is dim1 else tensor.align(-1, dim0)
+    data = aligned.data
+    if not (data.is_floating_point() or data.is_complex()):
+        data = data.to(dtype=torch.float64)
+    sign, logabsdet = batched_cpu_linalg(torch.linalg.slogdet, data)
+    batch_dims = aligned.dims[:-2]
+    return SLogDet(
+        sign=Tensor(data=sign, dims=batch_dims),
+        logabsdet=Tensor(data=logabsdet, dims=batch_dims),
+    )

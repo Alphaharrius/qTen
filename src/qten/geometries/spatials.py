@@ -51,6 +51,7 @@ from typing import (
 from typing_extensions import override
 from abc import ABC, abstractmethod
 from functools import lru_cache
+import math
 import sympy as sy
 import numpy as np
 import torch
@@ -63,7 +64,7 @@ from multimethod import parametric
 
 from ..abstracts import Operable, HasDual, HasBase, Convertible
 from ..plottings import Plottable
-from .boundary import BoundaryCondition, PeriodicBoundary
+from .boundary import BoundaryCondition, PeriodicBoundary, _matrix_to_ndarray
 from ..validations import need_validation
 from ..validations.symbolics import check_invertibility, check_numerical
 from ..precision import get_precision_config
@@ -242,6 +243,44 @@ class AbstractLattice(Generic[_O], AffineSpace, HasDual):
         raise NotImplementedError()
 
 
+def _boundary_invariant_factors(boundaries: BoundaryCondition) -> Tuple[int, ...]:
+    """Return positive Smith normal form invariant factors of ``boundaries.basis``."""
+    if isinstance(boundaries, PeriodicBoundary):
+        return tuple(int(n) for n in boundaries._periods)
+    invariants = smith_normal_form(boundaries.basis, domain=sy.ZZ).diagonal()
+    periods: list[int] = []
+    for entry in invariants:
+        period = int(entry)
+        if period <= 0 or period != entry:
+            raise ValueError(
+                f"SNF invariant factors must be positive integers, got {entry}."
+            )
+        periods.append(period)
+    return tuple(periods)
+
+
+def _boundary_diagonal_periods(
+    boundaries: BoundaryCondition,
+) -> Tuple[int, ...] | None:
+    """Return positive diagonal periods in primitive basis order, or ``None``."""
+    if not isinstance(boundaries, PeriodicBoundary):
+        return None
+    basis = boundaries.basis
+    if not basis.is_diagonal() or basis.rows == 0:
+        return None
+    periods: list[int] = []
+    for axis in range(basis.rows):
+        entry = basis[axis, axis]
+        try:
+            period = int(entry)
+        except (TypeError, ValueError):
+            return None
+        if period <= 0 or period != entry:
+            return None
+        periods.append(period)
+    return tuple(periods)
+
+
 @dataclass(frozen=True)
 class Lattice(AbstractLattice["Offset"]):
     r"""
@@ -331,17 +370,37 @@ class Lattice(AbstractLattice["Offset"]):
 
     @property
     @lru_cache
+    def invariant_factors(self) -> Tuple[int, ...]:
+        """Return the positive Smith normal form invariant factors of the boundary."""
+        return _boundary_invariant_factors(self.boundaries)
+
+    @property
+    @lru_cache
+    def diagonal_periods(self) -> Tuple[int, ...] | None:
+        """Return per-axis periods in primitive basis order, or ``None`` if non-diagonal."""
+        return _boundary_diagonal_periods(self.boundaries)
+
+    @property
+    @lru_cache
+    def size(self) -> int:
+        """Return the number of primitive cells ``|det B|`` in the finite lattice."""
+        return math.prod(self.invariant_factors)
+
+    @property
+    @lru_cache
     def shape(self) -> Tuple[int, ...]:
         """
-        Return the finite lattice periods along independent primitive directions.
+        Return the Smith normal form invariant factors of the boundary matrix.
 
-        This is extracted from the Smith normal form of the boundary matrix, so
-        it describes the invariant factors of the quotient group of lattice
-        translations. For diagonal boundaries it reduces to the familiar system
-        size `(L_1, ..., L_d)`.
+        Preserved for legacy compatibility; matches
+        [`invariant_factors`][qten.geometries.spatials.Lattice.invariant_factors].
+        Because Smith normal form enforces divisibility ``s_1 | s_2 | ... | s_d``,
+        it swaps or combines axes whenever a diagonal boundary fails that order
+        (for example ``(4, 2) -> (2, 4)`` or ``(3, 2) -> (1, 6)``). For FFT,
+        reshape, or primitive-axis grid indexing, use
+        [`diagonal_periods`][qten.geometries.spatials.Lattice.diagonal_periods].
         """
-        S = smith_normal_form(self.boundaries.basis, domain=sy.ZZ)
-        return tuple(S.diagonal())
+        return self.invariant_factors
 
     def __init__(
         self,
@@ -378,20 +437,18 @@ class Lattice(AbstractLattice["Offset"]):
                 raise TypeError(
                     "Lattice requires either `boundaries` or legacy `shape`."
                 )
-            if len(shape) != self.dim:
+            validated_shape = _validate_shape_tuple(shape, self.dim)
+            boundaries = PeriodicBoundary(ImmutableDenseMatrix.diag(*validated_shape))
+        elif shape is not None:
+            validated_shape = _validate_shape_tuple(shape, self.dim)
+            expected = _boundary_diagonal_periods(boundaries)
+            if expected is None:
+                expected = _boundary_invariant_factors(boundaries)
+            if validated_shape != expected:
                 raise ValueError(
-                    f"shape must have length {self.dim}, got {len(shape)}."
+                    "`shape` and `boundaries` are inconsistent; provide only one "
+                    "or ensure they represent the same periodic extents."
                 )
-            if any(int(n) <= 0 for n in shape):
-                raise ValueError(f"shape entries must be positive, got {tuple(shape)}.")
-            boundaries = PeriodicBoundary(ImmutableDenseMatrix.diag(*map(int, shape)))
-        elif shape is not None and tuple(map(int, shape)) != tuple(
-            int(n) for n in smith_normal_form(boundaries.basis, domain=sy.ZZ).diagonal()
-        ):
-            raise ValueError(
-                "`shape` and `boundaries` are inconsistent; provide only one "
-                "or ensure they represent the same periodic extents."
-            )
         object.__setattr__(self, "boundaries", boundaries)
 
         if unit_cell is None:
@@ -487,7 +544,8 @@ class Lattice(AbstractLattice["Offset"]):
             )
 
         elements = self.boundaries.representatives()
-        unit_cell_sites = tuple(self.unit_cell.values())
+        sorted_unit_cell = sorted(self.unit_cell.items(), key=lambda item: str(item[0]))
+        unit_cell_sites = tuple(site for _, site in sorted_unit_cell)
         return tuple(
             Offset(rep=ImmutableDenseMatrix(element + site.rep), space=self)
             for element in elements
@@ -676,14 +734,28 @@ class ReciprocalLattice(AbstractLattice["Momentum"]):
 
     @property
     @lru_cache
+    def invariant_factors(self) -> Tuple[int, ...]:
+        """Return the Smith normal form invariant factors of the dual direct lattice."""
+        return self.lattice.invariant_factors
+
+    @property
+    @lru_cache
+    def diagonal_periods(self) -> Tuple[int, ...] | None:
+        """Return reciprocal grid periods in primitive basis order, or ``None`` if non-diagonal."""
+        return self.lattice.diagonal_periods
+
+    @property
+    @lru_cache
     def shape(self) -> Tuple[int, ...]:
         """
-        Return the reciprocal-grid periods.
+        Return the Smith normal form invariant factors of the dual direct lattice.
 
-        These match the invariant factors of the direct finite lattice. In a
-        finite periodic system, the number of allowed momentum samples along
-        each independent reciprocal direction is therefore the same as the
-        number of real-space periods along the dual direct direction.
+        Preserved for legacy compatibility; matches
+        [`invariant_factors`][qten.geometries.spatials.ReciprocalLattice.invariant_factors].
+        Because Smith normal form enforces divisibility ``s_1 | s_2 | ... | s_d``,
+        it may permute or combine axes on non-divisible diagonal grids (for example
+        ``(4, 2) -> (2, 4)``). For FFT, reshape, or primitive-axis grid indexing,
+        use [`diagonal_periods`][qten.geometries.spatials.ReciprocalLattice.diagonal_periods].
         """
         return self.lattice.shape
 
@@ -697,7 +769,7 @@ class ReciprocalLattice(AbstractLattice["Momentum"]):
         translation sectors in real space, i.e. the size of the discrete
         translation group.
         """
-        return int(np.prod(self.shape))
+        return self.lattice.size
 
     @property
     @lru_cache
@@ -800,11 +872,6 @@ _VecType = TypeVar("_VecType", bound=Union[np.ndarray, ImmutableDenseMatrix])
 """Type variable for vector types that can be returned by `Offset.to_vec()`."""
 
 
-def _matrix_to_ndarray(mat: ImmutableDenseMatrix) -> np.ndarray:
-    precision = get_precision_config()
-    return np.array(mat.evalf(), dtype=precision.np_float)
-
-
 def _format_rep_coords(rep: ImmutableDenseMatrix) -> str:
     if rep.shape[1] == 1:
         return "[" + ", ".join(str(sympify(v)) for v in rep) + "]"
@@ -834,6 +901,34 @@ def _cartesian_delta(a: "Offset", b: "Offset", target_space: AffineSpace) -> np.
     return _space_basis_as_ndarray(target_space) @ _matrix_to_ndarray(delta.rep)
 
 
+def _validate_shape_tuple(shape: Any, dim: int) -> Tuple[int, ...]:
+    if isinstance(shape, (str, bytes)):
+        raise TypeError(
+            f"shape must be a sequence of {dim} positive integers, got {type(shape).__name__}."
+        )
+    try:
+        items = tuple(shape)
+    except TypeError as exc:
+        raise TypeError(
+            f"shape must be a sequence of {dim} positive integers, got {type(shape).__name__}."
+        ) from exc
+    if len(items) != dim:
+        raise ValueError(f"shape must have length {dim}, got {len(items)}.")
+    result: list[int] = []
+    for entry in items:
+        if isinstance(entry, (bool, np.bool_)):
+            raise TypeError(f"shape entries must be integers, not bool: got {entry!r}.")
+        if not isinstance(entry, (int, np.integer, sy.Integer)):
+            raise TypeError(
+                f"shape entries must be integers, got {type(entry).__name__} ({entry!r})."
+            )
+        val = int(entry)
+        if val <= 0:
+            raise ValueError(f"shape entries must be positive, got {items}.")
+        result.append(val)
+    return tuple(result)
+
+
 def _is_reciprocal_grid_point(
     lattice: ReciprocalLattice, momentum: "Momentum", *, canonical: bool
 ) -> bool:
@@ -841,10 +936,14 @@ def _is_reciprocal_grid_point(
         return False
 
     rep = momentum.rep if canonical else momentum.fractional().rep
+    if canonical and not all(
+        sy.simplify(coord - sy.floor(coord)) == coord for coord in rep
+    ):
+        return False
+    integer_rep = lattice.lattice.boundaries.basis.T @ rep
     return all(
-        (not canonical or sy.simplify(coord - sy.floor(coord)) == coord)
-        and sy.nsimplify(coord * period).is_integer is True
-        for coord, period in zip(rep, lattice.shape)
+        coord.is_integer is True or sy.simplify(coord).is_integer is True
+        for coord in integer_rep
     )
 
 

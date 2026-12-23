@@ -1,48 +1,74 @@
-"""Dimension-independent symmetry-adapted Wannier spread.
+"""Riemannian L-BFGS Marzari-Vanderbilt Wannier gauge localization.
 
-A unitary ``U(k)`` acts on the right of a fixed subspace. The spread keeps
-``1 - |M_nn|^2`` separate from a parameter-free phase penalty on
-``v = |M_nn| M_nn``. Descent is Riemannian L-BFGS on the left-invariant
-algebra ``U -> U exp(P)``. The fourth-moment Laplacian transports each
-neighbor by ``diag(exp(-i b · tau))``. The moment is a mix of the mean and root-mean-square of
-``||L(k)||_F^2``, divided by ``|det A|^{2/D}``. Descent uses a
-stencil-symbol preconditioner inside L-BFGS when one is supplied.
-``D`` is the lattice dimension. A caller may project each step into a
-symmetry algebra; time reversal is optional.
+Layer 4 of :mod:`qten.wannier` (depends on :mod:`qten.wannier.stencil` and
+:mod:`qten.wannier.spread`).
 """
 
 from __future__ import annotations
 
-import itertools
 import math
 import time
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
+import torch
 
-from .geometries import Offset, ReciprocalLattice
-from .linalg import (
-    atan2,
+from ..geometries import Offset
+from ..linalg import (
     einsum,
     eigh,
-    divide,
     fftn,
     from_numpy,
     ifftn,
     inference_mode,
     matrix_exp,
     multiply,
-    offset,
     stack,
 )
-from .linalg.tensors import Tensor, eye, reshape, zeros_like
-from .symbolics import IndexSpace
+from ..linalg._numerics import (
+    require_finite_tensor,
+    validate_nonneg_finite,
+)
+from ..linalg.tensors import Tensor, eye, reshape
+from ..symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumBlockSpace,
+    MomentumSpace,
+    same_rays,
+)
+from .spread import (
+    _as_float64,
+    _coerce,
+    _complex_dtype_for,
+    _gauge_hamiltonian,
+    _mix_weight,
+    _num,
+    _on,
+    _orbital_positions,
+    _phase_pair,
+    _positive_area,
+    _projected,
+    _shape,
+    _weight_axes,
+    bond_phases,
+    characteristic_area,
+    hopping_fourth_and_gradient,
+    hopping_norm,
+    overlap_map,
+    spread_and_gradient,
+)
+from .stencil import (
+    _mesh_index,
+    _neighbor_table,
+    _space_mesh,
+    finite_difference_neighbors,
+)
 
 _UNITARY_TOL = 1e-8
 _COVARIANT_TOL = 1e-6
-_COMPLETENESS_TOL = 1e-12
 _GRAD_TOL = 1e-7
 _RELATIVE_DROP = 1e-12
 _STALL_STEPS = 3
@@ -50,7 +76,6 @@ _ARMIJO_C = 1e-4
 _ALPHA_FLOOR = 1e-12
 _DEFAULT_ITERS = 500
 _DEFAULT_H4_WEIGHT = 0.0
-_FOURTH_Q_FLOOR = 1e-30
 _LBFGS_MEMORY = 10
 _CURVATURE_TOL = 1e-12
 
@@ -61,530 +86,71 @@ ExtraMoment = Callable[
 ]
 
 
-def _shape(tensor: Tensor) -> tuple[int, ...]:
-    return tuple(int(size) for size in tensor.data.shape)
+@dataclass(frozen=True)
+class LocalizationOptions:
+    """Stopping criteria for Marzari-Vanderbilt Riemannian L-BFGS localization.
 
-
-def _coerce(value: Any, *, like: Tensor | None = None) -> Tensor:
-    """Accept a ``Tensor`` or a raw storage tensor and attach symbolic axes.
-
-    A raw storage tensor keeps ``like.dims`` when the shapes match, so a
-    symmetry projection that still returns storage stays on the same axes.
+    Stopping evaluates a mixed absolute/relative drop predicate:
+    ``drop <= relative_drop_tol * max(1.0, abs(objective))`` (equivalently
+    ``scaled_drop <= relative_drop_tol``) for ``stall_steps`` consecutive
+    steepest-descent steps. Telemetry reports both ``scaled_drop`` (matching
+    the stopping predicate) and pure ``relative_drop = drop / max(|J|, 1e-30)``.
     """
-    if isinstance(value, Tensor):
-        return value
-    if isinstance(value, np.ndarray) or not hasattr(value, "shape"):
-        raise TypeError(f"Expected a tensor, got {type(value).__name__}.")
-    shape = tuple(int(size) for size in value.shape)
-    if like is not None and shape == _shape(like):
-        return Tensor(data=value, dims=like.dims)
-    return Tensor(data=value, dims=tuple(IndexSpace.linear(size) for size in shape))
 
+    grad_tol: float = _GRAD_TOL
+    relative_drop_tol: float = _RELATIVE_DROP
+    stall_steps: int = _STALL_STEPS
 
-def _maybe(value: Any, *, like: Tensor | None = None) -> Tensor | None:
-    if value is None:
-        return None
-    return _coerce(value, like=like)
-
-
-def _projected(project: Any, field: Tensor) -> Tensor:
-    if project is None:
-        return field
-    return _coerce(project(field), like=field)
-
-
-def _scalar(value: float) -> Tensor:
-    return from_numpy(np.array(value, dtype=np.float64), ())
-
-
-def _num(value: Any) -> float:
-    if isinstance(value, Tensor):
-        scalar = value.item()
-        if isinstance(scalar, complex):
-            raise TypeError(f"Expected a real scalar, got complex {scalar!r}.")
-        return float(scalar)
-    return float(value)
-
-
-def _on(tensor: Tensor, like: Tensor) -> Tensor:
-    if tensor.data.device != like.data.device:
-        return tensor.to_device(like.device)
-    return tensor
-
-
-_FLOAT64 = from_numpy(np.array(0.0, dtype=np.float64), ()).data.dtype
-
-
-def _as_float64(tensor: Tensor) -> Tensor:
-    tensor = _coerce(tensor)
-    if tensor.data.dtype == _FLOAT64:
-        return tensor
-    return tensor.astype("float64")
-
-
-def _weight_axes(weights: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """``(w, w[:, None], w[None, :], w[None, :, None, None])`` built once per solve."""
-    weights = _as_float64(weights)
-    column = weights.unsqueeze(-1)
-    row = weights.unsqueeze(0)
-    stencil = row.unsqueeze(-1).unsqueeze(-1)
-    return weights, column, row, stencil
-
-
-def _phase_pair(phases: Tensor, dtype: Any) -> tuple[Tensor, Tensor]:
-    phase = phases if phases.data.dtype == dtype else phases.astype(dtype)
-    return phase.unsqueeze(0).unsqueeze(-1), phase.conj().unsqueeze(0).unsqueeze(-2)
-
-
-def _gram_components(gram: np.ndarray) -> list[float]:
-    """Independent entries of a symmetric matrix, diagonal first, then upper triangle.
-
-    Dimension 3 keeps the historical order ``(00, 11, 22, 01, 02, 12)``.
-    """
-    dimension = gram.shape[0]
-    packed = [float(gram[axis, axis]) for axis in range(dimension)]
-    for row in range(dimension):
-        for col in range(row + 1, dimension):
-            packed.append(float(gram[row, col]))
-    return packed
-
-
-def _as_square_matrix(value: Any, dimension: int) -> np.ndarray | None:
-    """Return ``value`` as a ``dimension`` by ``dimension`` float matrix, or ``None``."""
-    raw = value.evalf() if hasattr(value, "evalf") else value
-    try:
-        matrix = np.array(raw, dtype=float)
-    except (TypeError, ValueError):
-        return None
-    if matrix.shape == (dimension, dimension):
-        return matrix
-    return None
-
-
-def _point_group_rotations(point_group: Any, dimension: int) -> list[np.ndarray]:
-    """Cartesian matrices of ``point_group`` in the lattice dimension.
-
-    ``rotation3`` is preferred when it already has that shape, which is the
-    historical choice for a 3D group. A 1D or 2D group uses its spatial irrep.
-    """
-    elements = (
-        point_group.elements() if hasattr(point_group, "elements") else point_group
-    )
-    matrices: list[np.ndarray] = []
-    for element in elements:
-        matrix = None
-        if hasattr(element, "rotation3") or hasattr(element, "irrep"):
-            rotation3 = getattr(element, "rotation3", None)
-            if rotation3 is not None:
-                matrix = _as_square_matrix(rotation3, dimension)
-            if matrix is None:
-                irrep = getattr(element, "irrep", None)
-                if irrep is not None:
-                    matrix = _as_square_matrix(irrep, dimension)
-        else:
-            matrix = _as_square_matrix(element, dimension)
-        if matrix is None:
+    def __post_init__(self) -> None:
+        gt = _real_number(self.grad_tol, "grad_tol")
+        if gt < 0.0:
+            raise ValueError(f"grad_tol must be >= 0, got {self.grad_tol!r}.")
+        rd = _real_number(self.relative_drop_tol, "relative_drop_tol")
+        if rd < 0.0:
             raise ValueError(
-                f"Point-group element has no {dimension}x{dimension} Cartesian matrix."
+                f"relative_drop_tol must be >= 0, got {self.relative_drop_tol!r}."
             )
-        matrices.append(matrix)
-    return matrices
-
-
-def finite_difference_neighbors(
-    reciprocal_basis: np.ndarray,
-    shape: tuple[int, ...],
-    point_group: Any | None = None,
-    *,
-    time_reversal: bool = True,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Shortest reciprocal shells whose weights complete ``sum w b b^T = I_D``.
-
-    ``b`` is Cartesian, with the same ``2 pi`` reciprocal basis as the lattice.
-    ``D`` is 1, 2, or 3. ``point_group``, when given, must map the chosen
-    stencil onto itself. ``time_reversal`` requires every ``b`` to bring ``-b``.
-    The returned integer shifts index the mesh.
-    """
-    if not isinstance(time_reversal, bool):
-        raise TypeError(f"time_reversal must be a bool, got {time_reversal!r}")
-    basis = np.asarray(reciprocal_basis, dtype=float)
-    mesh = np.asarray(shape, dtype=float)
-    dimension = int(basis.shape[0])
-    if dimension not in {1, 2, 3}:
-        raise ValueError(
-            f"Finite-difference neighbors support dimensions 1, 2, and 3, got {dimension}."
-        )
-    if basis.shape != (dimension, dimension) or mesh.shape != (dimension,):
-        raise ValueError(
-            f"Reciprocal basis {basis.shape} does not match mesh {tuple(int(v) for v in mesh)}."
-        )
-    found: list[tuple[float, np.ndarray, np.ndarray]] = []
-    for shift_tuple in itertools.product(range(-2, 3), repeat=dimension):
-        if all(value == 0 for value in shift_tuple):
-            continue
-        shift = np.array(shift_tuple, dtype=int)
-        cartesian = basis @ (shift / mesh)
-        found.append((float(np.linalg.norm(cartesian)), cartesian, shift))
-    found.sort(key=lambda item: (round(item[0], 8), tuple(int(v) for v in item[2])))
-    shells: list[list[tuple[np.ndarray, np.ndarray]]] = []
-    for length, cartesian, shift in found:
-        if not shells or abs(length - float(np.linalg.norm(shells[-1][0][0]))) > 1e-8:
-            shells.append([])
-        shells[-1].append((cartesian, shift))
-    chosen: list[list[tuple[np.ndarray, np.ndarray]]] = []
-    weights: np.ndarray | None = None
-    target = np.zeros(dimension * (dimension + 1) // 2, dtype=float)
-    target[:dimension] = 1.0
-    for count in range(1, len(shells) + 1):
-        chosen = shells[:count]
-        columns = []
-        for shell in chosen:
-            gram = np.zeros((dimension, dimension))
-            for cartesian, _shift in shell:
-                gram += np.outer(cartesian, cartesian)
-            columns.append(_gram_components(gram))
-        system = np.stack(columns, axis=1)
-        solved, _residual, _rank, _sv = np.linalg.lstsq(system, target, rcond=None)
-        mismatch = float(np.linalg.norm(system @ solved - target))
-        if mismatch < 1e-10 and np.all(solved >= -1e-10):
-            weights = np.clip(solved, 0.0, None)
-            break
-    if weights is None:
-        raise RuntimeError("No finite-difference shell completes sum w b b^T = I.")
-    vectors = []
-    assigned = []
-    shifts = []
-    for weight, shell in zip(weights, chosen, strict=True):
-        for cartesian, shift in shell:
-            vectors.append(cartesian)
-            assigned.append(weight)
-            shifts.append(shift)
-    b_vectors = np.stack(vectors)
-    shell_weights = np.asarray(assigned, dtype=float)
-    shift_array = np.stack(shifts)
-    gram = np.zeros((dimension, dimension))
-    for vector, weight in zip(b_vectors, shell_weights, strict=True):
-        gram += weight * np.outer(vector, vector)
-    completeness = float(np.linalg.norm(gram - np.eye(dimension)))
-    if completeness > _COMPLETENESS_TOL:
-        raise RuntimeError(f"Finite-difference weights miss I by {completeness:.3e}.")
-    if point_group is not None or time_reversal:
-        scale = float(np.max(np.linalg.norm(b_vectors, axis=1)))
-        tolerance = 1e-6 * max(scale, 1.0)
-        if point_group is not None:
-            for matrix in _point_group_rotations(point_group, dimension):
-                for vector in b_vectors:
-                    image = matrix @ vector
-                    if np.min(np.linalg.norm(b_vectors - image, axis=1)) > tolerance:
-                        raise RuntimeError(
-                            "Finite-difference neighbors are not closed under the point group."
-                        )
-        if time_reversal:
-            for vector in b_vectors:
-                if np.min(np.linalg.norm(b_vectors + vector, axis=1)) > tolerance:
-                    raise RuntimeError(
-                        "Finite-difference neighbors are not closed under time reversal."
-                    )
-    return b_vectors, shell_weights, shift_array
-
-
-def _mesh_index(fractions: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
-    mesh = np.asarray(shape, dtype=float)
-    grid = np.rint(fractions * mesh).astype(int) % np.asarray(shape, dtype=int)
-    return grid
-
-
-def _neighbor_table(
-    grid: np.ndarray, shifts: np.ndarray, shape: tuple[int, ...]
-) -> np.ndarray:
-    """Mesh index of ``k + b`` for every neighbor. Shape ``(n_b, n_k)``."""
-    lookup = {tuple(int(v) for v in point): index for index, point in enumerate(grid)}
-    if len(lookup) != grid.shape[0]:
-        raise RuntimeError("The courier mesh does not have one k-point per cell.")
-    period = np.asarray(shape, dtype=int)
-    table = np.empty((shifts.shape[0], grid.shape[0]), dtype=np.int64)
-    for neighbor, shift in enumerate(shifts):
-        for index, point in enumerate(grid):
-            image = tuple(int(v) for v in (point + shift) % period)
-            slot = lookup.get(image)
-            if slot is None:
-                raise RuntimeError(f"Neighbor {shift.tolist()} leaves the coarse mesh.")
-            table[neighbor, index] = slot
-    return table
-
-
-def _orbital_positions(space: Any, lattice: Any) -> np.ndarray:
-    """Cartesian orbital positions inside one coarse cell."""
-    basis = np.array(lattice.basis.evalf(), dtype=float)
-    columns = []
-    for state in space.elements():
-        try:
-            fractional = state.irrep_of(Offset).fractional().rep
-            tau = np.array(
-                [float(fractional[axis, 0]) for axis in range(basis.shape[0])],
-                dtype=float,
+        if isinstance(self.stall_steps, bool) or not isinstance(self.stall_steps, int):
+            raise TypeError(
+                f"stall_steps must be an int, got {type(self.stall_steps).__name__}."
             )
-        except (AttributeError, ValueError, TypeError):
-            tau = np.zeros(basis.shape[0])
-        columns.append(basis @ tau)
-    return np.stack(columns)
+        if self.stall_steps < 1:
+            raise ValueError(f"stall_steps must be >= 1, got {self.stall_steps!r}.")
+        object.__setattr__(self, "grad_tol", gt)
+        object.__setattr__(self, "relative_drop_tol", rd)
 
 
-def overlap_map(
-    coefficients: Tensor,
-    b_vectors: np.ndarray,
-    positions: np.ndarray,
-    neighbors: np.ndarray | Tensor,
-) -> Tensor:
-    """``M0(k, b) = <u_k | u_{k+b}>`` with the orbital Bloch phase.
+@dataclass(frozen=True)
+class LocalizationStep:
+    """Immutable per-iteration telemetry emitted to ``on_step`` callbacks.
 
-    ``coefficients`` has shape ``(n_k, n_orb, n_band)``. The phase is
-    ``exp(-i b · tau)``, so a k-independent orbital sits at ``tau``.
+    ``relative_drop`` is ``drop / max(abs(objective), 1e-30)`` whereas
+    ``scaled_drop`` is ``drop / max(1.0, abs(objective))`` matching the
+    mixed absolute/relative stopping threshold ``relative_drop_tol``.
     """
-    coefficients = _coerce(coefficients)
-    k_space, orb_space, _band_space = coefficients.dims
-    phase = np.exp(
-        -1j * np.asarray(b_vectors, dtype=float) @ np.asarray(positions, dtype=float).T
-    )
-    if isinstance(neighbors, Tensor):
-        neighbor_tensor = _on(neighbors, coefficients)
-        neighbor_space = neighbor_tensor.dims[0]
-    else:
-        table = np.asarray(neighbors)
-        neighbor_space = IndexSpace.linear(int(table.shape[0]))
-        neighbor_tensor = _on(
-            from_numpy(table, (neighbor_space, k_space), dtype="int64"),
-            coefficients,
+
+    iteration: int
+    objective: float
+    drop: float
+    relative_drop: float
+    grad_norm: float
+    step_size: float
+    steepest: bool
+    stall_streak: int
+    decision: str | None = None
+    scaled_drop: float = 0.0
+
+
+def _resolve_localization_options(
+    options: LocalizationOptions | None,
+) -> LocalizationOptions:
+    if options is None:
+        return LocalizationOptions()
+    if not isinstance(options, LocalizationOptions):
+        raise TypeError(
+            f"options must be a LocalizationOptions or None, got {type(options).__name__}."
         )
-    weight = from_numpy(
-        np.ascontiguousarray(phase), (neighbor_space, orb_space)
-    ).astype(coefficients.data.dtype)
-    weight = _on(weight, coefficients)
-    moved = coefficients[neighbor_tensor].permute(1, 0, 2, 3)
-    return einsum("kam,ba,kban->kbmn", coefficients.conj(), weight, moved)
-
-
-def _apply_gauge(unitary: Tensor, overlap: Tensor, neighbors: Tensor) -> Tensor:
-    """``U(k)^H M0(k, b) U(k+b)``."""
-    moved = unitary[neighbors].permute(1, 0, 2, 3)
-    return einsum("kij,kbjm,kbmn->kbin", unitary.h(-2, -1), overlap, moved)
-
-
-def spread_and_gradient(
-    unitary: Tensor,
-    overlap: Tensor,
-    neighbors: Tensor,
-    b_vectors: Tensor,
-    weights: Tensor,
-    *,
-    _axes: tuple[Tensor, Tensor, Tensor, Tensor] | None = None,
-) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """Parameter-free spread, ``Omega_I``, centers, and ascent gradient.
-
-    ``r = |M_nn|`` and ``v = r M_nn``. The objective is
-    ``Omega = sum_{n,b} w_b [(1 - mean_k r^2) + (1/2) (1 - |mean_k v|^2)]``.
-    ``d Omega / d r = -(2 w_b / N_k) r (1 + |mean v| cos Delta phi)``, which
-    is never positive. At ``M_nn = 0`` both ``v`` and the phase coefficient
-    vanish, so the gradient stays finite without a smoothing width.
-
-    The ascent gradient is ``-(2 / N_k) sum_b w_b (R - R^H)`` with
-    ``R_mn = M_mn (M_nn* + c_n* / 2)`` and, for ``r > 0``,
-    ``u = M_nn / r`` and ``c* = r (conj(mean v) + Re(conj(mean v) u) conj(u))``.
-    ``c* = 0`` when ``r = 0``. ``d Omega = sum_k Re Tr(Delta^H G)`` along
-    ``U -> U exp(Delta)``. Centers are the arguments of ``mean v`` and are
-    reported only; they do not enter ``Omega``.
-    """
-    unitary = _coerce(unitary)
-    overlap = _coerce(overlap)
-    neighbors = _on(_coerce(neighbors), unitary)
-    if _axes is None:
-        b_vectors = _as_float64(b_vectors)
-        _axes = _weight_axes(weights)
-    weights, weight_column, weight_row, _weight_stencil = _axes
-    mixed = _apply_gauge(unitary, overlap, neighbors)
-    diagonal = mixed.diagonal()
-    modulus = diagonal.abs()
-    weighted = multiply(modulus, diagonal)
-    n_k = _shape(unitary)[0]
-    mean_v = weighted.mean(dim=0)
-    mean_modulus = modulus.square().mean(dim=0)
-    amplitude = offset(-mean_modulus, 1.0)
-    phase = 0.5 * offset(-mean_v.abs().square(), 1.0)
-    omega = multiply(amplitude + phase, weight_column).sum()
-    mean_phase = atan2(mean_v.imag(), mean_v.real())
-    centers = -(multiply(mean_phase, weight_column).transpose(0, 1) @ b_vectors)
-    frobenius = mixed.abs().square().sum(dim=(-1, -2))
-    n_band = _shape(unitary)[-1]
-    omega_i = multiply(offset(-frobenius, n_band), weight_row).sum() / n_k
-    mean_star = mean_v.conj().unsqueeze(0)
-    real_part = multiply(mean_star, diagonal).real()
-    positive = modulus > 0
-    unit_star = positive.where(
-        divide(diagonal.conj(), modulus.clamp(min=1e-300)),
-        zeros_like(diagonal),
-    )
-    phase_coeff = multiply(modulus, mean_star) + multiply(real_part, unit_star)
-    response = multiply(mixed, (diagonal.conj() + 0.5 * phase_coeff).unsqueeze(-2))
-    assembled = response - response.h(-2, -1)
-    coeff = (
-        _weight_stencil
-        if _weight_stencil.data.dtype == assembled.data.dtype
-        else _weight_stencil.astype(assembled.data.dtype)
-    )
-    gradient = -(2.0 / n_k) * multiply(assembled, coeff).sum(dim=1)
-    gradient = 0.5 * (gradient - gradient.h(-2, -1))
-    return omega, omega_i, centers, gradient
-
-
-def bond_phases(b_vectors: Tensor, positions: Tensor) -> Tensor:
-    """``E(b) = diag(exp(-i b · tau))`` for qten's Bloch gauge.
-
-    A bond whose destination lies in cell ``R`` enters ``H(k)`` as
-    ``exp(+i k · R)``. The diagonal ``exp(-i b · tau)`` then makes
-    ``E H(k+b) E^H - H(k)`` depend on the physical length
-    ``|R + tau_beta - tau_alpha|``. The opposite sign drops ``tau`` and
-    treats the in-cell dimer as shorter than the other three nearest bonds.
-    """
-    b_vectors = _coerce(b_vectors).astype("float64")
-    positions = _coerce(positions).astype("float64")
-    return (-1j * (b_vectors @ positions.transpose(0, 1))).exp()
-
-
-def _gauge_hamiltonian(unitary: Tensor, hamiltonian: Tensor) -> Tensor:
-    """``U(k)^H H0(k) U(k)``, returned Hermitian."""
-    dressed = einsum("kia,kab,kbj->kij", unitary.h(-2, -1), hamiltonian, unitary)
-    return 0.5 * (dressed + dressed.h(-2, -1))
-
-
-def hopping_norm(hamiltonian: Tensor) -> Tensor:
-    """``N_H = (1/N_k) sum_k ||H(k)||_F^2``, invariant under ``U(k)``."""
-    hamiltonian = _coerce(hamiltonian)
-    return hamiltonian.abs().square().sum() / _shape(hamiltonian)[0]
-
-
-def _mesh_laplacian(
-    field: Tensor,
-    neighbors: Tensor,
-    weights: Tensor,
-    phases: Tensor | None = None,
-    *,
-    _ready: tuple[Tensor, tuple[Tensor, Tensor] | None] | None = None,
-) -> Tensor:
-    """Covariant difference on an inversion-symmetric stencil.
-
-    ``phases[b, n] = exp(-i b · tau_n)`` transports a neighbor as
-    ``E(b) field(k+b) E(b)^H``, which is ``D(b)^H field(k+b) D(b)`` for
-    ``D(b) = diag(exp(+i b · tau))``. ``phases is None`` is the cell-periodic
-    difference. Equal weights on ``b`` and ``-b`` make the operator
-    self-adjoint, so the fourth-moment gradient stays ``[H, Delta L]``.
-    """
-    field = _coerce(field)
-    neighbors = _on(_coerce(neighbors), field)
-    if _ready is None:
-        coeff = _weight_axes(weights)[3]
-        if coeff.data.dtype != field.data.dtype:
-            coeff = coeff.astype(field.data.dtype)
-        phase_pair = (
-            None
-            if phases is None
-            else _phase_pair(_on(_coerce(phases), field), field.data.dtype)
-        )
-    else:
-        coeff, phase_pair = _ready
-    moved = field[neighbors].permute(1, 0, 2, 3)
-    if phase_pair is not None:
-        left, right = phase_pair
-        moved = multiply(multiply(left, moved), right)
-    diff = moved - field.unsqueeze(1)
-    lap = multiply(diff, coeff).sum(dim=1)
-    return 0.5 * (lap + lap.h(-2, -1))
-
-
-def characteristic_area(basis: np.ndarray) -> float:
-    """``|det A|^{2/D}``, an area built from the coarse-cell volume.
-
-    ``SL(D, Z)`` basis changes preserve the absolute determinant, so the area
-    does not depend on the integer frame of the same cell. A 3x3x3 diamond
-    cell has volume ``27/4`` and area about ``3.572``.
-    """
-    matrix = np.asarray(basis, dtype=float)
-    dimension = int(matrix.shape[0]) if matrix.ndim == 2 else 0
-    if matrix.ndim != 2 or matrix.shape != (dimension, dimension) or dimension < 1:
-        raise ValueError(f"Cell basis must be square, got {matrix.shape}.")
-    volume = abs(float(np.linalg.det(matrix)))
-    if not math.isfinite(volume) or volume <= 0.0:
-        raise ValueError(f"Cell volume must be positive, got {volume}.")
-    return volume ** (2.0 / dimension)
-
-
-def _positive_area(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"cell_area must be a real number, got {value!r}")
-    area = float(value)
-    if not math.isfinite(area) or area <= 0.0:
-        raise ValueError(f"cell_area must be positive and finite, got {area}")
-    return area
-
-
-def _mix_weight(value: float) -> float:
-    """Return ``l4_mix`` after checking that it lies in ``[0, 1]``."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"l4_mix must be a real number, got {value!r}")
-    eta = float(value)
-    if not math.isfinite(eta) or eta < 0.0 or eta > 1.0:
-        raise ValueError(f"l4_mix must lie in [0, 1], got {value!r}.")
-    return eta
-
-
-def hopping_fourth_and_gradient(
-    hamiltonian: Tensor,
-    neighbors: Tensor,
-    weights: Tensor,
-    norm_h: Tensor,
-    phases: Tensor | None = None,
-    cell_area: float = 1.0,
-    l4_mix: float = 0.25,
-    _ready: tuple[Tensor, tuple[Tensor, Tensor] | None] | None = None,
-) -> tuple[Tensor, Tensor]:
-    """Area-scaled elliptic fourth moment and its ascent gradient.
-
-    ``L = Delta^phys H`` and ``e(k) = ||L(k)||_F^2``.
-    ``Q2 = mean_k e(k)`` and ``Q4 = sqrt(mean_k e(k)^2)``.
-    With ``eta = l4_mix``, ``Q_mix = (1 - eta) Q2 + eta Q4`` and the
-    returned value is ``Q_mix / (N_H A_cell)``. The same sweep uses the
-    weight ``w(k) = (1 - eta) + eta e(k) / Q4``, one more Laplacian
-    ``B = Delta^phys(w L)``, and
-    ``G = 2 / (N_k N_H A_cell) [H, B]``. ``eta = 0`` forces ``w = 1``.
-    ``Q4 < 1e-30`` returns a zero value and a zero gradient.
-    ``phases is None`` drops the sublattice embedding.
-    """
-    eta = _mix_weight(l4_mix)
-    area = _positive_area(cell_area)
-    hamiltonian = _coerce(hamiltonian)
-    if _ready is None:
-        weights = _as_float64(weights)
-    norm_h = _coerce(norm_h)
-    n_k = _shape(hamiltonian)[0]
-    lap = _mesh_laplacian(hamiltonian, neighbors, weights, phases, _ready=_ready)
-    energy = lap.abs().square().sum(dim=(-2, -1))
-    q4 = math.sqrt(_num(energy.square().sum()) / n_k)
-    if not math.isfinite(q4) or q4 < _FOURTH_Q_FLOOR:
-        return _scalar(0.0), zeros_like(hamiltonian)
-    q2 = _num(energy.mean())
-    q_mix = (1.0 - eta) * q2 + eta * q4
-    if eta == 0.0:
-        weighted = lap
-    else:
-        field = offset(eta * (energy / q4), 1.0 - eta)
-        weighted = multiply(
-            field.unsqueeze(-1).unsqueeze(-1).astype(lap.data.dtype), lap
-        )
-    bilap = _mesh_laplacian(weighted, neighbors, weights, phases, _ready=_ready)
-    commutator = hamiltonian @ bilap - bilap @ hamiltonian
-    scale = _num(norm_h) * area
-    gradient = (2.0 / (n_k * scale)) * commutator
-    gradient = 0.5 * (gradient - gradient.h(-2, -1))
-    return _scalar(q_mix / scale), gradient
+    return options
 
 
 def algebra_inner(left: Tensor, right: Tensor) -> Tensor:
@@ -641,7 +207,8 @@ def _retract(unitary: Tensor, step: Tensor, alpha: float) -> Tensor:
 
     ``step`` is antihermitian, so the exponential is unitary. A per-k SVD polar
     factor is not unique in its singular-vector phases and walks a covariant
-    family off the ``D3d x Theta`` orbit, so the retraction does not polarize.
+    family off the point-group and time-reversal symmetry orbit, so the retraction
+    does not polarize.
     """
     return unitary @ matrix_exp(alpha * step)
 
@@ -857,24 +424,28 @@ def _convergence_decision(
     grad_norm: float,
     steepest: bool,
     streak: int,
+    *,
+    grad_tol: float = _GRAD_TOL,
+    relative_drop_tol: float = _RELATIVE_DROP,
+    stall_steps: int = _STALL_STEPS,
 ) -> tuple[str | None, int, bool]:
     """Decide whether a completed step ends the descent.
 
     Returns ``(stop or None, streak, force_steepest)``. A tiny decrease does
     not count as convergence while the gradient is above tolerance. A
     quasi-Newton step in that situation is replaced by steepest descent. The
-    ``relative_drop`` stop requires three consecutive steepest steps, each
-    below the relative threshold.
+    ``relative_drop`` stop requires ``stall_steps`` consecutive steepest steps,
+    each below ``relative_drop_tol``.
     """
-    if grad_norm <= _GRAD_TOL:
+    if grad_norm <= grad_tol:
         return "grad_tol", streak, False
-    small = drop <= _RELATIVE_DROP * max(1.0, abs(objective))
+    small = drop <= relative_drop_tol * max(1.0, abs(objective))
     if not small:
         return None, 0, False
     if not steepest:
         return None, 0, True
     streak += 1
-    if streak >= _STALL_STEPS:
+    if streak >= stall_steps:
         return "relative_drop", streak, False
     return None, streak, True
 
@@ -1043,6 +614,8 @@ def minimize_spread(
     extra_moment: ExtraMoment | None = None,
     l4_mix: float = 0.25,
     precondition: Callable[[Tensor], Tensor] | None = None,
+    options: LocalizationOptions | None = None,
+    on_step: Callable[[LocalizationStep], None] | None = None,
 ) -> tuple[Tensor, dict[str, Any]]:
     """Riemannian L-BFGS of the spread plus the optional elliptic hopping moment.
 
@@ -1059,8 +632,13 @@ def minimize_spread(
     weight and the moment are set. A direction that does not descend clears
     the memory and falls back to ``-M^{-1} G``. A tiny L-BFGS step does the
     same while the gradient is above tolerance; ``relative_drop`` requires
-    three such steepest steps.
+    ``options.stall_steps`` consecutive steepest steps.
     """
+    eff_opts = _resolve_localization_options(options)
+    if on_step is not None and not callable(on_step):
+        raise TypeError(
+            f"on_step must be callable or None, got {type(on_step).__name__}."
+        )
     eta = _mix_weight(l4_mix)
     started = time.perf_counter()
     unitary = _coerce(unitary)
@@ -1142,9 +720,12 @@ def minimize_spread(
     iterations = 0
     stop = "max_iters"
     streak = 0
+    last_step_drop: float | None = None
+    last_step_rel_drop: float | None = None
+    last_step_scaled_drop: float | None = None
     history: tuple[tuple[Tensor, Tensor], ...] = ()
     grad_norm = _algebra_norm(gradient)
-    if grad_norm <= _GRAD_TOL:
+    if grad_norm <= eff_opts.grad_tol:
         stop = "grad_tol"
     else:
         for iterations in range(1, max_iter + 1):
@@ -1176,20 +757,44 @@ def minimize_spread(
                 break
             # The line search can replace a rejected L-BFGS direction by
             # preconditioned steepest descent. That model is not reused.
-            if not proposed_steepest and _is_steepest(direction, base):
+            used_steepest = _is_steepest(direction, base)
+            if not proposed_steepest and used_steepest:
                 history = ()
             updated, new_objective, alpha, outcome = accepted
-            drop = objective - new_objective
+            drop = float(objective - new_objective)
             current = updated
             objective, gradient, _omega_h4, _extra = outcome
             grad_norm = _algebra_norm(gradient)
+            rel_drop = float(drop / max(abs(objective), 1e-30))
+            scaled_drop = float(drop / max(1.0, abs(objective)))
+            last_step_drop = drop
+            last_step_rel_drop = rel_drop
+            last_step_scaled_drop = scaled_drop
             decision, streak, force_steepest = _convergence_decision(
                 drop,
                 objective,
                 grad_norm,
-                _is_steepest(direction, base),
+                used_steepest,
                 streak,
+                grad_tol=eff_opts.grad_tol,
+                relative_drop_tol=eff_opts.relative_drop_tol,
+                stall_steps=eff_opts.stall_steps,
             )
+            if on_step is not None:
+                on_step(
+                    LocalizationStep(
+                        iteration=iterations,
+                        objective=float(objective),
+                        drop=drop,
+                        relative_drop=rel_drop,
+                        grad_norm=float(grad_norm),
+                        step_size=float(alpha),
+                        steepest=used_steepest,
+                        stall_streak=streak,
+                        decision=decision,
+                        scaled_drop=scaled_drop,
+                    )
+                )
             if decision is not None:
                 stop = decision
                 break
@@ -1210,6 +815,7 @@ def minimize_spread(
     stats: dict[str, Any] = {
         "iters": float(iterations),
         "grad": grad_norm,
+        "final_grad_norm": grad_norm,
         "omega_I": _num(final_i),
         "omega_before": _num(omega0),
         "omega_after": _num(final),
@@ -1225,6 +831,13 @@ def minimize_spread(
         "extra_weight": float(extra_weight) if use_extra else 0.0,
         "cell_area": float(area) if use_fourth else 0.0,
         "stop": stop,
+        "stop_reason": stop,
+        "last_step_drop": last_step_drop,
+        "last_step_rel_drop": last_step_rel_drop,
+        "last_step_scaled_drop": last_step_scaled_drop,
+        "grad_tol": eff_opts.grad_tol,
+        "relative_drop_tol": eff_opts.relative_drop_tol,
+        "stall_steps": eff_opts.stall_steps,
         "seconds": time.perf_counter() - started,
         "invariant_change": abs(_num(final_i) - invariant),
     }
@@ -1262,28 +875,7 @@ def _covariant_residual(
 
 def _gauge_mesh(gauge: Any) -> tuple[np.ndarray, Any]:
     """Fractional rows of a gauge axis and the reciprocal lattice they live on."""
-    from .symbolics.state_space import (
-        MomentumBlockSpace,
-        MomentumSpace,
-        lazy_momentum_block,
-    )
-
-    space = gauge.dims[0]
-    if isinstance(space, MomentumSpace):
-        return (
-            np.asarray(space.fractional_coords(), dtype=float),
-            space.extract(ReciprocalLattice),
-        )
-    if isinstance(space, MomentumBlockSpace):
-        block = lazy_momentum_block(space)
-        if block is not None:
-            base = np.asarray(block.left_space.fractional_coords(), dtype=float)
-            rows = base[np.asarray(block.left_idx, dtype=np.int64)]
-            return rows, block.left_space.extract(ReciprocalLattice)
-    from .pointgroups.residuals import mesh_fractional_rows
-
-    momenta = _coefficient_momenta(gauge)
-    return np.asarray(mesh_fractional_rows(momenta), dtype=float), momenta[0].space
+    return _space_mesh(gauge.dims[0])
 
 
 def _coefficient_momenta(gauge: Any) -> list[Any]:
@@ -1340,9 +932,9 @@ def subspace_sewing(
     """
     if not isinstance(time_reversal, bool):
         raise TypeError(f"time_reversal must be a bool, got {time_reversal!r}")
-    from .bands import _probe_affine
-    from .pointgroups.elements import PointGroupOpr
-    from .pointgroups.residuals import (
+    from ..bands import _probe_affine
+    from ..pointgroups.elements import PointGroupOpr
+    from ..pointgroups.residuals import (
         scaled_mesh_keys,
         spinful_band_blocks,
         time_reversal_unitary,
@@ -1453,11 +1045,13 @@ def subspace_sewing(
             raise RuntimeError(
                 f"Time-reversal sewing misses unitarity by {float(mismatch):.3e}."
             )
-    shape = tuple(int(size) for size in lattice.shape)
+    diag_periods = lattice.diagonal_periods
+    shape = diag_periods if diag_periods is not None else lattice.invariant_factors
     packed: dict[str, Any] = {
         "coefficients": coefficients,
         "fractions": np.asarray(fractions, dtype=float),
         "shape": shape,
+        "diagonal_periods": diag_periods,
         "reciprocal_basis": reciprocal_basis,
         "positions": _orbital_positions(gauge.dims[1], lattice),
     }
@@ -1487,6 +1081,8 @@ def optimize_gauge(
     extra_weight: float = 0.0,
     l4_mix: float = 0.25,
     precondition: bool = True,
+    options: LocalizationOptions | None = None,
+    on_step: Callable[[LocalizationStep], None] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Minimize the spread of ``gauge`` and return ``W0 U`` with its statistics.
 
@@ -1511,14 +1107,20 @@ def optimize_gauge(
         fixpoint=fixpoint,
         time_reversal=time_reversal,
     )
+    diag_periods = packed.get("diagonal_periods")
+    if diag_periods is None:
+        raise ValueError(
+            "optimize_gauge requires a positive diagonal periodic lattice boundary "
+            "(sheared cells are unsupported)."
+        )
     b_vectors, weights, shifts = finite_difference_neighbors(
         packed["reciprocal_basis"],
-        packed["shape"],
+        diag_periods,
         point_group,
         time_reversal=time_reversal,
     )
-    grid = _mesh_index(packed["fractions"], packed["shape"])
-    neighbors = _neighbor_table(grid, shifts, packed["shape"])
+    grid = _mesh_index(packed["fractions"], diag_periods)
+    neighbors = _neighbor_table(grid, shifts, diag_periods)
     coefficients = packed["coefficients"]
     k_space, _orb_space, band_space = coefficients.dims
     neighbor_space = IndexSpace.linear(int(b_vectors.shape[0]))
@@ -1604,7 +1206,7 @@ def optimize_gauge(
         )
         precond_fn = mesh_preconditioner(
             packed["fractions"],
-            tuple(int(size) for size in packed["shape"]),
+            diag_periods,
             shifts,
             weights,
             cell_area=area_cell,
@@ -1628,6 +1230,8 @@ def optimize_gauge(
         extra_moment=moment,
         l4_mix=l4_mix,
         precondition=precond_fn,
+        options=options,
+        on_step=on_step,
     )
     if representations is not None and images is not None:
         residual = _covariant_residual(
@@ -1639,10 +1243,462 @@ def optimize_gauge(
             )
     else:
         residual = 0.0
+    updated = einsum("kai,kij->kaj", coefficients, optimized)
+    out_dtype = _complex_dtype_for(gauge.data.dtype)
+    data = updated.data.to(dtype=out_dtype, device=gauge.data.device)
+    out_gauge = replace(gauge, data=data)
+
+    # Recompute post-cast telemetry on the actual returned gauge tensor.
+    out_eval = data.to(device=coefficients.data.device, dtype=torch.complex128)
+    eye_b = torch.eye(n_band, dtype=torch.complex128, device=out_eval.device).unsqueeze(
+        0
+    )
+    orth_err = (
+        float(
+            torch.linalg.matrix_norm(out_eval.mH @ out_eval - eye_b, ord="fro")
+            .amax()
+            .item()
+        )
+        if out_eval.shape[0] > 0 and n_band > 0
+        else 0.0
+    )
+    stats["max_orth_error"] = orth_err
+    if out_dtype != torch.complex128:
+        coeff_out = Tensor(data=out_eval, dims=coefficients.dims)
+        ov_out = overlap_map(coeff_out, b_vectors, packed["positions"], neighbor_tensor)
+        om_out, omi_out, ctr_out, _ = spread_and_gradient(
+            identity, ov_out, neighbor_tensor, b_tensor, weight_tensor
+        )
+        stats["omega_after"] = _num(om_out)
+        stats["omega_i"] = _num(omi_out)
+        stats["centers"] = np.asarray(ctr_out.detach().data.cpu())
+        if representations is not None and images is not None:
+            u_eff = einsum("kai,kaj->kij", coefficients.conj(), coeff_out)
+            residual = _covariant_residual(
+                u_eff, representations, images, theta, partner
+            )
     stats["symmetry_residual"] = residual
     stats["n_neighbors"] = int(b_vectors.shape[0])
-    centers = stats.pop("centers")
-    stats["centers"] = np.asarray(centers.detach().data.cpu())
+    if "centers" in stats and isinstance(stats["centers"], Tensor):
+        stats["centers"] = np.asarray(stats["centers"].detach().data.cpu())
+    return out_gauge, stats
+
+
+def symmetrize_magnetic_algebra(
+    step: Tensor,
+    action: Any,
+    induced_sewings: list[Tensor] | tuple[Tensor, ...],
+) -> Tensor:
+    r"""Project an anti-Hermitian :math:`\mathfrak{u}(r)` gauge step onto the equivariant subalgebra of ``action``.
+
+    Supports arbitrary Type I-IV :class:`~qten.pointgroups.magnetic.BoundMagneticAction`
+    objects. Enforces
+    :math:`X(g \cdot q) = B_g(q)\, X(q)^{(*\epsilon_g)}\, B_g(q)^\dagger`
+    and skew-Hermiticity :math:`X^\dagger = -X`.
+    """
+    step = _coerce(step)
+    skew = 0.5 * (step - step.h(-2, -1))
+    order = int(action.order)
+    if len(induced_sewings) != order:
+        raise ValueError(
+            f"Expected {order} induced sewings matching action.order, got {len(induced_sewings)}."
+        )
+    device = skew.data.device
+    dtype = skew.data.dtype
+    x_data = skew.data
+    acc = torch.zeros_like(x_data)
+    for g in range(order):
+        eps = bool(action.operations[g].antiunitary)
+        inv_g = int(action.inverse_table[g])
+        kp_inv = torch.from_numpy(action.k_permutation(inv_g).copy()).to(
+            device=device, dtype=torch.long
+        )
+        b_src = (
+            induced_sewings[g]
+            .data.to(device=device, dtype=dtype)
+            .index_select(0, kp_inv)
+        )
+        x_src = x_data.index_select(0, kp_inv)
+        x_act = x_src.conj() if eps else x_src
+        acc = acc + torch.matmul(torch.matmul(b_src, x_act), b_src.mH)
+    acc = acc / float(order)
+    acc = 0.5 * (acc - acc.mH)
+    return Tensor(data=acc, dims=skew.dims)
+
+
+def _magnetic_covariant_residual(
+    unitary: Tensor,
+    action: Any,
+    induced_sewings: list[Tensor] | tuple[Tensor, ...],
+) -> float:
+    """Max Frobenius violation of ``U(g q) == B_g(q) U(q)^{(*eps_g)} B_g(q)^H`` over all ``g``."""
+    u_data = _coerce(unitary).data
+    device = u_data.device
+    dtype = u_data.dtype
+    order = int(action.order)
+    residual = 0.0
+    for g in range(order):
+        eps = bool(action.operations[g].antiunitary)
+        kp = torch.from_numpy(action.k_permutation(g).copy()).to(
+            device=device, dtype=torch.long
+        )
+        b_g = induced_sewings[g].data.to(device=device, dtype=dtype)
+        u_act = u_data.conj() if eps else u_data
+        expected = torch.matmul(torch.matmul(b_g, u_act), b_g.mH)
+        diff = u_data.index_select(0, kp) - expected
+        err = float(torch.linalg.matrix_norm(diff, ord="fro").amax().item())
+        residual = max(residual, err)
+    return residual
+
+
+@inference_mode()
+def optimize_magnetic_gauge(
+    gauge: Any,
+    action: Any,
+    *,
+    operator: Any | None = None,
+    coarse_hamiltonian: Any | None = None,
+    h4_weight: float = 0.0,
+    max_iter: int = _DEFAULT_ITERS,
+    extra_moment: ExtraMoment | None = None,
+    extra_weight: float = 0.0,
+    l4_mix: float = 0.25,
+    precondition: bool = True,
+    orbital_positions: np.ndarray | None = None,
+    coarse_positions: np.ndarray | None = None,
+    symmetry_tol: float = _COVARIANT_TOL,
+    options: LocalizationOptions | None = None,
+    on_step: Callable[[LocalizationStep], None] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    r"""Symmetry-constrained Marzari-Vanderbilt Wannier localization for arbitrary Type I-IV magnetic groups.
+
+    Minimizes the Wannier spread functional over right unitary gauge rotations
+    ``W(k) -> W(k) U(k)`` while preserving the exact induced sewing matrices of
+    ``action`` (:class:`~qten.pointgroups.magnetic.BoundMagneticAction`).
+    Supports both standard ``Tensor`` (on ``MomentumSpace``) and
+    ``MomentumBlockTensor`` (on diagonal ``MomentumBlockSpace``).
+    """
+    h4_weight = _real_number(h4_weight, "h4_weight")
+    l4_mix = _mix_weight(l4_mix)
+    if not isinstance(precondition, bool):
+        raise TypeError(f"precondition must be a bool, got {precondition!r}")
+    extra_weight = _real_number(extra_weight, "extra_weight")
+    sym_tol = validate_nonneg_finite(symmetry_tol, "symmetry_tol")
+    require_finite_tensor(gauge.data, "gauge")
+
+    fractions, reciprocal = _gauge_mesh(gauge)
+    fractions = np.asarray(fractions, dtype=float)
+    lattice = reciprocal.lattice
+    diag_periods = lattice.diagonal_periods
+    if diag_periods is None:
+        raise ValueError(
+            "optimize_magnetic_gauge requires a positive diagonal periodic lattice boundary "
+            "(sheared cells are unsupported)."
+        )
+    reciprocal_basis = np.array(reciprocal.basis.evalf(), dtype=float)
+
+    # Align a plain complex128 frame on action's momentum/orbital spaces to extract induced sewings.
+    coefficients = Tensor(data=gauge.data, dims=gauge.dims).astype("complex128")
+    k_space, orig_orb_space, band_space = coefficients.dims
+    n_k = int(coefficients.data.shape[0])
+    n_band = int(band_space.dim)
+    if n_k != int(action.momentum_space.dim):
+        raise ValueError(
+            f"gauge momentum count {n_k} does not match action momentum_space dim {action.momentum_space.dim}."
+        )
+    from ..geometries.transport import _extract_momentum_mesh
+
+    action_fractions, _action_recip = _extract_momentum_mesh(action.momentum_space)
+    if not np.allclose(
+        np.mod(fractions, 1.0),
+        np.mod(action_fractions, 1.0),
+        atol=1e-8,
+        rtol=0.0,
+    ):
+        raise ValueError(
+            "gauge momentum coordinates do not match action.momentum_space order."
+        )
+    coeff_for_action = Tensor(
+        data=coefficients.data,
+        dims=(action.momentum_space, orig_orb_space, band_space),
+    )
+    orb_perm: list[int] | None = None
+    if orig_orb_space != action.orbital_space:
+        if not same_rays(orig_orb_space, action.orbital_space):
+            raise ValueError(
+                "gauge orbital HilbertSpace must span the same rays as action.orbital_space."
+            )
+        # Map each basis state in action.orbital_space back to its ray index in orig_orb_space
+        # so caller-supplied orbital_positions can be reordered identically.
+        orig_ray_map = {
+            state.base: idx for idx, state in enumerate(orig_orb_space.elements())
+        }
+        orb_perm = [
+            orig_ray_map[state.base] for state in action.orbital_space.elements()
+        ]
+        coeff_for_action = coeff_for_action.align(1, action.orbital_space)
+        coefficients = Tensor(
+            data=coeff_for_action.data,
+            dims=(k_space, action.orbital_space, band_space),
+        )
+
+    induced_sewings = [
+        action.induced_sewing(coeff_for_action, g) for g in range(action.order)
+    ]
+    # Validate that input gauge is already symmetry-closed under action.
+    init_frame_res = float(action.frame_residual(coeff_for_action, induced_sewings))
+    if not math.isfinite(init_frame_res) or init_frame_res > sym_tol:
+        raise ValueError(
+            f"Input gauge is not closed under action (frame_residual={init_frame_res:.3e} > symmetry_tol={sym_tol:.3e})."
+        )
+
+    pg_elems = tuple(elem.element for elem in action.group.elements)
+    b_vectors, weights, shifts = finite_difference_neighbors(
+        reciprocal_basis,
+        diag_periods,
+        pg_elems,
+        time_reversal=bool(action.space_group.antiunitary_indices),
+    )
+    grid = _mesh_index(fractions, diag_periods)
+    neighbors = _neighbor_table(grid, shifts, diag_periods)
+    neighbor_space = IndexSpace.linear(int(b_vectors.shape[0]))
+    coord_space = IndexSpace.linear(int(b_vectors.shape[1]))
+    neighbor_tensor = from_numpy(neighbors, (neighbor_space, k_space), dtype="int64")
+    b_tensor = from_numpy(b_vectors, (neighbor_space, coord_space), dtype="float64")
+    weight_tensor = from_numpy(weights, (neighbor_space,), dtype="float64")
+    if orbital_positions is not None:
+        positions = np.asarray(orbital_positions, dtype=float)
+        if positions.shape[0] != int(orig_orb_space.dim):
+            raise ValueError(
+                f"orbital_positions has {positions.shape[0]} rows, expected {int(orig_orb_space.dim)}."
+            )
+        if orb_perm is not None:
+            positions = positions[orb_perm]
+    else:
+        positions = _orbital_positions(coefficients.dims[1], lattice)
+    overlap = overlap_map(coefficients, b_vectors, positions, neighbor_tensor)
+    identity = eye((k_space, band_space, band_space)).astype("complex128")
+
+    def project(step: Tensor) -> Tensor:
+        return symmetrize_magnetic_algebra(step, action, induced_sewings)
+
+    coarse = None
+    phases = None
+    area = 1.0
+    moment_weight = extra_weight
+    moment = extra_moment
+    weight4 = 0.0
+    has_ham = coarse_hamiltonian is not None or operator is not None
+    need_extra = has_ham and moment is not None and moment_weight != 0.0
+    need_fourth = has_ham and h4_weight != 0.0
+    if need_extra or need_fourth:
+        if coarse_hamiltonian is not None:
+            if coarse_hamiltonian.rank() != 3:
+                raise ValueError(
+                    f"coarse_hamiltonian must be rank 3, got rank {coarse_hamiltonian.rank()}."
+                )
+            require_finite_tensor(coarse_hamiltonian.data, "coarse_hamiltonian")
+            ch_t = coarse_hamiltonian
+            # Align band axes onto gauge's band_space when symbolic HilbertSpaces are used.
+            for ax in (1, 2):
+                cdim = ch_t.dims[ax]
+                if cdim is band_space or cdim == band_space:
+                    continue
+                if isinstance(cdim, HilbertSpace) and isinstance(
+                    band_space, HilbertSpace
+                ):
+                    if not same_rays(cdim, band_space):
+                        raise ValueError(
+                            f"coarse_hamiltonian axis {ax} does not span the same rays as gauge band space."
+                        )
+                    ch_t = ch_t.align(ax, band_space)
+                elif int(cdim.dim) != n_band:
+                    raise ValueError(
+                        f"coarse_hamiltonian axis {ax} dim {cdim.dim} != gauge band dim {n_band}."
+                    )
+            # Align momentum axis while respecting MomentumBlockSpace lattice bridges.
+            ch_kdim = ch_t.dims[0]
+            if ch_kdim is not k_space and ch_kdim != k_space:
+                if isinstance(ch_kdim, MomentumSpace) and isinstance(
+                    k_space, MomentumSpace
+                ):
+                    try:
+                        ch_t = ch_t.align(0, k_space)
+                    except (TypeError, ValueError):
+                        ch_frac, _ = _extract_momentum_mesh(ch_kdim)
+                        if not np.allclose(
+                            np.mod(ch_frac, 1.0),
+                            np.mod(fractions, 1.0),
+                            atol=1e-8,
+                            rtol=0.0,
+                        ):
+                            raise
+                elif isinstance(ch_kdim, (MomentumSpace, MomentumBlockSpace)):
+                    ch_frac, _ = _extract_momentum_mesh(ch_kdim)
+                    if ch_frac.shape != fractions.shape:
+                        raise ValueError(
+                            f"coarse_hamiltonian momentum shape {ch_frac.shape} != gauge {fractions.shape}."
+                        )
+                    if not np.allclose(
+                        np.mod(ch_frac, 1.0),
+                        np.mod(fractions, 1.0),
+                        atol=1e-8,
+                        rtol=0.0,
+                    ):
+                        # Reorder momentum sectors by exact fractional coordinate match.
+                        ch_grid = _mesh_index(ch_frac, diag_periods)
+                        src_idx = np.empty(n_k, dtype=np.int64)
+                        for k_i in range(n_k):
+                            key_k = tuple(
+                                int(x)
+                                for x in np.mod(
+                                    np.rint(fractions[k_i] * np.asarray(diag_periods)),
+                                    np.asarray(diag_periods),
+                                )
+                            )
+                            src_idx[k_i] = ch_grid[key_k]
+                        idx_t = torch.as_tensor(
+                            src_idx, dtype=torch.long, device=ch_t.data.device
+                        )
+                        ch_t = Tensor(
+                            data=ch_t.data.index_select(0, idx_t),
+                            dims=(k_space, band_space, band_space),
+                        )
+            folded = Tensor(
+                data=ch_t.data, dims=(k_space, band_space, band_space)
+            ).astype("complex128")
+        else:
+            assert operator is not None
+            folded_mb = gauge.h(-2, -1) @ operator @ gauge
+            folded = Tensor(
+                data=folded_mb.data, dims=(k_space, band_space, band_space)
+            ).astype("complex128")
+        if _shape(folded) != (n_k, n_band, n_band):
+            raise RuntimeError(
+                f"Coarse Hamiltonian shape {_shape(folded)} does not match gauge ({n_k}, {n_band}, {n_band})."
+            )
+        coarse = folded
+        dimension = int(reciprocal_basis.shape[0])
+        columns = (
+            np.asarray(coarse_positions, dtype=float)
+            if coarse_positions is not None
+            else _orbital_positions(gauge.dims[2], lattice)
+        )
+        if columns.shape != (n_band, dimension):
+            raise RuntimeError(
+                f"Coarse columns have positions {columns.shape}, expected ({n_band}, {dimension})."
+            )
+        phases = bond_phases(
+            b_tensor,
+            from_numpy(columns, (band_space, coord_space), dtype="float64"),
+        )
+        if need_fourth:
+            weight4 = h4_weight
+            area = characteristic_area(np.array(lattice.basis.evalf(), dtype=float))
+        if not need_extra:
+            moment = None
+            moment_weight = 0.0
+
+    precond_fn = None
+    if precondition:
+        area_cell = characteristic_area(np.array(lattice.basis.evalf(), dtype=float))
+        precond_fn = mesh_preconditioner(
+            fractions,
+            diag_periods,
+            shifts,
+            weights,
+            cell_area=area_cell,
+            h4_weight=weight4,
+            n_band=n_band,
+            project=project,
+        )
+
+    optimized, stats = minimize_spread(
+        identity,
+        overlap,
+        neighbor_tensor,
+        b_tensor,
+        weight_tensor,
+        project=project,
+        max_iter=max_iter,
+        hamiltonian=coarse,
+        phases=phases,
+        h4_weight=weight4,
+        cell_area=area,
+        extra_weight=moment_weight,
+        extra_moment=moment,
+        l4_mix=l4_mix,
+        precondition=precond_fn,
+        options=options,
+        on_step=on_step,
+    )
+    residual = _magnetic_covariant_residual(optimized, action, induced_sewings)
+    if residual > sym_tol:
+        raise RuntimeError(
+            f"Optimized magnetic gauge leaves the symmetry orbit by {residual:.3e}."
+        )
     updated = einsum("kai,kij->kaj", coefficients, optimized)
-    data = updated.data.to(dtype=gauge.data.dtype, device=gauge.data.device)
+    out_dtype = _complex_dtype_for(gauge.data.dtype)
+    data_aligned = updated.data.to(dtype=out_dtype, device=gauge.data.device)
+
+    # Evaluate post-cast telemetry on the actual returned tensor.
+    eval_aligned = data_aligned.to(
+        device=coefficients.data.device, dtype=torch.complex128
+    )
+    eye_b = torch.eye(
+        n_band, dtype=torch.complex128, device=eval_aligned.device
+    ).unsqueeze(0)
+    orth_err = (
+        float(
+            torch.linalg.matrix_norm(eval_aligned.mH @ eval_aligned - eye_b, ord="fro")
+            .amax()
+            .item()
+        )
+        if eval_aligned.shape[0] > 0 and n_band > 0
+        else 0.0
+    )
+    updated_for_action = Tensor(
+        data=eval_aligned,
+        dims=(action.momentum_space, action.orbital_space, band_space),
+    )
+    frame_res = float(action.frame_residual(updated_for_action, induced_sewings))
+    if out_dtype != torch.complex128:
+        coeff_out = Tensor(data=eval_aligned, dims=coefficients.dims)
+        ov_out = overlap_map(coeff_out, b_vectors, positions, neighbor_tensor)
+        om_out, omi_out, ctr_out, _ = spread_and_gradient(
+            identity, ov_out, neighbor_tensor, b_tensor, weight_tensor
+        )
+        stats["omega_after"] = _num(om_out)
+        stats["omega_i"] = _num(omi_out)
+        stats["centers"] = np.asarray(ctr_out.detach().data.cpu())
+        u_eff = einsum("kai,kaj->kij", coefficients.conj(), coeff_out)
+        residual = _magnetic_covariant_residual(u_eff, action, induced_sewings)
+    stats["max_orth_error"] = orth_err
+    stats["symmetry_residual"] = residual
+    stats["frame_symmetry_residual"] = frame_res
+    stats["n_neighbors"] = int(b_vectors.shape[0])
+    if "centers" in stats and isinstance(stats["centers"], Tensor):
+        stats["centers"] = np.asarray(stats["centers"].detach().data.cpu())
+
+    data = data_aligned
+    # Restore original orbital axis order if we aligned it for action.
+    if coefficients.dims[1] != gauge.dims[1]:
+        restored = Tensor(data=data, dims=coefficients.dims).align(1, gauge.dims[1])
+        data = restored.data
     return replace(gauge, data=data), stats
+
+
+__all__ = [
+    "ExtraMoment",
+    "LocalizationOptions",
+    "LocalizationStep",
+    "algebra_inner",
+    "line_search_step",
+    "mesh_preconditioner",
+    "minimize_spread",
+    "optimize_gauge",
+    "optimize_magnetic_gauge",
+    "subspace_sewing",
+    "symmetrize_algebra",
+    "symmetrize_magnetic_algebra",
+]
