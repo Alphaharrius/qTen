@@ -141,6 +141,11 @@ module = "sympy"
 ignore_missing_imports = true
 disable_error_code = ["import-untyped"]
 
+[[tool.mypy.overrides]]
+module = "spglib"
+ignore_missing_imports = true
+disable_error_code = ["import-untyped"]
+
 [tool.setuptools.package-data]
 qten = ["py.typed", "pointgroups/data/*.json", "pointgroups/data/*.md"]
 "*" = ["*.pyi"]
