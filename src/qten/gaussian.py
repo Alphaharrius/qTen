@@ -206,16 +206,20 @@ def factor_onsite_unitary(W_k: Tensor) -> tuple[Tensor, Tensor]:
     return u_0, w_tilde
 
 
-def _align_square_last_two(tensor: Tensor, name: str) -> tuple[Tensor, StateSpace, StateSpace]:
+def _align_square_last_two(
+    tensor: Tensor, name: str
+) -> tuple[Tensor, StateSpace, StateSpace]:
     """Verify square last two axes and align axis -1 onto axis -2 when needed."""
     _require_square_last_two(tensor, name)
     row_dim, col_dim = tensor.dims[-2], tensor.dims[-1]
     if isinstance(row_dim, HilbertSpace) or isinstance(col_dim, HilbertSpace):
         if not same_rays(row_dim, col_dim):
-            raise ValueError(
-                f"{name} last two axes must span the same rays."
-            )
-    aligned = tensor if (col_dim is row_dim or col_dim == row_dim) else tensor.align(-1, row_dim)
+            raise ValueError(f"{name} last two axes must span the same rays.")
+    aligned = (
+        tensor
+        if (col_dim is row_dim or col_dim == row_dim)
+        else tensor.align(-1, row_dim)
+    )
     return aligned, row_dim, col_dim
 
 
@@ -342,9 +346,14 @@ def bond_svd_to_kernel(
     """
     svd_tol_f = validate_nonneg_finite(svd_tol, "svd_tol")
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float, complex)):
-        raise ValueError(f"alpha must be a finite nonzero complex scalar, got {alpha!r}.")
+        raise ValueError(
+            f"alpha must be a finite nonzero complex scalar, got {alpha!r}."
+        )
     alpha_c = complex(alpha)
-    if not (math.isfinite(alpha_c.real) and math.isfinite(alpha_c.imag)) or abs(alpha_c) == 0.0:
+    if (
+        not (math.isfinite(alpha_c.real) and math.isfinite(alpha_c.imag))
+        or abs(alpha_c) == 0.0
+    ):
         raise ValueError(f"alpha must be finite and nonzero, got {alpha!r}.")
 
     b0_t = _as_complex128_matrix(B_0, "B_0")
@@ -364,9 +373,13 @@ def bond_svd_to_kernel(
                 "U_out column dimension must match B_0 row dimension, got "
                 f"{u_out_t.dims[1].dim} and {canon_space.dim}."
             )
-        if isinstance(u_out_t.dims[1], HilbertSpace) and isinstance(canon_space, HilbertSpace):
+        if isinstance(u_out_t.dims[1], HilbertSpace) and isinstance(
+            canon_space, HilbertSpace
+        ):
             if not same_rays(u_out_t.dims[1], canon_space):
-                raise ValueError("U_out column HilbertSpace must span the same rays as B_0.")
+                raise ValueError(
+                    "U_out column HilbertSpace must span the same rays as B_0."
+                )
             if u_out_t.dims[1] != canon_space:
                 u_out_t = u_out_t.align(1, canon_space)
         out_space = u_out_t.dims[0]
@@ -393,7 +406,9 @@ def bond_svd_to_kernel(
                 f"got {tuple(mat_t.data.shape)}."
             )
         for ax in (0, 1):
-            if isinstance(mat_t.dims[ax], HilbertSpace) and isinstance(canon_space, HilbertSpace):
+            if isinstance(mat_t.dims[ax], HilbertSpace) and isinstance(
+                canon_space, HilbertSpace
+            ):
                 if not same_rays(mat_t.dims[ax], canon_space):
                     raise ValueError(
                         f"B_deltas[{delta}] axis {ax} must span the same rays as B_0."

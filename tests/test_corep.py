@@ -182,7 +182,9 @@ def test_screw_2fold_plus_tr_kz_pi_dual_control_spinless_c_vs_spinful_b(
     assert compat_sl.branching_matrix.shape == (2, 2)
     assert np.array_equal(compat_sl.branching_matrix.sum(axis=1), np.array([1, 1]))
     assert np.array_equal(compat_sl.branching_matrix.sum(axis=0), np.array([1, 1]))
-    assert all(not c.applicable and c.corep_type is None for c in compat_sl.child_coreps)
+    assert all(
+        not c.applicable and c.corep_type is None for c in compat_sl.child_coreps
+    )
 
     compat_sf = compatibility_relations(lg_z_sf, b_sf.little_group(k_line))
     assert compat_sf.branching_matrix.shape == (2, 2)
@@ -199,7 +201,9 @@ def test_empty_antiunitary_little_group_returns_applicable_false(
     orb = _spinful(lat, ["A"])
 
     # Type I (no antiunitary elements anywhere): A_q = empty even at Gamma.
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg_i = MagneticSpaceGroup.type_i(lat, [_seitz(c4, (0, 0), lat)])
     b_i = sg_i.bind(k_space, orb)
     lg_g = b_i.little_group(_find_k(q_mesh, (0.0, 0.0)))
@@ -233,7 +237,11 @@ def test_empty_antiunitary_little_group_returns_applicable_false(
     assert not lg_gen.has_antiunitary
     for irr in lg_gen.unitary_irreps():
         info = herring_wigner_indicator(lg_gen, irr)
-        assert info.applicable is False and info.corep_type is None and info.indicator is None
+        assert (
+            info.applicable is False
+            and info.corep_type is None
+            and info.indicator is None
+        )
 
 
 def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
@@ -265,7 +273,9 @@ def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
     for irr in irreps_g:
         info = herring_wigner_indicator(lg_g, irr)
         # Double-group 2D spinor irreps of C4v with TR are already Kramers-paired -> Case "a" (dim stays 2)!
-        assert info.applicable is True and info.corep_type == "a" and info.corep_dim == 2
+        assert (
+            info.applicable is True and info.corep_type == "a" and info.corep_dim == 2
+        )
         corep = build_corepresentation(lg_g, irr)
         assert corep.dim == 2 and corep.closure_residual < 1e-12
 
@@ -276,7 +286,13 @@ def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
     )
     decomp = decompose_little_group_representation(lg_g, eye_orb)
     assert decomp.total_dim == 4
-    assert sum(m * irr.dim for m, irr in zip(decomp.multiplicities, decomp.irreps, strict=True)) == 4
+    assert (
+        sum(
+            m * irr.dim
+            for m, irr in zip(decomp.multiplicities, decomp.irreps, strict=True)
+        )
+        == 4
+    )
     assert decomp.max_orthogonality_residual < 1e-12
 
     # Kramers pairing on full orbital space at Gamma using pure TR element.
@@ -287,18 +303,32 @@ def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
         torch.eye(2, dtype=torch.complex128),
         torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.complex128),
     )
-    assert float(torch.linalg.matrix_norm(u_tr @ v_kram.data.conj() - v_kram.data @ j_symp).item()) < 1e-12
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                u_tr @ v_kram.data.conj() - v_kram.data @ j_symp
+            ).item()
+        )
+        < 1e-12
+    )
 
     # Compatibility along continuous high-symmetry line Gamma -> Delta=(1/4, 0) (H_Delta = {E, m_y}).
     lg_delta = bound.little_group(_find_k(q_mesh, (0.25, 0.0)))
     assert lg_delta.n_unitary == 2
     compat_line = compatibility_relations(lg_g, lg_delta)
-    assert compat_line.branching_matrix.shape == (len(irreps_g), len(lg_delta.unitary_irreps()))
+    assert compat_line.branching_matrix.shape == (
+        len(irreps_g),
+        len(lg_delta.unitary_irreps()),
+    )
     for row_i, p_irr in enumerate(compat_line.parent_irreps):
-        assert sum(
-            int(compat_line.branching_matrix[row_i, j]) * compat_line.child_irreps[j].dim
-            for j in range(len(compat_line.child_irreps))
-        ) == p_irr.dim
+        assert (
+            sum(
+                int(compat_line.branching_matrix[row_i, j])
+                * compat_line.child_irreps[j].dim
+                for j in range(len(compat_line.child_irreps))
+            )
+            == p_irr.dim
+        )
 
     # Direct symmorphic subgroup compatibility Gamma (C4v, order 8) -> X=(1/2, 0) (C2v, order 4).
     lg_x = bound.little_group(_find_k(q_mesh, (0.5, 0.0)))
@@ -306,13 +336,18 @@ def test_nonabelian_coreps_decomposition_kramers_pairing_and_type_iv(
     compat = compatibility_relations(lg_g, lg_x)
     assert compat.branching_matrix.shape == (len(irreps_g), len(lg_x.unitary_irreps()))
     for row_i, p_irr in enumerate(compat.parent_irreps):
-        assert sum(
-            int(compat.branching_matrix[row_i, j]) * compat.child_irreps[j].dim
-            for j in range(len(compat.child_irreps))
-        ) == p_irr.dim
+        assert (
+            sum(
+                int(compat.branching_matrix[row_i, j]) * compat.child_irreps[j].dim
+                for j in range(len(compat.child_irreps))
+            )
+            == p_irr.dim
+        )
 
     # Type-IV checkerboard AFM (spinless & spinful): X=(1/2, 0) flips corep type vs Gamma!
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     sg_iv = MagneticSpaceGroup.type_iv(
         lat, [_seitz(c4, (0, 0), lat)], (Rational(1, 2), Rational(1, 2))
     )
@@ -363,25 +398,43 @@ def test_p1_4_compatibility_explicit_continuation_path_swaps_screw_branches(
     c_irreps = lg_z.unitary_irreps()
 
     # Default shortest displacement selects dq_z = -0.5 -> continuation phase exp(-2pi i (-1/2)(1/2)) = +i.
-    compat_default = compatibility_relations(lg_g, lg_z, parent_irreps=p_irreps, child_irreps=c_irreps)
+    compat_default = compatibility_relations(
+        lg_g, lg_z, parent_irreps=p_irreps, child_irreps=c_irreps
+    )
     assert np.allclose(compat_default.delta_q, np.array([0.0, 0.0, -0.5]))
 
     compat_minus = compatibility_relations(
-        lg_g, lg_z, parent_irreps=p_irreps, child_irreps=c_irreps, delta_q=(0.0, 0.0, -0.5)
+        lg_g,
+        lg_z,
+        parent_irreps=p_irreps,
+        child_irreps=c_irreps,
+        delta_q=(0.0, 0.0, -0.5),
     )
     compat_plus = compatibility_relations(
-        lg_g, lg_z, parent_irreps=p_irreps, child_irreps=c_irreps, delta_q=(0.0, 0.0, 0.5)
+        lg_g,
+        lg_z,
+        parent_irreps=p_irreps,
+        child_irreps=c_irreps,
+        delta_q=(0.0, 0.0, 0.5),
     )
     compat_wind = compatibility_relations(
-        lg_g, lg_z, parent_irreps=p_irreps, child_irreps=c_irreps, reciprocal_winding=(0, 0, 1)
+        lg_g,
+        lg_z,
+        parent_irreps=p_irreps,
+        child_irreps=c_irreps,
+        reciprocal_winding=(0, 0, 1),
     )
 
-    assert np.array_equal(compat_minus.branching_matrix, compat_default.branching_matrix)
+    assert np.array_equal(
+        compat_minus.branching_matrix, compat_default.branching_matrix
+    )
     assert np.array_equal(compat_plus.branching_matrix, compat_wind.branching_matrix)
     assert np.allclose(compat_wind.delta_q, np.array([0.0, 0.0, 0.5]))
 
     # Opposite half-BZ continuation paths (+1/2 vs -1/2) MUST swap the two +/-i screw branches!
-    assert not np.array_equal(compat_plus.branching_matrix, compat_minus.branching_matrix)
+    assert not np.array_equal(
+        compat_plus.branching_matrix, compat_minus.branching_matrix
+    )
     assert np.array_equal(
         compat_plus.branching_matrix + compat_minus.branching_matrix,
         np.ones((2, 2), dtype=np.int64),

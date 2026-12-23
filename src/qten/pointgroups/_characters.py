@@ -17,7 +17,7 @@ projectors use the element-wise hat-table section instead.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence, cast
 
 import numpy as np
 import sympy as sy
@@ -226,7 +226,7 @@ def character_table(mult: np.ndarray) -> tuple[np.ndarray, list[list[int]]]:
 
 
 def _group_multiplication_table(group: FinitePointGroup) -> np.ndarray:
-    from .elements import element_identity_key
+    from .elements import PointGroupElement, element_identity_key
 
     elements = group.elements()
     index = {element_identity_key(element): i for i, element in enumerate(elements)}
@@ -234,7 +234,8 @@ def _group_multiplication_table(group: FinitePointGroup) -> np.ndarray:
     table = np.empty((order, order), dtype=int)
     for i, left in enumerate(elements):
         for j, right in enumerate(elements):
-            table[i, j] = index[element_identity_key(left @ right)]
+            product = cast(PointGroupElement, left @ right)
+            table[i, j] = index[element_identity_key(product)]
     return table
 
 

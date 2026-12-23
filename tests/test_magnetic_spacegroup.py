@@ -107,7 +107,9 @@ def _assert_group_algebra_and_defects(group: MagneticSpaceGroup) -> None:
         assert g_inv == int(inv[g])
         sg_inv_direct = sg.inv()
         s_ginv = group.operations[g_inv]
-        assert sy.simplify(sg_inv_direct.opr.g.irrep - s_ginv.opr.g.irrep).equals(sy.zeros(d))
+        assert sy.simplify(sg_inv_direct.opr.g.irrep - s_ginv.opr.g.irrep).equals(
+            sy.zeros(d)
+        )
         l_inv_col = ImmutableDenseMatrix([[sy.Integer(v)] for v in l_inv])
         assert sy.simplify(
             sg_inv_direct.opr.offset.rep - (s_ginv.opr.offset.rep + l_inv_col)
@@ -135,9 +137,13 @@ def _assert_group_algebra_and_defects(group: MagneticSpaceGroup) -> None:
             for ell in range(n):
                 hl = int(mul[h, ell])
                 assert int(mul[gh, ell]) == int(mul[g, hl])
-                lhs = [int(defects[g, h, i]) + int(defects[gh, ell, i]) for i in range(d)]
+                lhs = [
+                    int(defects[g, h, i]) + int(defects[gh, ell, i]) for i in range(d)
+                ]
                 rhs = [
-                    sum(int(r_list[g][i][j]) * int(defects[h, ell, j]) for j in range(d))
+                    sum(
+                        int(r_list[g][i][j]) * int(defects[h, ell, j]) for j in range(d)
+                    )
                     + int(defects[g, hl, i])
                     for i in range(d)
                 ]
@@ -175,12 +181,8 @@ def test_type_i_glide_screw_p212121_and_triangular() -> None:
     # 3D nonsymmorphic non-abelian space group P2_1 2_1 2_1 (order 4, three orthogonal 2-fold screws).
     lat3 = _cubic_3d()
     d2_elems = pointgroup("D2").elements()
-    c2x = next(
-        e for e in d2_elems if e.irrep == ImmutableDenseMatrix.diag(1, -1, -1)
-    )
-    c2y = next(
-        e for e in d2_elems if e.irrep == ImmutableDenseMatrix.diag(-1, 1, -1)
-    )
+    c2x = next(e for e in d2_elems if e.irrep == ImmutableDenseMatrix.diag(1, -1, -1))
+    c2y = next(e for e in d2_elems if e.irrep == ImmutableDenseMatrix.diag(-1, 1, -1))
     sx = _seitz(c2x, (Rational(1, 2), Rational(1, 2), 0), lat3)
     sy_op = _seitz(c2y, (0, Rational(1, 2), Rational(1, 2)), lat3)
     p212121 = MagneticSpaceGroup.type_i(lat3, [sx, sy_op], symbol="P212121")
@@ -196,7 +198,9 @@ def test_type_i_glide_screw_p212121_and_triangular() -> None:
 
     # 2D non-orthogonal triangular lattice p6 (order 6).
     tri = _triangular_2d()
-    c6 = next(e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6)
+    c6 = next(
+        e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6
+    )
     p6 = MagneticSpaceGroup.type_i(tri, [_seitz(c6, (0, 0), tri)], symbol="p6")
     assert p6.group_type == "I"
     assert p6.order == 6
@@ -209,7 +213,9 @@ def test_type_i_glide_screw_p212121_and_triangular() -> None:
 def test_type_ii_grey_screw_and_triangular() -> None:
     lat3 = _cubic_3d()
     c2z = next(
-        e for e in pointgroup("D2").elements() if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1)
+        e
+        for e in pointgroup("D2").elements()
+        if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1)
     )
     screw_z = _seitz(c2z, (0, 0, Rational(1, 2)), lat3)
     g_ii = MagneticSpaceGroup.type_ii(lat3, [screw_z], symbol="P21_1'")
@@ -228,7 +234,9 @@ def test_type_ii_grey_screw_and_triangular() -> None:
 
     # Triangular lattice Type II p61' (order 12).
     tri = _triangular_2d()
-    c6 = next(e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6)
+    c6 = next(
+        e for e in pointgroup("C6", plane="xy").elements() if e.group_order() == 6
+    )
     p6_grey = MagneticSpaceGroup.type_ii(tri, [_seitz(c6, (0, 0), tri)])
     assert p6_grey.group_type == "II"
     assert p6_grey.order == 12
@@ -267,7 +275,9 @@ def test_type_iii_nonsymmorphic_2d_and_3d_and_guards() -> None:
     c2z3 = next(e for e in d2 if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1))
     c2x3 = next(e for e in d2 if e.irrep == ImmutableDenseMatrix.diag(1, -1, -1))
     screw_z = _seitz(c2z3, (0, 0, Rational(1, 2)), lat3)
-    anti_screw_x = _seitz(c2x3, (Rational(1, 2), Rational(1, 2), 0), lat3, antiunitary=True)
+    anti_screw_x = _seitz(
+        c2x3, (Rational(1, 2), Rational(1, 2), 0), lat3, antiunitary=True
+    )
     g_iii_3d = MagneticSpaceGroup.type_iii(lat3, [screw_z], anti_screw_x)
     assert g_iii_3d.group_type == "III"
     assert g_iii_3d.order == 4
@@ -277,11 +287,17 @@ def test_type_iii_nonsymmorphic_2d_and_3d_and_guards() -> None:
 
     # Guards: antiunitary=False, linear part already in H, or index > 2 rejected.
     with pytest.raises(ValueError, match="antiunitary=True"):
-        MagneticSpaceGroup.type_iii(lat2, [h_gen], _seitz(my, (Rational(1, 2), 0), lat2))
+        MagneticSpaceGroup.type_iii(
+            lat2, [h_gen], _seitz(my, (Rational(1, 2), 0), lat2)
+        )
     with pytest.raises(ValueError, match="already belongs to the unitary subgroup"):
-        MagneticSpaceGroup.type_iii(lat2, [h_gen], _seitz(c2z, (0, 0), lat2, antiunitary=True))
+        MagneticSpaceGroup.type_iii(
+            lat2, [h_gen], _seitz(c2z, (0, 0), lat2, antiunitary=True)
+        )
 
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     ident2 = next(e for e in c2v if e.group_order() == 1)
     with pytest.raises(ValueError, match="Type-III"):
         # H = {E}, a0 = C4' generates C2 in H -> |G/T| = 4 != 2 |H/T| = 2.
@@ -296,7 +312,9 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
     # 1D antiferromagnetic chain: H = {E, I}, t_0 = (1/2).
     lat1 = _chain_1d()
     inv1 = pointgroup("Cs", plane="x").generators[0]
-    g_iv_1d = MagneticSpaceGroup.type_iv(lat1, [_seitz(inv1, (0,), lat1)], (Rational(1, 2),))
+    g_iv_1d = MagneticSpaceGroup.type_iv(
+        lat1, [_seitz(inv1, (0,), lat1)], (Rational(1, 2),)
+    )
     assert g_iv_1d.group_type == "IV"
     assert g_iv_1d.order == 4
     assert not g_iv_1d.contains_time_reversal
@@ -312,7 +330,9 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
 
     # 2D square checkerboard AFM: H = C4, t_0 = (1/2, 1/2).
     lat2 = _square_2d()
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     g_iv_2d = MagneticSpaceGroup.type_iv(
         lat2, [_seitz(c4, (0, 0), lat2)], (Rational(1, 2), Rational(1, 2))
     )
@@ -325,9 +345,13 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
     _assert_group_algebra_and_defects(g_iv_2d)
 
     # Equivalent construction directly via from_generators.
-    ident2 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 1)
+    ident2 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 1
+    )
     a0 = _seitz(ident2, (Rational(1, 2), Rational(1, 2)), lat2, antiunitary=True)
-    g_iv_2d_gen = MagneticSpaceGroup.from_generators(lat2, [_seitz(c4, (0, 0), lat2), a0])
+    g_iv_2d_gen = MagneticSpaceGroup.from_generators(
+        lat2, [_seitz(c4, (0, 0), lat2), a0]
+    )
     assert g_iv_2d_gen.group_type == "IV"
     assert g_iv_2d_gen.order == 8
     assert g_iv_2d_gen.anti_translation == g_iv_2d.anti_translation
@@ -336,7 +360,9 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
     # 3D nonsymmorphic Type IV: P2_1 + anti-translation (1/2, 1/2, 0).
     lat3 = _cubic_3d()
     c2z = next(
-        e for e in pointgroup("D2").elements() if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1)
+        e
+        for e in pointgroup("D2").elements()
+        if e.irrep == ImmutableDenseMatrix.diag(-1, -1, 1)
     )
     g_iv_3d = MagneticSpaceGroup.type_iv(
         lat3,
@@ -349,7 +375,9 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
 
     # Reject t_0 incompatible with C4: (C4 - I)(1/2, 0) = (-1/2, 1/2) not in Z^2.
     with pytest.raises(ValueError, match="incompatible"):
-        MagneticSpaceGroup.type_iv(lat2, [_seitz(c4, (0, 0), lat2)], (Rational(1, 2), 0))
+        MagneticSpaceGroup.type_iv(
+            lat2, [_seitz(c4, (0, 0), lat2)], (Rational(1, 2), 0)
+        )
     # Same failure through raw from_generators (generates non-primitive unitary translation).
     bad_a0 = _seitz(ident2, (Rational(1, 2), 0), lat2, antiunitary=True)
     with pytest.raises(ValueError, match="Non-primitive unitary translation"):
@@ -357,7 +385,9 @@ def test_type_iv_black_and_white_bravais_and_incompatibility_guards() -> None:
 
     # Reject 2 t_0 not in Z^2.
     with pytest.raises(ValueError, match="2 t_0"):
-        MagneticSpaceGroup.type_iv(lat2, [_seitz(ident2, (0, 0), lat2)], (Rational(1, 3), 0))
+        MagneticSpaceGroup.type_iv(
+            lat2, [_seitz(ident2, (0, 0), lat2)], (Rational(1, 3), 0)
+        )
 
     # Reject integer t_0 (that is Type II).
     with pytest.raises(ValueError, match="type_ii"):
@@ -439,13 +469,17 @@ def test_strict_exact_forbids_floats_and_zero_snapping() -> None:
         MagneticSpaceGroup.from_generators(float_space, [_seitz(ident2, (0, 0), lat2)])
 
     float_offset = Offset(ImmutableDenseMatrix([[sy.Float(0.5)], [0]]), aff2)
-    float_glide = MagneticOpr(opr=PointGroupOpr.seitz(my, float_offset), antiunitary=False)
+    float_glide = MagneticOpr(
+        opr=PointGroupOpr.seitz(my, float_offset), antiunitary=False
+    )
     with pytest.raises(ValueError, match="Float|floating-point"):
         MagneticSpaceGroup.from_generators(lat2, [float_glide])
 
     # Even sy.Float(0.0) in offset is forbidden on the exact path.
     float_zero = Offset(ImmutableDenseMatrix([[sy.Float(0.0)], [0]]), aff2)
-    float_id = MagneticOpr(opr=PointGroupOpr.seitz(ident2, float_zero), antiunitary=False)
+    float_id = MagneticOpr(
+        opr=PointGroupOpr.seitz(ident2, float_zero), antiunitary=False
+    )
     with pytest.raises(ValueError, match="Float|floating-point"):
         MagneticSpaceGroup.from_generators(lat2, [float_id])
 
@@ -471,7 +505,9 @@ def test_strict_exact_forbids_floats_and_zero_snapping() -> None:
 
     # Perturbed anti-translation t_0 = (1/2 + 10^-12, 0) violates 2 t_0 in Z^2 -> rejected.
     with pytest.raises(ValueError, match="2 t_0"):
-        MagneticSpaceGroup.type_iv(lat2, [_seitz(ident2, (0, 0), lat2)], (Rational(1, 2) + tiny, 0))
+        MagneticSpaceGroup.type_iv(
+            lat2, [_seitz(ident2, (0, 0), lat2)], (Rational(1, 2) + tiny, 0)
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -540,14 +576,19 @@ def test_explicit_numeric_import_and_error_reporting() -> None:
     float_glide = MagneticOpr(
         opr=PointGroupOpr.seitz(
             my,
-            Offset(ImmutableDenseMatrix([[sy.Float(0.50000001)], [sy.Float(-1e-9)]]), AffineSpace(lat2.basis)),
+            Offset(
+                ImmutableDenseMatrix([[sy.Float(0.50000001)], [sy.Float(-1e-9)]]),
+                AffineSpace(lat2.basis),
+            ),
         ),
         antiunitary=False,
     )
     g_glide, rep_glide = MagneticSpaceGroup.from_numeric(lat2, [float_glide])
     assert g_glide.group_type == "I"
     assert g_glide.order == 2
-    assert g_glide.translations_exact[1] == ImmutableDenseMatrix([[Rational(1, 2)], [0]])
+    assert g_glide.translations_exact[1] == ImmutableDenseMatrix(
+        [[Rational(1, 2)], [0]]
+    )
     assert 1e-9 < rep_glide.max_translation_error < 1e-7
 
     # 4. Tolerance & denominator & orthogonality rejections.
@@ -587,7 +628,9 @@ def test_explicit_numeric_import_and_error_reporting() -> None:
 
 def test_shift_origin_canonicalize_coboundary_and_irrational_shift() -> None:
     lat2 = _square_2d()
-    c4 = next(e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4)
+    c4 = next(
+        e for e in pointgroup("C4", plane="xy").elements() if e.group_order() == 4
+    )
     g_iv = MagneticSpaceGroup.type_iv(
         lat2, [_seitz(c4, (0, 0), lat2)], (Rational(1, 2), Rational(1, 2))
     )
@@ -601,7 +644,9 @@ def test_shift_origin_canonicalize_coboundary_and_irrational_shift() -> None:
     for idx in range(g_iv.order):
         r_g = g_iv.operations[idx].opr.g.irrep
         expected_tau = sy.simplify(g_iv.translations_exact[idx] + (r_g - eye2) @ s_vec)
-        assert sy.simplify(g_shifted.translations_exact[idx] - expected_tau).equals(sy.zeros(2, 1))
+        assert sy.simplify(g_shifted.translations_exact[idx] - expected_tau).equals(
+            sy.zeros(2, 1)
+        )
     assert np.array_equal(g_shifted.translation_defects, g_iv.translation_defects)
     _assert_group_algebra_and_defects(g_shifted)
 
@@ -616,7 +661,9 @@ def test_shift_origin_canonicalize_coboundary_and_irrational_shift() -> None:
     g_can = g_shifted.canonicalize()
     n_vecs: list[np.ndarray] = []
     for idx in range(g_shifted.order):
-        diff = sy.simplify(g_shifted.translations_exact[idx] - g_can.translations_exact[idx])
+        diff = sy.simplify(
+            g_shifted.translations_exact[idx] - g_can.translations_exact[idx]
+        )
         n_vecs.append(np.array([int(diff[0, 0]), int(diff[1, 0])], dtype=np.int64))
     for g in range(g_can.order):
         r_g_np = g_can.direct_matrices[g]
@@ -630,7 +677,9 @@ def test_shift_origin_canonicalize_coboundary_and_irrational_shift() -> None:
     _assert_group_algebra_and_defects(g_can)
 
 
-def test_non_canonical_operations_and_associativity_verifier_catches_corruption() -> None:
+def test_non_canonical_operations_and_associativity_verifier_catches_corruption() -> (
+    None
+):
     lat2 = _square_2d()
     c2v = pointgroup("C2v", plane="xy").elements()
     ident2 = next(e for e in c2v if e.group_order() == 1)
@@ -639,11 +688,18 @@ def test_non_canonical_operations_and_associativity_verifier_catches_corruption(
     # Non-canonical representatives with non-zero integer identity translation (2, -1) and glide (5/2, 3).
     op_e = _seitz(ident2, (2, -1), lat2)
     op_g = _seitz(my, (Rational(5, 2), 3), lat2)
-    g_noncan = MagneticSpaceGroup.from_operations(lat2, [op_g, op_e], canonicalize=False)
+    g_noncan = MagneticSpaceGroup.from_operations(
+        lat2, [op_g, op_e], canonicalize=False
+    )
     assert g_noncan.identity_index == 0
     assert g_noncan.translations_exact[0] == ImmutableDenseMatrix([[2], [-1]])
-    assert g_noncan.translations_exact[1] == ImmutableDenseMatrix([[Rational(5, 2)], [3]])
-    assert g_noncan.index_of(_seitz(my, (Rational(1, 2), 0), lat2), modulo_lattice=True) == 1
+    assert g_noncan.translations_exact[1] == ImmutableDenseMatrix(
+        [[Rational(5, 2)], [3]]
+    )
+    assert (
+        g_noncan.index_of(_seitz(my, (Rational(1, 2), 0), lat2), modulo_lattice=True)
+        == 1
+    )
     with pytest.raises(KeyError, match="stored representative"):
         g_noncan.index_of(_seitz(my, (Rational(1, 2), 0), lat2), modulo_lattice=False)
     _assert_group_algebra_and_defects(g_noncan)
@@ -683,7 +739,9 @@ def test_placed_point_group_roundtrip_and_2d_rotation3_distinction() -> None:
 
     # Without a Lattice, canonicalized representatives differ by Z^2 from (I-R)c -> require canonicalize=True.
     aff2 = AffineSpace(basis=lat2.basis)
-    center_big = Offset(ImmutableDenseMatrix([[Rational(5, 4)], [Rational(1, 4)]]), aff2)
+    center_big = Offset(
+        ImmutableDenseMatrix([[Rational(5, 4)], [Rational(1, 4)]]), aff2
+    )
     placed_aff = mg.fixpoint_at(center_big)
     msg_aff_can = MagneticSpaceGroup.from_placed_point_group(
         placed_aff, lattice=aff2, canonicalize=True
@@ -725,7 +783,8 @@ def test_placed_point_group_roundtrip_and_2d_rotation3_distinction() -> None:
     _assert_group_algebra_and_defects(g_rot3)
     # Also confirm MagneticPointElement roundtrip is consistent.
     assert any(
-        isinstance(e, MagneticPointElement) and e.element.rotation3 == ImmutableDenseMatrix.diag(1, 1, -1)
+        isinstance(e, MagneticPointElement)
+        and e.element.rotation3 == ImmutableDenseMatrix.diag(1, 1, -1)
         for e in g_rot3.magnetic_point_group().elements
     )
 
@@ -786,7 +845,9 @@ def test_low_dim_rotation3_restriction_compatibility_and_explicit_embedding() ->
         )
     with pytest.raises(ValueError, match="Float"):
         MagneticSpaceGroup.from_generators(
-            lat2, [custom_op], embedding=ImmutableDenseMatrix([[sy.Float(1.0), 0], [0, 1], [0, 0]])
+            lat2,
+            [custom_op],
+            embedding=ImmutableDenseMatrix([[sy.Float(1.0), 0], [0, 1], [0, 0]]),
         )
 
     # Tilted 2D plane cut: C3v on plane=(1, 1, 1) passes with its exact orthonormal embedding E.
@@ -818,7 +879,9 @@ def test_int64_min_overflow_guard_and_noncanonical_type_iv_properties() -> None:
 
     # Noncanonical Type-IV group: s(e) = {I | (1, 0)}, s(a) = Theta {I | (3/2, 0)}.
     lat2 = _square_2d()
-    ident2 = next(e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1)
+    ident2 = next(
+        e for e in pointgroup("C2", plane="xy").elements() if e.group_order() == 1
+    )
     op_e = _seitz(ident2, (1, 0), lat2, antiunitary=False)
     op_a = _seitz(ident2, (Rational(3, 2), 0), lat2, antiunitary=True)
     g_nc_iv = MagneticSpaceGroup.from_operations(lat2, [op_e, op_a], canonicalize=False)
@@ -828,7 +891,9 @@ def test_int64_min_overflow_guard_and_noncanonical_type_iv_properties() -> None:
     assert g_nc_iv.anti_translation is not None
     assert g_nc_iv.anti_translation.rep == ImmutableDenseMatrix([[Rational(3, 2)], [0]])
     assert g_nc_iv.canonical_anti_translation is not None
-    assert g_nc_iv.canonical_anti_translation.rep == ImmutableDenseMatrix([[Rational(1, 2)], [0]])
+    assert g_nc_iv.canonical_anti_translation.rep == ImmutableDenseMatrix(
+        [[Rational(1, 2)], [0]]
+    )
     assert g_nc_iv.multiply(1, 1) == (0, (2, 0))
     assert g_nc_iv.inverse(1) == (1, (-3, 0))
     _assert_group_algebra_and_defects(g_nc_iv)

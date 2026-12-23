@@ -68,7 +68,9 @@ def directional_period(
     ``r_ws`` is ``min_G |G|^2 / (2 |u · G|)`` over nonzero supercell vectors
     ``G``. When a lattice vector lies on the axis this span is that period.
     """
-    raw_supercell = np.asarray(basis, dtype=float) @ np.diag(np.asarray(shape, dtype=float))
+    raw_supercell = np.asarray(basis, dtype=float) @ np.diag(
+        np.asarray(shape, dtype=float)
+    )
     supercell, _ = _lll_reduce(raw_supercell)
     dimension = int(supercell.shape[1])
     unit = np.asarray(direction, dtype=float)
@@ -413,9 +415,7 @@ def exponential_fit(
         ),
         "fit_distance": fit_radii.tolist(),
         "fit_exponential": np.exp(slope * fit_radii + intercept).tolist(),
-        "fit_power": np.exp(
-            power_slope * np.log(fit_radii) + power_intercept
-        ).tolist(),
+        "fit_power": np.exp(power_slope * np.log(fit_radii) + power_intercept).tolist(),
         "fit_slope": slope,
         "fit_intercept": intercept,
     }

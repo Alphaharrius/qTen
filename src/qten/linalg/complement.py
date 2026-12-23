@@ -89,7 +89,9 @@ def _check_batch_finite(data: torch.Tensor, label: str) -> torch.Tensor | None:
     col_norms = torch.linalg.vector_norm(data, ord=2, dim=-2)
     if not bool(torch.isfinite(col_norms).all().item()):
         if not bool(torch.isfinite(data).all().item()):
-            raise ValueError(f"orthogonal_complement {label} contains non-finite values.")
+            raise ValueError(
+                f"orthogonal_complement {label} contains non-finite values."
+            )
     return col_norms
 
 
@@ -178,12 +180,8 @@ def _complement_eigh_chunk(
     proj = 0.5 * (proj + proj.mH)
     ev, vec = batched_cpu_linalg(torch.linalg.eigh, proj)
 
-    err_bot = (
-        float(ev[:, :n_frame].abs().amax().item()) if n_frame > 0 else 0.0
-    )
-    err_top = (
-        float((ev[:, n_frame:] - 1.0).abs().amax().item()) if n_comp > 0 else 0.0
-    )
+    err_bot = float(ev[:, :n_frame].abs().amax().item()) if n_frame > 0 else 0.0
+    err_top = float((ev[:, n_frame:] - 1.0).abs().amax().item()) if n_comp > 0 else 0.0
     max_spec_err = max(err_bot, err_top)
     if not math.isfinite(max_spec_err) or max_spec_err > projector_tol:
         raise RuntimeError(
@@ -263,7 +261,9 @@ def _complement_probe_chunk(
     probe_gram_tol: float,
     probe_upper_bound: float,
     collect_stats: bool,
-) -> tuple[torch.Tensor, int, int, float | None, float | None, float | None, float | None]:
+) -> tuple[
+    torch.Tensor, int, int, float | None, float | None, float | None, float | None
+]:
     """Try projected-probe orthonormalization with per-item lifted validation and ``eigh`` fallback."""
     cur_batch = int(x.shape[0])
     if n_probe < n_comp:
@@ -332,7 +332,9 @@ def _complement_probe_chunk(
             y2_good = y2 if all_ok2 else y2[ok2]
             ev2_good = ev2 if all_ok2 else ev2[ok2]
             vec2_good = vec2 if all_ok2 else vec2[ok2]
-            w_good = torch.matmul(y2_good, vec2_good) * torch.rsqrt(ev2_good).unsqueeze(-2)
+            w_good = torch.matmul(y2_good, vec2_good) * torch.rsqrt(ev2_good).unsqueeze(
+                -2
+            )
 
             if u is None:
                 q_good = w_good
@@ -352,7 +354,9 @@ def _complement_probe_chunk(
                 g_q_sub = g_q[need_q_spec]
                 if bool(torch.isfinite(g_q_sub).all().item()):
                     ev_q = batched_cpu_linalg(torch.linalg.eigvalsh, g_q_sub)
-                    orth_ok[need_q_spec] = (ev_q - 1.0).abs().amax(dim=-1) <= projector_tol
+                    orth_ok[need_q_spec] = (ev_q - 1.0).abs().amax(
+                        dim=-1
+                    ) <= projector_tol
 
             cross_mat = torch.matmul(x_full_good.mH, q_good)
             cross_fro = _batch_matrix_norm(cross_mat)
@@ -569,9 +573,7 @@ def orthogonal_complement(
     orth_tol_req = _validate_tol(
         "orthonormality_tol", orthonormality_tol, allow_none=True
     )
-    contain_tol_req = _validate_tol(
-        "containment_tol", containment_tol, allow_none=True
-    )
+    contain_tol_req = _validate_tol("containment_tol", containment_tol, allow_none=True)
     proj_tol = _validate_tol(
         "projector_tol",
         projector_tol,
@@ -622,8 +624,11 @@ def orthogonal_complement(
         if isinstance(dim, MomentumBlockSpace):
             block = lazy_momentum_block(dim)
             if block is not None:
-                if int(block.left_idx.shape[0]) == int(block.left_space.dim) and np.array_equal(
-                    block.left_idx, np.arange(int(block.left_space.dim), dtype=block.left_idx.dtype)
+                if int(block.left_idx.shape[0]) == int(
+                    block.left_space.dim
+                ) and np.array_equal(
+                    block.left_idx,
+                    np.arange(int(block.left_space.dim), dtype=block.left_idx.dtype),
                 ):
                     return block.left_space
                 return None
@@ -636,7 +641,11 @@ def orthogonal_complement(
         cur = tensor.dims[axis]
         if cur is target or cur == target:
             return tensor
-        if is_batch and isinstance(cur, MomentumBlockSpace) and isinstance(target, MomentumSpace):
+        if (
+            is_batch
+            and isinstance(cur, MomentumBlockSpace)
+            and isinstance(target, MomentumSpace)
+        ):
             left_sp = _unwrap_left_momentum(cur)
             if left_sp is not None:
                 same_meta = True
@@ -648,7 +657,13 @@ def orthogonal_complement(
                             rl.basis == rt.basis
                             and rl.lattice.boundaries == rt.lattice.boundaries
                         )
-                    except (AttributeError, KeyError, NotImplementedError, TypeError, ValueError):
+                    except (
+                        AttributeError,
+                        KeyError,
+                        NotImplementedError,
+                        TypeError,
+                        ValueError,
+                    ):
                         same_meta = True
                 if (
                     same_meta
@@ -682,7 +697,9 @@ def orthogonal_complement(
                 candidates.append(probe.dims[axis])
             target: StateSpace[Any]
             if is_batch and any(isinstance(dim, MomentumSpace) for dim in candidates):
-                target = next(dim for dim in candidates if isinstance(dim, MomentumSpace))
+                target = next(
+                    dim for dim in candidates if isinstance(dim, MomentumSpace)
+                )
             else:
                 target = next(
                     (dim for dim in candidates if not isinstance(dim, BroadcastSpace)),
@@ -768,7 +785,9 @@ def orthogonal_complement(
         )
 
         if orth_tol_req is None:
-            tol_x = _dtype_base_orthonormality_tol(x_raw.dtype) * math.sqrt(max(1, n_frame))
+            tol_x = _dtype_base_orthonormality_tol(x_raw.dtype) * math.sqrt(
+                max(1, n_frame)
+            )
             tol_u = (
                 _dtype_base_orthonormality_tol(u_raw.dtype) * math.sqrt(max(1, n_amb))
                 if u_raw is not None
@@ -847,12 +866,8 @@ def orthogonal_complement(
         )
 
         if n_frame == 0:
-            u_flat = (
-                None if u_raw is None else u_raw.reshape(n_batch, n_row, n_amb)
-            )
-            b_flat = (
-                None if b_raw is None else b_raw.reshape(n_batch, n_row, n_probe)
-            )
+            u_flat = None if u_raw is None else u_raw.reshape(n_batch, n_row, n_amb)
+            b_flat = None if b_raw is None else b_raw.reshape(n_batch, n_row, n_probe)
             eye_amb = (
                 torch.eye(n_amb, dtype=work_dtype, device=target_device)
                 if n_amb > 0
@@ -871,7 +886,9 @@ def orthogonal_complement(
                     assert eye_amb is not None
                     if check_orthonormal:
                         g_u_p0, fro_u_p0 = _gram_fro_vector(u_c, eye_amb)
-                        max_orth_err = _upd_max(max_orth_err, float(fro_u_p0.amax().item()))
+                        max_orth_err = _upd_max(
+                            max_orth_err, float(fro_u_p0.amax().item())
+                        )
                         cur_u_orth = float(fro_u_p0.amax().item())
                         if not math.isfinite(cur_u_orth) or cur_u_orth > tol_u:
                             raise RuntimeError(
@@ -919,9 +936,11 @@ def orthogonal_complement(
                 out_data = u_raw.to(dtype=out_dtype).clone()
             else:
                 eye_out = torch.eye(n_row, dtype=out_dtype, device=target_device)
-                out_data = eye_out.reshape(
-                    (1,) * len(batch_shape) + (n_row, n_row)
-                ).expand(out_shape).contiguous()
+                out_data = (
+                    eye_out.reshape((1,) * len(batch_shape) + (n_row, n_row))
+                    .expand(out_shape)
+                    .contiguous()
+                )
                 if stats is not None:
                     max_spec_err = 0.0
                     if n_comp > 0:
@@ -970,7 +989,9 @@ def orthogonal_complement(
         x_flat = x_raw.reshape(n_batch, n_row, n_frame)
         u_flat = None if u_raw is None else u_raw.reshape(n_batch, n_row, n_amb)
         b_flat = None if b_raw is None else b_raw.reshape(n_batch, n_row, n_probe)
-        out = torch.empty((n_batch, n_row, n_comp), dtype=out_dtype, device=target_device)
+        out = torch.empty(
+            (n_batch, n_row, n_comp), dtype=out_dtype, device=target_device
+        )
 
         probe_upper_bound = 1.0 + 2.0 * max(proj_tol, tol_b, tol_u, 1e-6)
         unmeasured_spectral = False
@@ -1160,8 +1181,15 @@ def orthogonal_complement(
             # Enforce lifted output Q = U W orthogonality & X^H Q orthogonality when ambient is present.
             out_orth_cached: float | None = None
             out_cross_cached: float | None = None
-            if u_c is not None and n_comp > 0 and (
-                not used_probe_success or fb_cnt > 0 or method != "auto" or b_c is None
+            if (
+                u_c is not None
+                and n_comp > 0
+                and (
+                    not used_probe_success
+                    or fb_cnt > 0
+                    or method != "auto"
+                    or b_c is None
+                )
             ):
                 assert eye_comp is not None
                 g_out, fro_out = _gram_fro_vector(out_w, eye_comp)
@@ -1182,7 +1210,9 @@ def orthogonal_complement(
                             "lifted ambient complement output produced non-finite overlap."
                         )
                     sv_cross = float(
-                        batched_cpu_linalg(torch.linalg.svdvals, cross_mat).amax().item()
+                        batched_cpu_linalg(torch.linalg.svdvals, cross_mat)
+                        .amax()
+                        .item()
                     )
                     if not math.isfinite(sv_cross) or sv_cross > proj_tol:
                         raise RuntimeError(

@@ -13,7 +13,13 @@ from qten.geometries import Lattice, PeriodicBoundary
 from qten.linalg.ops import select_spectral_subspace, solve, verify_sector_decomposition
 from qten.linalg.orthogonalize import lowdin_orthonormalize
 from qten.linalg.tensors import Tensor
-from qten.symbolics import HilbertSpace, IndexSpace, MomentumSpace, U1Basis, brillouin_zone
+from qten.symbolics import (
+    HilbertSpace,
+    IndexSpace,
+    MomentumSpace,
+    U1Basis,
+    brillouin_zone,
+)
 
 
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
@@ -38,7 +44,9 @@ def test_solve_zero_rhs_autograd_and_mixed_scale_rhs() -> None:
     sol = solve(a, rhs)
     sol.data.sum().backward()
     assert rhs_data.grad is not None
-    assert torch.allclose(rhs_data.grad, torch.ones((2, 1), dtype=torch.float64), atol=1e-14)
+    assert torch.allclose(
+        rhs_data.grad, torch.ones((2, 1), dtype=torch.float64), atol=1e-14
+    )
 
     mixed_a = Tensor(
         data=torch.diag(torch.tensor([1e200, 1e-200], dtype=torch.float64)),
@@ -64,7 +72,10 @@ def test_energy_scale_covariance_for_bandfillings(scale: float) -> None:
     k_space = brillouin_zone(lat.dual)
     orb = HilbertSpace.new([U1Basis.new(lat.at("A"), ("m", i)) for i in range(4)])
     h = Tensor(
-        data=(scale * torch.diag(torch.tensor([-2.0, -0.5, 0.5, 2.0], dtype=torch.float64)))
+        data=(
+            scale
+            * torch.diag(torch.tensor([-2.0, -0.5, 0.5, 2.0], dtype=torch.float64))
+        )
         .unsqueeze(0)
         .expand(k_space.dim, -1, -1)
         .clone(),
@@ -73,7 +84,9 @@ def test_energy_scale_covariance_for_bandfillings(scale: float) -> None:
     bf = bandfillings(h, 0.5)
     assert bf.data.shape == (k_space.dim, 4, 2)
     proj = bf.data @ bf.data.mH
-    expected = torch.diag(torch.tensor([1.0, 1.0, 0.0, 0.0], dtype=proj.dtype)).unsqueeze(0)
+    expected = torch.diag(
+        torch.tensor([1.0, 1.0, 0.0, 0.0], dtype=proj.dtype)
+    ).unsqueeze(0)
     assert torch.allclose(proj, expected.expand_as(proj), atol=1e-13)
 
 
@@ -84,7 +97,9 @@ def test_select_spectral_subspace_and_verify_sector_decomposition_edge_cases() -
         unit_cell={"A": ImmutableDenseMatrix([[0]])},
     )
     k_space = brillouin_zone(lat.dual)
-    orb = HilbertSpace.new([U1Basis.new(lat.at("A"), ("m", 0)), U1Basis.new(lat.at("A"), ("m", 1))])
+    orb = HilbertSpace.new(
+        [U1Basis.new(lat.at("A"), ("m", 0)), U1Basis.new(lat.at("A"), ("m", 1))]
+    )
     h = Tensor(
         data=torch.diag(torch.tensor([-1.0, 1.0], dtype=torch.float64))
         .unsqueeze(0)
@@ -107,7 +122,9 @@ def test_select_spectral_subspace_and_verify_sector_decomposition_edge_cases() -
         dims=(k_empty, orb, orb),
     )
     with pytest.raises(ValueError, match="non-empty momentum axis"):
-        select_spectral_subspace(h_empty, mode="energy_window", energy_window=(-1.0, 1.0))
+        select_spectral_subspace(
+            h_empty, mode="energy_window", energy_window=(-1.0, 1.0)
+        )
 
     # verify_sector_decomposition on empty batch must not crash with range step 0
     f_empty = Tensor(

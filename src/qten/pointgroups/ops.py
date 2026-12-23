@@ -3034,7 +3034,9 @@ def inversion_indicators(
         raise ValueError("Filling n_even + n_odd must be the same at every TRIM.")
     momenta = {bits for bits, _, _ in parsed}
     if len(momenta) != len(parsed):
-        raise ValueError("TRIM momenta must be distinct modulo reciprocal lattice vectors.")
+        raise ValueError(
+            "TRIM momenta must be distinct modulo reciprocal lattice vectors."
+        )
     if dim is not None and len(parsed) != 2**dim:
         raise ValueError(f"Expected all {2**dim} TRIM in {dim}D, got {len(parsed)}.")
     # Single terms are only ≡ 2 (mod 4); the sum over all TRIM is divisible by 4.

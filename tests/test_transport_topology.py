@@ -63,8 +63,7 @@ def _two_band_chern_ham(
 ) -> tuple[Tensor, Lattice, MomentumSpace, HilbertSpace, np.ndarray]:
     b_mat = ImmutableDenseMatrix.diag(*shape) if boundary is None else boundary
     unit_cell = {
-        f"s{i}": ImmutableDenseMatrix([rx, ry])
-        for i, (rx, ry) in enumerate(sublattice)
+        f"s{i}": ImmutableDenseMatrix([rx, ry]) for i, (rx, ry) in enumerate(sublattice)
     }
     lat = Lattice(
         basis=ImmutableDenseMatrix.eye(2),
@@ -89,9 +88,7 @@ def _two_band_chern_ham(
     h[:, 1, 1] = -dz
     h[:, 0, 1] = dx - 1j * dy
     h[:, 1, 0] = dx + 1j * dy
-    pos = np.array(
-        [[float(rx), float(ry)] for rx, ry in sublattice], dtype=np.float64
-    )
+    pos = np.array([[float(rx), float(ry)] for rx, ry in sublattice], dtype=np.float64)
     return Tensor(data=h, dims=(k_space, orb, orb)), lat, k_space, orb, pos
 
 
@@ -152,7 +149,9 @@ class _NonLiftCustomTransport(GeometryTransport):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> BoundGeometryTransport:
-        return PeriodicTransport().bind(k_space, orbital_space, device=device, dtype=dtype)
+        return PeriodicTransport().bind(
+            k_space, orbital_space, device=device, dtype=dtype
+        )
 
 
 def test_integer_orbital_relabeling_invariance_vs_periodic_artifact(
@@ -245,7 +244,10 @@ def test_integer_orbital_relabeling_invariance_vs_periodic_artifact(
     fp0 = frame_chern_number(frame0, transport="periodic")
     fp1 = frame_chern_number(frame1, transport="periodic")
     assert fp0["nearest_integer"] == fp1["nearest_integer"] == -1
-    assert float((fp0["berry_flux"].data - fp1["berry_flux"].data).abs().amax().item()) > 1e-2
+    assert (
+        float((fp0["berry_flux"].data - fp1["berry_flux"].data).abs().amax().item())
+        > 1e-2
+    )
     assert abs(fp0["min_link_singular_value"] - fp1["min_link_singular_value"]) > 1e-3
 
 
@@ -262,7 +264,9 @@ def test_gauge_origin_sheared_boundary_and_n2_extreme(
 
     # 1. Gauge invariance under random k-dependent U(1)
     rng = np.random.default_rng(7)
-    phases = torch.exp(1j * torch.tensor(rng.uniform(-math.pi, math.pi, size=(k_space.dim, 1, 1))))
+    phases = torch.exp(
+        1j * torch.tensor(rng.uniform(-math.pi, math.pi, size=(k_space.dim, 1, 1)))
+    )
     frame_g = Tensor(data=u0 * phases, dims=(k_space, orb, idx1))
     for tr in (PeriodicTransport(), emb):
         assert torch.allclose(
@@ -280,7 +284,9 @@ def test_gauge_origin_sheared_boundary_and_n2_extreme(
     emb_shift = OrbitalEmbedding(pos + np.array([1.7, -0.9]), orbital_space=orb)
     res_o0 = frame_chern_number(frame0, transport=emb)
     res_o1 = frame_chern_number(frame0, transport=emb_shift)
-    assert torch.allclose(res_o0["berry_flux"].data, res_o1["berry_flux"].data, atol=1e-13)
+    assert torch.allclose(
+        res_o0["berry_flux"].data, res_o1["berry_flux"].data, atol=1e-13
+    )
     assert res_o0["min_link_singular_value"] == pytest.approx(
         res_o1["min_link_singular_value"], rel=1e-13
     )
@@ -299,7 +305,15 @@ def test_gauge_origin_sheared_boundary_and_n2_extreme(
     fhs_sh_per = chern_number(ham_sh, 1, method="fhs", transport="periodic")
     assert fhs_sh_emb["nearest_integer"] == -1
     assert fhs_sh_per["nearest_integer"] == -1
-    assert float((fhs_sh_emb["berry_flux"].data - fhs_sh_per["berry_flux"].data).abs().amax().item()) > 1e-3
+    assert (
+        float(
+            (fhs_sh_emb["berry_flux"].data - fhs_sh_per["berry_flux"].data)
+            .abs()
+            .amax()
+            .item()
+        )
+        > 1e-3
+    )
 
     # Explicit Type-I plaquette reference with diag(exp(-i G · r)) boundary sewing
     recip_sh = lat_sh.dual
@@ -308,17 +322,24 @@ def test_gauge_origin_sheared_boundary_and_n2_extreme(
     step_sh = np.linalg.solve(b_dir_sh, recip_b_sh.T).T
     f_sh = np.asarray(k_sh.fractional_coords(), dtype=np.float64)
     k_cart_sh = f_sh @ recip_b_sh.T
-    df_steps = np.linalg.solve(recip_b_sh, step_sh).T  # (2, 2) rows are primitive steps in frac coords
+    df_steps = np.linalg.solve(
+        recip_b_sh, step_sh
+    ).T  # (2, 2) rows are primitive steps in frac coords
     _ev_sh, vec_sh = torch.linalg.eigh(ham_sh.data)
     u_sh_t2 = vec_sh[:, :, :1]
-    v_sh = torch.from_numpy(np.exp(1j * (k_cart_sh @ pos_sh.T))).to(dtype=torch.complex128)
+    v_sh = torch.from_numpy(np.exp(1j * (k_cart_sh @ pos_sh.T))).to(
+        dtype=torch.complex128
+    )
     u_sh_t1 = v_sh.conj().unsqueeze(-1) * u_sh_t2
 
     def _quant(row: np.ndarray) -> tuple[int, int]:
         w = np.mod(row, 1.0)
         w = np.where(w >= 1.0 - 1e-9, 0.0, w)
         w = np.where(w <= 1e-9, 0.0, w)
-        return (int(np.rint(w[0] * 1e9)) % 1_000_000_000, int(np.rint(w[1] * 1e9)) % 1_000_000_000)
+        return (
+            int(np.rint(w[0] * 1e9)) % 1_000_000_000,
+            int(np.rint(w[1] * 1e9)) % 1_000_000_000,
+        )
 
     k_lookup = {_quant(row): i for i, row in enumerate(f_sh)}
     nb_sh = []
@@ -332,7 +353,11 @@ def test_gauge_origin_sheared_boundary_and_n2_extreme(
         sew = torch.from_numpy(
             np.exp(-1j * np.sum(g_vec[:, None, :] * pos_sh[None, :, :], axis=-1))
         ).to(dtype=torch.complex128)
-        ov = torch.matmul(u_sh_t1.mH, sew.unsqueeze(-1) * u_sh_t1[dst_idx]).squeeze(-1).squeeze(-1)
+        ov = (
+            torch.matmul(u_sh_t1.mH, sew.unsqueeze(-1) * u_sh_t1[dst_idx])
+            .squeeze(-1)
+            .squeeze(-1)
+        )
         link_sh.append(ov / ov.abs())
     plaq_sh_ref = (
         link_sh[0]
@@ -429,7 +454,9 @@ def test_projected_nested_qgt_psd_metric_curvature_and_units(
     c_proj = frame_chern_number(f32, transport=t43)
     c_lift = frame_chern_number(lifted, transport=emb6)
     assert c_proj["chern"] == pytest.approx(c_lift["chern"], abs=1e-13)
-    assert torch.allclose(c_proj["berry_flux"].data, c_lift["berry_flux"].data, atol=1e-13)
+    assert torch.allclose(
+        c_proj["berry_flux"].data, c_lift["berry_flux"].data, atol=1e-13
+    )
 
     # 2. 1D rotating subspace: W(k) = (cos k, sin k)^T, u(k) = 1
     lat1 = Lattice(
@@ -463,7 +490,9 @@ def test_projected_nested_qgt_psd_metric_curvature_and_units(
     )
     assert torch.allclose(
         g_qgt_1d.data,
-        torch.full((k1.dim, 1, 1), (math.sin(2.0 * dk) / (2.0 * dk)) ** 2, dtype=torch.float64),
+        torch.full(
+            (k1.dim, 1, 1), (math.sin(2.0 * dk) / (2.0 * dk)) ** 2, dtype=torch.float64
+        ),
         atol=1e-12,
     )
     assert torch.allclose(
@@ -493,7 +522,9 @@ def test_projected_nested_qgt_psd_metric_curvature_and_units(
     f_c = Tensor(data=u_c, dims=(k_c, IndexSpace.linear(2), IndexSpace.linear(1)))
     g_ov_c = frame_fubini_study_metric(f_c, method="overlap")
     ev_ov = torch.linalg.eigvalsh(g_ov_c.data[k0_idx])
-    assert torch.allclose(ev_ov, torch.tensor([-0.25, 0.25], dtype=torch.float64), atol=1e-13)
+    assert torch.allclose(
+        ev_ov, torch.tensor([-0.25, 0.25], dtype=torch.float64), atol=1e-13
+    )
     g_qgt_c = frame_fubini_study_metric(f_c)  # default method="qgt"
     assert torch.allclose(
         g_qgt_c.data, frame_quantum_geometric_tensor(f_c).data.real, atol=1e-14
@@ -522,7 +553,9 @@ def test_slice_chern_transport_streaming_and_svd_fallback_without_bound(
         boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(*shape)),
         unit_cell={
             "A": ImmutableDenseMatrix([0, 0, 0]),
-            "B": ImmutableDenseMatrix([sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]),
+            "B": ImmutableDenseMatrix(
+                [sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]
+            ),
         },
     )
     k_space = brillouin_zone(lat.dual)
@@ -530,12 +563,22 @@ def test_slice_chern_transport_streaming_and_svd_fallback_without_bound(
         [
             U1Basis.new(Offset(ImmutableDenseMatrix([0, 0, 0]), lat), ("o", 0)),
             U1Basis.new(
-                Offset(ImmutableDenseMatrix([sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]), lat),
+                Offset(
+                    ImmutableDenseMatrix(
+                        [sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]
+                    ),
+                    lat,
+                ),
                 ("o", 1),
             ),
             U1Basis.new(Offset(ImmutableDenseMatrix([0, 0, 0]), lat), ("o", 2)),
             U1Basis.new(
-                Offset(ImmutableDenseMatrix([sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]), lat),
+                Offset(
+                    ImmutableDenseMatrix(
+                        [sy.Rational(1, 2), sy.Rational(1, 3), sy.Rational(1, 4)]
+                    ),
+                    lat,
+                ),
                 ("o", 3),
             ),
         ]
@@ -543,7 +586,9 @@ def test_slice_chern_transport_streaming_and_svd_fallback_without_bound(
     s2 = IndexSpace.linear(2)
     s1 = IndexSpace.linear(1)
     emb = OrbitalEmbedding.from_space(orb)
-    w42 = Tensor(data=_random_isometry(k_space.dim, 4, 2, seed=91), dims=(k_space, orb, s2))
+    w42 = Tensor(
+        data=_random_isometry(k_space.dim, 4, 2, seed=91), dims=(k_space, orb, s2)
+    )
     u21 = _random_isometry(k_space.dim, 2, 1, seed=92)
     f21 = Tensor(data=u21, dims=(k_space, s2, s1))
     lifted = Tensor(data=torch.matmul(w42.data, u21), dims=(k_space, orb, s1))
@@ -591,11 +636,15 @@ def test_slice_chern_transport_streaming_and_svd_fallback_without_bound(
     u_sing[res_lift["canonical_order"]] = u_canon.reshape(-1, 2, 1)
     f_sing = Tensor(data=u_sing, dims=(k_space, s2, s1))
 
-    res_sing = slice_chern_numbers(f_sing, axis=2, transport=t_unchecked, on_singular="nan")
+    res_sing = slice_chern_numbers(
+        f_sing, axis=2, transport=t_unchecked, on_singular="nan"
+    )
     assert bool(res_sing["singular_slices"][1]) is True
     assert res_sing["min_link_singular_value"][1] < 1e-12
     assert res_sing["nearest_integers"][1] is None
-    with pytest.raises(RuntimeError, match="Slice 1 along axis 2 has a singular overlap"):
+    with pytest.raises(
+        RuntimeError, match="Slice 1 along axis 2 has a singular overlap"
+    ):
         slice_chern_numbers(f_sing, axis=2, transport=t_unchecked, on_singular="raise")
 
     with torch.inference_mode():
@@ -622,12 +671,9 @@ def test_lifted_gram_qgt_small_step_stability_and_no_dead_projectors(
     n_k_1d = 8
     pos_1d = np.array([[0.0], [1.0]], dtype=np.float64)
     idx1 = IndexSpace.linear(1)
-    u_const = (
-        torch.tensor([[[1.0], [1.0]]], dtype=torch.complex128)
-        .expand(n_k_1d, -1, -1)
-        .clone()
-        / math.sqrt(2.0)
-    )
+    u_const = torch.tensor([[[1.0], [1.0]]], dtype=torch.complex128).expand(
+        n_k_1d, -1, -1
+    ).clone() / math.sqrt(2.0)
     for l_int in (1, 10**6, 10**8, 10**9):
         lat_1 = Lattice(
             basis=ImmutableDenseMatrix([[sy.Integer(l_int)]]),
@@ -652,7 +698,9 @@ def test_lifted_gram_qgt_small_step_stability_and_no_dead_projectors(
         b_step = 2.0 * math.pi / (n_k_1d * float(l_int))
         expected = 0.25 * (math.sin(b_step) / b_step) ** 2
         g_1 = frame_fubini_study_metric(frame_1, transport=emb_1, units="cartesian")
-        q_1 = frame_quantum_geometric_tensor(frame_1, transport=emb_1, units="cartesian")
+        q_1 = frame_quantum_geometric_tensor(
+            frame_1, transport=emb_1, units="cartesian"
+        )
         assert np.allclose(g_1.data.numpy(), expected, rtol=1e-12, atol=0.0)
         assert np.allclose(q_1.data.real.numpy(), expected, rtol=1e-12, atol=0.0)
         if l_int >= 10**8:
@@ -668,7 +716,9 @@ def test_lifted_gram_qgt_small_step_stability_and_no_dead_projectors(
     k_big = brillouin_zone(lat_big.dual)
     s4 = IndexSpace.linear(4)
     s2 = IndexSpace.linear(2)
-    base_u = torch.eye(4, 2, dtype=torch.complex128).unsqueeze(0).expand(k_big.dim, -1, -1)
+    base_u = (
+        torch.eye(4, 2, dtype=torch.complex128).unsqueeze(0).expand(k_big.dim, -1, -1)
+    )
     u_gauge = _random_isometry(k_big.dim, 2, 2, seed=202)
     frame_flat = Tensor(data=torch.matmul(base_u, u_gauge), dims=(k_big, s4, s2))
     q_flat = frame_quantum_geometric_tensor(
@@ -703,7 +753,9 @@ def test_slice_chern_noncubic_nested_all_axes(
         dtype=np.float64,
     )
     emb6 = OrbitalEmbedding(pos6)
-    w64 = Tensor(data=_random_isometry(k_space.dim, 6, 4, seed=301), dims=(k_space, s6, s4))
+    w64 = Tensor(
+        data=_random_isometry(k_space.dim, 6, 4, seed=301), dims=(k_space, s6, s4)
+    )
     u42 = _random_isometry(k_space.dim, 4, 2, seed=302)
     f42 = Tensor(data=u42, dims=(k_space, s4, s2))
     lifted = Tensor(data=torch.matmul(w64.data, u42), dims=(k_space, s6, s2))

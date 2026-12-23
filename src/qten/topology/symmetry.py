@@ -45,8 +45,12 @@ from ..symbolics.state_space import IndexSpace, MomentumSpace
 from .chern import frame_berry_curvature
 
 
-def _align_frame(frame: Tensor[Any], action: BoundMagneticAction, label: str) -> Tensor[Any]:
-    return _align_bloch_frame_spaces(frame, action.momentum_space, action.orbital_space, label)
+def _align_frame(
+    frame: Tensor[Any], action: BoundMagneticAction, label: str
+) -> Tensor[Any]:
+    return _align_bloch_frame_spaces(
+        frame, action.momentum_space, action.orbital_space, label
+    )
 
 
 def _cartesian_rotations_and_taus(
@@ -56,7 +60,10 @@ def _cartesian_rotations_and_taus(
     basis = sg.frame.basis
     basis_inv = sy.ImmutableDenseMatrix(sy.simplify(basis.inv()))
     b_np = np.array(
-        [[float(complex(sy.N(basis[i, j], 30)).real) for j in range(sg.dim)] for i in range(sg.dim)],
+        [
+            [float(complex(sy.N(basis[i, j], 30)).real) for j in range(sg.dim)]
+            for i in range(sg.dim)
+        ],
         dtype=np.float64,
     )
     r_carts: list[np.ndarray] = []
@@ -71,7 +78,10 @@ def _cartesian_rotations_and_taus(
             dtype=np.float64,
         )
         tau_dir = np.array(
-            [float(complex(sy.N(sg.translations_exact[g][ax, 0], 30)).real) for ax in range(sg.dim)],
+            [
+                float(complex(sy.N(sg.translations_exact[g][ax, 0], 30)).real)
+                for ax in range(sg.dim)
+            ],
             dtype=np.float64,
         )
         r_carts.append(r_c)
@@ -91,9 +101,9 @@ def _mesh_grid_and_step(
             "Periodic grid diagnostics require a positive diagonal lattice boundary."
         )
     shape = tuple(int(p) for p in diag_periods)
-    grid = np.rint(q_mesh * np.asarray(shape, dtype=np.float64)).astype(np.int64) % np.asarray(
-        shape, dtype=np.int64
-    )
+    grid = np.rint(q_mesh * np.asarray(shape, dtype=np.float64)).astype(
+        np.int64
+    ) % np.asarray(shape, dtype=np.int64)
     lookup = {tuple(int(v) for v in row): idx for idx, row in enumerate(grid)}
     if len(lookup) != q_mesh.shape[0]:
         raise ValueError("Momentum mesh is not a complete uniform reciprocal grid.")
@@ -134,21 +144,26 @@ def verify_orbital_embedding_covariance(
     """
     tol_f = validate_nonneg_finite(tol, "tol")
     if not isinstance(embedding, OrbitalEmbedding):
-        raise TypeError(f"embedding must be OrbitalEmbedding, got {type(embedding).__name__}.")
+        raise TypeError(
+            f"embedding must be OrbitalEmbedding, got {type(embedding).__name__}."
+        )
     k_space = action.momentum_space
     if not isinstance(k_space, MomentumSpace):
         raise TypeError("verify_orbital_embedding_covariance requires a MomentumSpace.")
     _q_mesh, recip_basis, shape, lookup = _mesh_grid_and_step(k_space)
     dim = len(shape)
     grid = np.rint(
-        np.asarray(k_space.fractional_coords(), dtype=np.float64) * np.asarray(shape, dtype=np.float64)
+        np.asarray(k_space.fractional_coords(), dtype=np.float64)
+        * np.asarray(shape, dtype=np.float64)
     ).astype(np.int64) % np.asarray(shape, dtype=np.int64)
 
     bound_emb = embedding.bind(
         k_space, action.orbital_space, device=action._device, dtype=torch.complex128
     )
     r_carts, tau_carts = _cartesian_rotations_and_taus(action)
-    eye_orb = torch.eye(action.orbital_space.dim, dtype=torch.complex128, device=action._device)
+    eye_orb = torch.eye(
+        action.orbital_space.dim, dtype=torch.complex128, device=action._device
+    )
 
     # Probe primitive grid steps b_mu = G_mu / N_mu.
     b_vecs = [recip_basis[:, ax] / float(shape[ax]) for ax in range(dim)]
@@ -156,8 +171,12 @@ def verify_orbital_embedding_covariance(
     for ax in range(dim):
         shifted = grid.copy()
         shifted[:, ax] = (shifted[:, ax] + 1) % shape[ax]
-        dst = np.array([lookup[tuple(int(v) for v in row)] for row in shifted], dtype=np.int64)
-        dst_indices_list.append(torch.from_numpy(dst).to(device=action._device, dtype=torch.long))
+        dst = np.array(
+            [lookup[tuple(int(v) for v in row)] for row in shifted], dtype=np.int64
+        )
+        dst_indices_list.append(
+            torch.from_numpy(dst).to(device=action._device, dtype=torch.long)
+        )
 
     n_orb = action.orbital_space.dim
     scale = math.sqrt(float(max(n_orb, 1)))
@@ -175,7 +194,9 @@ def verify_orbital_embedding_covariance(
             dst_idx = dst_indices_list[ax]
             b_img = sign * (r_c @ b_vec)
             # T(k, b) is diagonal exp(-i b . r) -> phases_for returns (1, n_orb)
-            t_b = bound_emb.phases_for(b_vec.reshape(1, -1), dtype=torch.complex128, device=action._device)[0]
+            t_b = bound_emb.phases_for(
+                b_vec.reshape(1, -1), dtype=torch.complex128, device=action._device
+            )[0]
             t_b_img = bound_emb.phases_for(
                 b_img.reshape(1, -1), dtype=torch.complex128, device=action._device
             )[0]
@@ -185,7 +206,10 @@ def verify_orbital_embedding_covariance(
             phase_tau = complex(np.exp(-1j * float(np.dot(b_img, tau_c))))
             t_rhs_diag = phase_tau * (t_b.conj() if eps else t_b)
             rhs = (t_rhs_diag.view(1, -1, 1) * eye_orb.unsqueeze(0)).expand_as(lhs)
-            err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+            err = (
+                float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                / scale
+            )
             max_g = max(max_g, err)
         per_op.append(max_g)
 
@@ -219,17 +243,22 @@ def verify_projected_transport_covariance(
         )
     k_space = parent_action.momentum_space
     if not isinstance(k_space, MomentumSpace):
-        raise TypeError("verify_projected_transport_covariance requires a MomentumSpace.")
+        raise TypeError(
+            "verify_projected_transport_covariance requires a MomentumSpace."
+        )
     _q_mesh, recip_basis, shape, lookup = _mesh_grid_and_step(k_space)
     dim = len(shape)
     grid = np.rint(
-        np.asarray(k_space.fractional_coords(), dtype=np.float64) * np.asarray(shape, dtype=np.float64)
+        np.asarray(k_space.fractional_coords(), dtype=np.float64)
+        * np.asarray(shape, dtype=np.float64)
     ).astype(np.int64) % np.asarray(shape, dtype=np.int64)
 
     frame_t = _align_frame(transport.isometry, parent_action, "transport.isometry")
     r_sub = int(frame_t.data.shape[-1])
     sub_space = frame_t.dims[2]
-    bound_proj = transport.bind(k_space, sub_space, device=parent_action._device, dtype=torch.complex128)
+    bound_proj = transport.bind(
+        k_space, sub_space, device=parent_action._device, dtype=torch.complex128
+    )
     r_carts, tau_carts = _cartesian_rotations_and_taus(parent_action)
     sewings = [
         parent_action.induced_sewing(frame_t, g).data.to(
@@ -250,8 +279,12 @@ def verify_projected_transport_covariance(
     for ax in range(dim):
         shifted = grid.copy()
         shifted[:, ax] = (shifted[:, ax] + 1) % shape[ax]
-        dst = np.array([lookup[tuple(int(v) for v in row)] for row in shifted], dtype=np.int64)
-        dst_indices_list.append(torch.from_numpy(dst).to(device=parent_action._device, dtype=torch.long))
+        dst = np.array(
+            [lookup[tuple(int(v) for v in row)] for row in shifted], dtype=np.int64
+        )
+        dst_indices_list.append(
+            torch.from_numpy(dst).to(device=parent_action._device, dtype=torch.long)
+        )
 
     scale = math.sqrt(float(max(r_sub, 1)))
     per_op: list[float] = []
@@ -270,12 +303,21 @@ def verify_projected_transport_covariance(
             b_img = sign * (r_c @ b_vec)
             dst_img = kp.index_select(0, dst_idx)
             # T_proj(k, b) = overlap(I, I; b, src=k, dst=k+b)
-            t_kb = bound_proj.overlap(eye_sub, eye_sub, b_vec, src_indices=src_all, dst_indices=dst_idx)
-            t_gkb = bound_proj.overlap(eye_sub, eye_sub, b_img, src_indices=kp, dst_indices=dst_img)
-            lhs = torch.matmul(torch.matmul(b_g.mH, t_gkb), b_g.index_select(0, dst_idx))
+            t_kb = bound_proj.overlap(
+                eye_sub, eye_sub, b_vec, src_indices=src_all, dst_indices=dst_idx
+            )
+            t_gkb = bound_proj.overlap(
+                eye_sub, eye_sub, b_img, src_indices=kp, dst_indices=dst_img
+            )
+            lhs = torch.matmul(
+                torch.matmul(b_g.mH, t_gkb), b_g.index_select(0, dst_idx)
+            )
             phase_tau = complex(np.exp(-1j * float(np.dot(b_img, tau_c))))
             rhs = phase_tau * (t_kb.conj() if eps else t_kb)
-            err = float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item()) / scale
+            err = (
+                float(torch.linalg.matrix_norm(lhs - rhs, ord="fro").amax().item())
+                / scale
+            )
             max_g = max(max_g, err)
         per_op.append(max_g)
 
@@ -348,7 +390,9 @@ def berry_curvature_symmetry_diagnostics(
     )
     k_space = action.momentum_space
     if not isinstance(k_space, MomentumSpace):
-        raise TypeError("berry_curvature_symmetry_diagnostics requires a MomentumSpace.")
+        raise TypeError(
+            "berry_curvature_symmetry_diagnostics requires a MomentumSpace."
+        )
     dim = action.space_group.dim
     if dim < 2:
         raise ValueError(f"Berry curvature requires dim >= 2, got dim={dim}.")
@@ -389,8 +433,16 @@ def berry_curvature_symmetry_diagnostics(
 
     require_finite_tensor(curv_t.data, "berry_curvature")
     if curv_t.data.is_complex():
-        imag_max = float(curv_t.data.imag.abs().amax().item()) if curv_t.data.numel() > 0 else 0.0
-        real_max = float(curv_t.data.real.abs().amax().item()) if curv_t.data.numel() > 0 else 0.0
+        imag_max = (
+            float(curv_t.data.imag.abs().amax().item())
+            if curv_t.data.numel() > 0
+            else 0.0
+        )
+        real_max = (
+            float(curv_t.data.real.abs().amax().item())
+            if curv_t.data.numel() > 0
+            else 0.0
+        )
         if imag_max > max(1e-12, 1e-8 * real_max):
             raise ValueError(
                 f"Berry curvature must be real-valued, got max imaginary part {imag_max:.3e}."
@@ -407,11 +459,19 @@ def berry_curvature_symmetry_diagnostics(
         kp = action.k_permutation(g)
         expected = sign * np.einsum("ij,kjl,ml->kim", r_c, omega, r_c)
         diff = omega[kp] - expected
-        err = float(np.max(np.linalg.norm(diff, axis=(-2, -1)))) if omega.shape[0] > 0 else 0.0
+        err = (
+            float(np.max(np.linalg.norm(diff, axis=(-2, -1))))
+            if omega.shape[0] > 0
+            else 0.0
+        )
         per_op.append(err)
 
     max_res = max(per_op) if per_op else 0.0
-    scale = float(np.max(np.linalg.norm(omega, axis=(-2, -1)))) if omega.shape[0] > 0 else 0.0
+    scale = (
+        float(np.max(np.linalg.norm(omega, axis=(-2, -1))))
+        if omega.shape[0] > 0
+        else 0.0
+    )
     if scale == 0.0:
         rel_res = 0.0
     else:
@@ -574,10 +634,14 @@ def wilson_loop_symmetry_diagnostics(
     device = action._device
 
     w_data = stable_polar_orthonormalize(
-        frame_al.data.to(device=device, dtype=torch.complex128), min_sv=1e-12, label="frame"
+        frame_al.data.to(device=device, dtype=torch.complex128),
+        min_sv=1e-12,
+        label="frame",
     )
     eff_transport = resolve_transport(transport, action.orbital_space)
-    bound_t = eff_transport.bind(k_space, action.orbital_space, device=device, dtype=torch.complex128)
+    bound_t = eff_transport.bind(
+        k_space, action.orbital_space, device=device, dtype=torch.complex128
+    )
     uses_embedding, transport_covariant = _resolve_transport_embedding_provenance(
         eff_transport, action, tol_f
     )
@@ -610,7 +674,11 @@ def wilson_loop_symmetry_diagnostics(
             src_t = torch.tensor([src_k], dtype=torch.long, device=device)
             dst_t = torch.tensor([dst_k], dtype=torch.long, device=device)
             ov = bound_t.overlap(
-                w_data[src_t], w_data[dst_t], b_step, src_indices=src_t, dst_indices=dst_t
+                w_data[src_t],
+                w_data[dst_t],
+                b_step,
+                src_indices=src_t,
+                dst_indices=dst_t,
             )[0]
             # Unitarize link overlap via polar factor for gauge-invariant Wilson eigenvalues.
             ov_u = stable_polar_orthonormalize(ov, min_sv=1e-12, label="wilson_link")
@@ -629,15 +697,16 @@ def wilson_loop_symmetry_diagnostics(
     checked_ops: list[int] = []
     skipped_ops: list[int] = []
     per_op_res: dict[int, float] = {}
-    grid_all = np.rint(q_mesh * np.asarray(shape, dtype=np.float64)).astype(np.int64) % np.asarray(
-        shape, dtype=np.int64
-    )
+    grid_all = np.rint(q_mesh * np.asarray(shape, dtype=np.float64)).astype(
+        np.int64
+    ) % np.asarray(shape, dtype=np.int64)
 
     for g in range(sg.order):
         r_int = sg.direct_matrices[g]
-        row_ok = all(int(r_int[ax, j]) == 0 for j in range(dim) if j != ax) and abs(
-            int(r_int[ax, ax])
-        ) == 1
+        row_ok = (
+            all(int(r_int[ax, j]) == 0 for j in range(dim) if j != ax)
+            and abs(int(r_int[ax, ax])) == 1
+        )
         col_ok = all(int(r_int[i, ax]) == 0 for i in range(dim) if i != ax)
         if not (row_ok and col_ok):
             continue
@@ -671,14 +740,12 @@ def wilson_loop_symmetry_diagnostics(
 
     max_res = max(per_op_res.values(), default=0.0)
     wcc_t = Tensor(
-        data=torch.from_numpy(wcc_arr).to(device=frame.data.device, dtype=torch.float64),
+        data=torch.from_numpy(wcc_arr).to(
+            device=frame.data.device, dtype=torch.float64
+        ),
         dims=(IndexSpace.linear(n_perp), IndexSpace.linear(rank)),
     )
-    is_sym = (
-        (max_res <= tol_f)
-        and (len(skipped_ops) == 0)
-        and transport_covariant
-    )
+    is_sym = (max_res <= tol_f) and (len(skipped_ops) == 0) and transport_covariant
     return WilsonLoopSymmetryDiagnostics(
         axis=ax,
         wcc=wcc_t,
@@ -740,7 +807,9 @@ def symmetry_eigenvalues(
     eigs_map: dict[int, np.ndarray] = {}
     for loc in selected_local:
         g_idx = lg.unitary_group_indices[loc]
-        vals = batched_cpu_linalg(torch.linalg.eigvals, u_mats[loc].data.to(dtype=torch.complex128))
+        vals = batched_cpu_linalg(
+            torch.linalg.eigvals, u_mats[loc].data.to(dtype=torch.complex128)
+        )
         arr = vals.detach().cpu().numpy()
         # Deterministic sort by phase angle.
         order_idx = np.argsort(np.angle(arr))
@@ -851,7 +920,9 @@ def topological_symmetry_consistency(
     if inv_idx is not None:
         kp_inv = action.k_permutation(inv_idx)
         n_k = int(action.momentum_space.dim)
-        b_inv_all = action.induced_sewing(frame_al, inv_idx).data.to(dtype=torch.complex128)
+        b_inv_all = action.induced_sewing(frame_al, inv_idx).data.to(
+            dtype=torch.complex128
+        )
         for k_i in range(n_k):
             if int(kp_inv[k_i]) == k_i:
                 vals = batched_cpu_linalg(torch.linalg.eigvals, b_inv_all[k_i])
@@ -866,7 +937,9 @@ def topological_symmetry_consistency(
     tr_idx = sg.time_reversal_index
     eig_tol = max(tol_f, 1e-12)
     if sub_res > tol_f:
-        fu_kane_reason = f"subspace_not_symmetric (residual={sub_res:.3e} > tol={tol_f:.3e})"
+        fu_kane_reason = (
+            f"subspace_not_symmetric (residual={sub_res:.3e} > tol={tol_f:.3e})"
+        )
     elif tr_idx is None:
         fu_kane_reason = "no_pure_time_reversal_in_magnetic_space_group"
     elif inv_idx is None:
@@ -878,17 +951,19 @@ def topological_symmetry_consistency(
     elif rank <= 0 or rank % 2 != 0:
         fu_kane_reason = f"occupied_rank_must_be_positive_even (rank={rank})"
     elif len(trim_parities) != (1 << dim):
-        fu_kane_reason = (
-            f"incomplete_trim_coverage (found {len(trim_parities)}, required {1 << dim})"
-        )
+        fu_kane_reason = f"incomplete_trim_coverage (found {len(trim_parities)}, required {1 << dim})"
     else:
         # Verify at every TRIM:
         # (a) pure TR acts as Kramers (B_T B_T* = -I) on the occupied subspace,
         # (b) full complex inversion eigenvalues lie within eig_tol of +1 or -1,
         # (c) B_I commutes with antiunitary B_T (B_I B_T = B_T B_I*) so Kramers partners share parity,
         # (d) both +1 and -1 multiplicities are strictly even.
-        b_inv_all = action.induced_sewing(frame_al, inv_idx).data.to(dtype=torch.complex128)
-        b_tr_all = action.induced_sewing(frame_al, tr_idx).data.to(dtype=torch.complex128)
+        b_inv_all = action.induced_sewing(frame_al, inv_idx).data.to(
+            dtype=torch.complex128
+        )
+        b_tr_all = action.induced_sewing(frame_al, tr_idx).data.to(
+            dtype=torch.complex128
+        )
         kp_tr = action.k_permutation(tr_idx)
         sp_r = IndexSpace.linear(rank)
         scale_r = math.sqrt(float(rank))
@@ -931,9 +1006,7 @@ def topological_symmetry_consistency(
                 elif abs(lam + 1.0) <= eig_tol:
                     n_minus += 1
                 else:
-                    reason_fail = (
-                        f"non_real_or_non_involutory_inversion_eigenvalue_{lam!r}_at_k={k_i}"
-                    )
+                    reason_fail = f"non_real_or_non_involutory_inversion_eigenvalue_{lam!r}_at_k={k_i}"
                     break
             if reason_fail is not None:
                 break

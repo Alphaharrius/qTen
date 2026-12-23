@@ -112,7 +112,9 @@ def _extract_momentum_mesh(
     k_axis: MomentumSpace | MomentumBlockSpace,
 ) -> tuple[np.ndarray, ReciprocalLattice]:
     """Return ``(fractional_coords, reciprocal_lattice)`` without materializing ``MomentumSpace``."""
-    _hs, _ix, MomentumBlockSpace, MomentumSpace, _sr, lazy_momentum_block, _po = _symbolics()
+    _hs, _ix, MomentumBlockSpace, MomentumSpace, _sr, lazy_momentum_block, _po = (
+        _symbolics()
+    )
     if isinstance(k_axis, MomentumSpace):
         return (
             np.asarray(k_axis.fractional_coords(), dtype=np.float64),
@@ -133,8 +135,12 @@ def _extract_momentum_mesh(
                     and int(block.left_space.dim) == int(block.right_space.dim)
                     and bool(
                         np.allclose(
-                            np.asarray(block.left_space.fractional_coords(), dtype=np.float64),
-                            np.asarray(block.right_space.fractional_coords(), dtype=np.float64),
+                            np.asarray(
+                                block.left_space.fractional_coords(), dtype=np.float64
+                            ),
+                            np.asarray(
+                                block.right_space.fractional_coords(), dtype=np.float64
+                            ),
                             atol=1e-12,
                         )
                     )
@@ -159,7 +165,8 @@ def _extract_momentum_mesh(
             if k_left != k_right:
                 same_k = (
                     k_left.space.basis == k_right.space.basis
-                    and k_left.space.lattice.boundaries == k_right.space.lattice.boundaries
+                    and k_left.space.lattice.boundaries
+                    == k_right.space.lattice.boundaries
                     and k_left.rep == k_right.rep
                 )
                 if not same_k:
@@ -236,9 +243,7 @@ def _match_momentum_indices(
         delta = w_target[i] - w_source[src_idx]
         delta = delta - np.rint(delta)
         if not np.all(np.abs(delta) <= tol):
-            raise ValueError(
-                "Matched momentum points differ beyond tolerance."
-            )
+            raise ValueError("Matched momentum points differ beyond tolerance.")
         k_map[i] = src_idx
     if np.array_equal(k_map, np.arange(k_map.shape[0], dtype=np.int64)):
         return None
@@ -276,7 +281,9 @@ def _validate_b_vectors(
 
     arr = np.asarray(b_vectors)
     if arr.dtype == np.bool_ or np.iscomplexobj(arr):
-        raise TypeError(f"b_vectors must be real numeric values, got dtype {arr.dtype}.")
+        raise TypeError(
+            f"b_vectors must be real numeric values, got dtype {arr.dtype}."
+        )
     arr_f64 = np.asarray(arr, dtype=np.float64)
     if arr_f64.ndim < 1:
         raise ValueError(
@@ -341,7 +348,9 @@ def _resolve_high_level_endpoints(
         all_k = torch.arange(n_k, dtype=torch.long, device=device)
         return all_k, all_k
     if src_indices is not None and dst_indices is None:
-        raise ValueError("dst_indices must be provided whenever src_indices is specified.")
+        raise ValueError(
+            "dst_indices must be provided whenever src_indices is specified."
+        )
     dst_t = _as_index_tensor(dst_indices, device=device, name="dst_indices")
     assert dst_t is not None
     if src_indices is None:
@@ -481,8 +490,16 @@ def _as_index_tensor(
     if indices is None:
         return None
     if not isinstance(indices, torch.Tensor):
-        raise TypeError(f"{name} must be a torch.Tensor or None, got {type(indices).__name__}.")
-    if indices.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
+        raise TypeError(
+            f"{name} must be a torch.Tensor or None, got {type(indices).__name__}."
+        )
+    if indices.dtype not in (
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+        torch.uint8,
+    ):
         raise TypeError(f"{name} must be an integer tensor, got {indices.dtype}.")
     return indices.to(device=device, dtype=torch.long)
 
@@ -700,7 +717,9 @@ class GeometryTransport(ABC):
         Tensor = _tensor_cls()
         _hs, _ix, MomentumBlockSpace, MomentumSpace, same_rays, _lmb, _po = _symbolics()
         if not isinstance(left, Tensor) or not isinstance(right, Tensor):
-            raise TypeError("overlap expects qten Tensor inputs; use bind() for raw torch.Tensor.")
+            raise TypeError(
+                "overlap expects qten Tensor inputs; use bind() for raw torch.Tensor."
+            )
         if left.rank() != 3 or right.rank() != 3:
             raise ValueError(
                 f"overlap expects rank-3 tensors (k, orb, band), got ranks {left.rank()} and {right.rank()}."
@@ -714,13 +733,17 @@ class GeometryTransport(ABC):
                 f"right dims[0] must be MomentumSpace or MomentumBlockSpace, got {type(right.dims[0]).__name__}."
             )
         if not same_rays(left.dims[1], right.dims[1]):
-            raise ValueError("left and right tensors must share the same orbital space rays.")
+            raise ValueError(
+                "left and right tensors must share the same orbital space rays."
+            )
         if int(left.data.shape[0]) != int(right.data.shape[0]):
             raise ValueError(
                 f"left and right momentum lengths differ ({left.data.shape[0]} vs {right.data.shape[0]})."
             )
         k_map_r = _match_momentum_indices(left.dims[0], right.dims[0])
-        right_al = right if right.dims[1] == left.dims[1] else right.align(1, left.dims[1])
+        right_al = (
+            right if right.dims[1] == left.dims[1] else right.align(1, left.dims[1])
+        )
         b_nonzero = _b_is_nonzero(b_vectors)
         src_t, dst_t = _resolve_high_level_endpoints(
             int(left.data.shape[0]),
@@ -732,9 +755,9 @@ class GeometryTransport(ABC):
         if k_map_r is None:
             dst_r = dst_t
         else:
-            k_map_t = torch.from_numpy(
-                np.array(k_map_r, dtype=np.int64, copy=True)
-            ).to(device=right_al.data.device)
+            k_map_t = torch.from_numpy(np.array(k_map_r, dtype=np.int64, copy=True)).to(
+                device=right_al.data.device
+            )
             dst_r = k_map_t[dst_t.to(device=right_al.data.device)]
         left_g = _gather_k_nd(left.data, src_t)
         right_g = _gather_k_nd(right_al.data, dst_r)
@@ -763,7 +786,9 @@ class GeometryTransport(ABC):
         Tensor = _tensor_cls()
         _hs, _ix, MomentumBlockSpace, MomentumSpace, _sr, _lmb, _po = _symbolics()
         if not isinstance(right, Tensor):
-            raise TypeError("apply_left expects a qten Tensor; use bind() for raw torch.Tensor.")
+            raise TypeError(
+                "apply_left expects a qten Tensor; use bind() for raw torch.Tensor."
+            )
         if right.rank() != 3:
             raise ValueError(
                 f"apply_left expects a rank-3 tensor (k, orb, band), got rank {right.rank()}."
@@ -891,9 +916,19 @@ class _BoundPeriodicTransport(BoundGeometryTransport):
     ) -> torch.Tensor:
         _validate_b_vectors(b_vectors)
         dev = self._default_device or left.device
-        dtype = _promote_work_dtype(left.dtype, right.dtype, explicit=self._default_dtype)
-        l_t = left if (left.device == dev and left.dtype == dtype) else left.to(device=dev, dtype=dtype)
-        r_t = right if (right.device == dev and right.dtype == dtype) else right.to(device=dev, dtype=dtype)
+        dtype = _promote_work_dtype(
+            left.dtype, right.dtype, explicit=self._default_dtype
+        )
+        l_t = (
+            left
+            if (left.device == dev and left.dtype == dtype)
+            else left.to(device=dev, dtype=dtype)
+        )
+        r_t = (
+            right
+            if (right.device == dev and right.dtype == dtype)
+            else right.to(device=dev, dtype=dtype)
+        )
         return torch.matmul(l_t.mH, r_t)
 
     def apply_left(
@@ -1146,8 +1181,16 @@ class _BoundOrbitalEmbedding(BoundGeometryTransport):
             explicit=self._default_dtype,
             require_complex=True,
         )
-        l_t = left if (left.device == dev and left.dtype == dtype) else left.to(device=dev, dtype=dtype)
-        r_t = right if (right.device == dev and right.dtype == dtype) else right.to(device=dev, dtype=dtype)
+        l_t = (
+            left
+            if (left.device == dev and left.dtype == dtype)
+            else left.to(device=dev, dtype=dtype)
+        )
+        r_t = (
+            right
+            if (right.device == dev and right.dtype == dtype)
+            else right.to(device=dev, dtype=dtype)
+        )
         eb = self._phases_for(b_vectors, dtype=dtype, device=dev)
         return torch.matmul(l_t.mH, eb.unsqueeze(-1) * r_t)
 
@@ -1165,7 +1208,11 @@ class _BoundOrbitalEmbedding(BoundGeometryTransport):
             explicit=self._default_dtype,
             require_complex=True,
         )
-        r_t = right if (right.device == dev and right.dtype == dtype) else right.to(device=dev, dtype=dtype)
+        r_t = (
+            right
+            if (right.device == dev and right.dtype == dtype)
+            else right.to(device=dev, dtype=dtype)
+        )
         eb = self._phases_for(b_vectors, dtype=dtype, device=dev)
         return eb.unsqueeze(-1) * r_t
 
@@ -1401,7 +1448,9 @@ class OrbitalEmbedding(GeometryTransport):
     ) -> torch.Tensor:
         """Evaluate ``exp(-i b · r_alpha)`` as a torch tensor of shape ``(..., n_orb)``."""
         dev = device or (
-            b_vectors.device if isinstance(b_vectors, torch.Tensor) else torch.device("cpu")
+            b_vectors.device
+            if isinstance(b_vectors, torch.Tensor)
+            else torch.device("cpu")
         )
         out_dtype = _promote_work_dtype(dtype, require_complex=True)
         return _compute_phases_from_positions(
@@ -1416,7 +1465,9 @@ class OrbitalEmbedding(GeometryTransport):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> _BoundOrbitalEmbedding:
-        HilbertSpace, IndexSpace, _mbs, _ms, same_rays, _lmb, permutation_order = _symbolics()
+        HilbertSpace, IndexSpace, _mbs, _ms, same_rays, _lmb, permutation_order = (
+            _symbolics()
+        )
         if not isinstance(orbital_space, (HilbertSpace, IndexSpace)):
             raise TypeError(
                 f"OrbitalEmbedding requires a HilbertSpace or IndexSpace, got {type(orbital_space).__name__}."
@@ -1566,7 +1617,9 @@ class _BoundProjectedTransport(BoundGeometryTransport):
         )
         return w_sel, parent_idx
 
-    def _work_dtype(self, *input_dtypes: torch.dtype, explicit: torch.dtype | None = None) -> torch.dtype:
+    def _work_dtype(
+        self, *input_dtypes: torch.dtype, explicit: torch.dtype | None = None
+    ) -> torch.dtype:
         intrinsic = self._source._intrinsic_dtype
         all_dtypes = (
             (*input_dtypes, self._source.isometry.data.dtype, intrinsic)
@@ -1591,8 +1644,16 @@ class _BoundProjectedTransport(BoundGeometryTransport):
         _validate_projected_endpoints(b_vectors, src_indices, dst_indices)
         dev = self._default_device or left.device
         dtype = self._work_dtype(left.dtype, right.dtype)
-        l_t = left if (left.device == dev and left.dtype == dtype) else left.to(device=dev, dtype=dtype)
-        r_t = right if (right.device == dev and right.dtype == dtype) else right.to(device=dev, dtype=dtype)
+        l_t = (
+            left
+            if (left.device == dev and left.dtype == dtype)
+            else left.to(device=dev, dtype=dtype)
+        )
+        r_t = (
+            right
+            if (right.device == dev and right.dtype == dtype)
+            else right.to(device=dev, dtype=dtype)
+        )
         w_src, p_src = self._gather_isometry(
             src_indices, device=dev, dtype=dtype, name="src_indices"
         )
@@ -1620,7 +1681,11 @@ class _BoundProjectedTransport(BoundGeometryTransport):
         _validate_projected_endpoints(b_vectors, src_indices, dst_indices)
         dev = self._default_device or right.device
         dtype = self._work_dtype(right.dtype)
-        r_t = right if (right.device == dev and right.dtype == dtype) else right.to(device=dev, dtype=dtype)
+        r_t = (
+            right
+            if (right.device == dev and right.dtype == dtype)
+            else right.to(device=dev, dtype=dtype)
+        )
         w_src, p_src = self._gather_isometry(
             src_indices, device=dev, dtype=dtype, name="src_indices"
         )
@@ -1657,9 +1722,26 @@ class _BoundProjectedTransport(BoundGeometryTransport):
         out_dtype = self._work_dtype(explicit=dtype)
         parent_bound_eff = self._parent_bound
         if dtype is not None and out_dtype != self._default_dtype:
+            (
+                _hs,
+                _ix,
+                MomentumBlockSpace,
+                MomentumSpace,
+                _sr,
+                _lmb,
+                _po,
+            ) = _symbolics()
             iso_k, iso_parent, _iso_child = self._source.isometry.dims
+            if not isinstance(iso_k, (MomentumSpace, MomentumBlockSpace)):
+                raise TypeError(
+                    "isometry dims[0] must be MomentumSpace or MomentumBlockSpace, "
+                    f"got {type(iso_k).__name__}."
+                )
             parent_bound_eff = self._source.parent.bind(
-                iso_k, iso_parent, device=dev, dtype=out_dtype  # type: ignore[arg-type]
+                iso_k,
+                iso_parent,
+                device=dev,
+                dtype=out_dtype,  # type: ignore[arg-type]
             )
         w_src, p_src = self._gather_isometry(
             src_indices, device=dev, dtype=out_dtype, name="src_indices"
@@ -1722,7 +1804,9 @@ class ProjectedTransport(GeometryTransport):
     parent: GeometryTransport
     check_orthonormal: bool = True
     orthonormality_tol: float = 1e-6
-    _validated_version: int | None = field(default=None, init=False, repr=False, compare=False)
+    _validated_version: int | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         Tensor = _tensor_cls()
@@ -1804,7 +1888,9 @@ class ProjectedTransport(GeometryTransport):
                     gram = torch.matmul(blk.mH, blk)
                     err = float(torch.linalg.matrix_norm(gram - ident).amax().item())
                     if not math.isfinite(err):
-                        raise ValueError("isometry Gram matrix contains non-finite values.")
+                        raise ValueError(
+                            "isometry Gram matrix contains non-finite values."
+                        )
                     if err > max_err:
                         max_err = err
             if max_err > tol:
@@ -1812,9 +1898,7 @@ class ProjectedTransport(GeometryTransport):
                     f"isometry columns are not orthonormal within tolerance {tol:.3e} "
                     f"(max ||W^H W - I||_F = {max_err:.3e})."
                 )
-            validated_version = (
-                None if torch.is_inference(data) else int(data._version)
-            )
+            validated_version = None if torch.is_inference(data) else int(data._version)
         object.__setattr__(self, "_validated_version", validated_version)
 
     @property
@@ -1864,7 +1948,15 @@ class ProjectedTransport(GeometryTransport):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> _BoundProjectedTransport:
-        HilbertSpace, IndexSpace, MomentumBlockSpace, MomentumSpace, same_rays, _lmb, permutation_order = _symbolics()
+        (
+            HilbertSpace,
+            IndexSpace,
+            MomentumBlockSpace,
+            MomentumSpace,
+            same_rays,
+            _lmb,
+            permutation_order,
+        ) = _symbolics()
         iso_k, iso_parent, iso_child = self.isometry.dims
         if not isinstance(iso_k, (MomentumSpace, MomentumBlockSpace)):
             raise TypeError(
@@ -1877,7 +1969,9 @@ class ProjectedTransport(GeometryTransport):
             )
         if iso_child == orbital_space:
             orb_perm: tuple[int, ...] | None = None
-        elif type(iso_child) is type(orbital_space) and same_rays(iso_child, orbital_space):
+        elif type(iso_child) is type(orbital_space) and same_rays(
+            iso_child, orbital_space
+        ):
             order = permutation_order(iso_child, orbital_space)
             orb_perm = None if order == tuple(range(int(iso_child.dim))) else order
         else:
@@ -1891,9 +1985,7 @@ class ProjectedTransport(GeometryTransport):
                 explicit=dtype,
                 require_complex=self.requires_complex,
             )
-        parent_bound = self.parent.bind(
-            iso_k, iso_parent, device=device, dtype=dtype
-        )
+        parent_bound = self.parent.bind(iso_k, iso_parent, device=device, dtype=dtype)
         return _BoundProjectedTransport(
             self,
             parent_bound,

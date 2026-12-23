@@ -153,10 +153,14 @@ class MagneticLittleGroup:
             raise TypeError(f"k_index must be int, got {type(k_index).__name__}.")
         n_k = int(action.momentum_space.dim)
         if n_k == 0:
-            raise ValueError("Cannot build MagneticLittleGroup on an empty momentum mesh.")
+            raise ValueError(
+                "Cannot build MagneticLittleGroup on an empty momentum mesh."
+            )
         k_i = k_index if k_index >= 0 else k_index + n_k
         if k_i < 0 or k_i >= n_k:
-            raise IndexError(f"k_index {k_index} out of bounds for momentum mesh of length {n_k}.")
+            raise IndexError(
+                f"k_index {k_index} out of bounds for momentum mesh of length {n_k}."
+            )
 
         self._action = action
         self._k_index = k_i
@@ -226,7 +230,9 @@ class MagneticLittleGroup:
                 om_val = complex(
                     action.factor_system(
                         gi, gj, k_indices=[k_i], representative="canonical"
-                    ).data[0].item()
+                    )
+                    .data[0]
+                    .item()
                 )
                 omega[i, j] = om_val
 
@@ -342,7 +348,9 @@ class MagneticLittleGroup:
                 f"frame_at_k must be rank-2 (orb, band), got rank {frame_at_k.rank()}."
             )
         orb_sp = self._action.orbital_space
-        f_al = frame_at_k.align(0, orb_sp) if frame_at_k.dims[0] != orb_sp else frame_at_k
+        f_al = (
+            frame_at_k.align(0, orb_sp) if frame_at_k.dims[0] != orb_sp else frame_at_k
+        )
         require_finite_tensor(f_al.data, "frame_at_k")
         w = stable_polar_orthonormalize(
             f_al.data.to(device=self._action._device, dtype=torch.complex128),
@@ -358,7 +366,10 @@ class MagneticLittleGroup:
             uw = u_m @ (w.conj() if eps else w)
             d_m = w.mH @ uw
             if check_invariant and r > 0:
-                leak = float(torch.linalg.matrix_norm(uw - w @ d_m, ord="fro").item()) / scale
+                leak = (
+                    float(torch.linalg.matrix_norm(uw - w @ d_m, ord="fro").item())
+                    / scale
+                )
                 if leak > tol_f:
                     raise ValueError(
                         f"Subspace at k_index={self._k_index} is not invariant under "
@@ -480,7 +491,9 @@ def _extract_invariant_irrep_blocks(
     def _random_commutant_hermitian(subspace: torch.Tensor) -> torch.Tensor:
         dim_s = int(subspace.shape[1])
         x_np = rng.normal(size=(dim_s, dim_s)) + 1j * rng.normal(size=(dim_s, dim_s))
-        x_t = torch.tensor(0.5 * (x_np + x_np.conj().T), dtype=torch.complex128, device=device)
+        x_t = torch.tensor(
+            0.5 * (x_np + x_np.conj().T), dtype=torch.complex128, device=device
+        )
         x_full = subspace @ x_t @ subspace.mH
         avg = torch.zeros((n_u, n_u), dtype=torch.complex128, device=device)
         for l_mat in left_reg:
@@ -494,7 +507,9 @@ def _extract_invariant_irrep_blocks(
         if d_cur == 0:
             return []
         mats_cur = [basis.mH @ l_mat @ basis for l_mat in left_reg]
-        schur = sum(abs(complex(torch.trace(m).item())) ** 2 for m in mats_cur) / float(n_u)
+        schur = sum(abs(complex(torch.trace(m).item())) ** 2 for m in mats_cur) / float(
+            n_u
+        )
         if abs(schur - 1.0) <= 1e-5:
             return [basis]
         if depth > 12:
@@ -510,7 +525,9 @@ def _extract_invariant_irrep_blocks(
         idx = 0
         while idx < d_cur:
             end = idx + 1
-            while end < d_cur and float((evals[end] - evals[idx]).item()) <= cluster_tol:
+            while (
+                end < d_cur and float((evals[end] - evals[idx]).item()) <= cluster_tol
+            ):
                 end += 1
             sub_basis = basis @ evecs[:, idx:end]
             pieces.extend(_split_subspace(sub_basis, depth=depth + 1))
@@ -526,7 +543,9 @@ def _extract_invariant_irrep_blocks(
         chars = tuple(complex(torch.trace(m).item()) for m in mats)
         is_dup = False
         for _prev_mats, prev_chars in unique:
-            overlap = sum(c1.conjugate() * c2 for c1, c2 in zip(prev_chars, chars, strict=True)) / float(n_u)
+            overlap = sum(
+                c1.conjugate() * c2 for c1, c2 in zip(prev_chars, chars, strict=True)
+            ) / float(n_u)
             if abs(overlap - 1.0) < 1e-4:
                 is_dup = True
                 break
@@ -571,7 +590,9 @@ def compute_projective_irreps(
             arr[hx, x] = complex(om[h, x])
         left_reg.append(torch.from_numpy(arr).to(device=device, dtype=torch.complex128))
 
-    raw_irreps = _extract_invariant_irrep_blocks(left_reg, om, mul, tol=tol_f, seed=seed)
+    raw_irreps = _extract_invariant_irrep_blocks(
+        left_reg, om, mul, tol=tol_f, seed=seed
+    )
     out: list[ProjectiveIrrep] = []
     for idx, (mats, chars) in enumerate(raw_irreps):
         irrep = ProjectiveIrrep(
@@ -581,7 +602,9 @@ def compute_projective_irreps(
             characters=chars,
             unitary_group_indices=little_group.unitary_group_indices,
         )
-        verify_projective_irrep(little_group, irrep, tol=max(tol_f, 1e-7), require_irreducible=True)
+        verify_projective_irrep(
+            little_group, irrep, tol=max(tol_f, 1e-7), require_irreducible=True
+        )
         out.append(irrep)
     return tuple(out)
 
@@ -610,7 +633,9 @@ def herring_wigner_indicator(
     d = int(mats[0].shape[0])
 
     # Always validate that ``rep`` is a valid projective irrep of H_q.
-    verify_projective_irrep(little_group, mats, tol=max(tol_f, 1e-6), require_irreducible=True)
+    verify_projective_irrep(
+        little_group, mats, tol=max(tol_f, 1e-6), require_irreducible=True
+    )
 
     if not little_group.has_antiunitary:
         return CorepInfo(
@@ -688,7 +713,9 @@ def _conjugate_irrep(
         h_a0 = int(mul[h, a0_loc])
         h_conj = int(mul[a0_inv, h_a0])
         if h_conj >= n_u:
-            raise ValueError("Conjugation of unitary element by antiunitary a0 left H_q.")
+            raise ValueError(
+                "Conjugation of unitary element by antiunitary a0 left H_q."
+            )
         phase = complex(om[h, a0_loc]) / complex(om[a0_loc, h_conj])
         out.append(phase * mats[h_conj].conj())
     return tuple(out)
@@ -725,10 +752,15 @@ def _find_unitary_intertwiner(
             "No nonzero intertwiner exists between rho and bar(rho) "
             f"(max average norm {best_norm:.3e})."
         )
-    n_mat = stable_polar_orthonormalize(best_mat, min_sv=1e-12, label="corep intertwiner")
+    n_mat = stable_polar_orthonormalize(
+        best_mat, min_sv=1e-12, label="corep intertwiner"
+    )
     scale = math.sqrt(float(d))
     for h_idx, (ml, mr) in enumerate(zip(rho_left, rho_right, strict=True)):
-        err = float(torch.linalg.matrix_norm(ml @ n_mat - n_mat @ mr, ord="fro").item()) / scale
+        err = (
+            float(torch.linalg.matrix_norm(ml @ n_mat - n_mat @ mr, ord="fro").item())
+            / scale
+        )
         if err > max(tol, 1e-7):
             raise ValueError(
                 f"Intertwiner failed equivariance at h={h_idx} (err={err:.3e})."
@@ -875,19 +907,25 @@ def decompose_little_group_representation(
         )
     else:
         mats = _normalize_rep_sequence(rep_or_frame, n_u, label="rep")
-        verify_projective_irrep(little_group, mats, tol=max(tol_f, 1e-6), require_irreducible=False)
+        verify_projective_irrep(
+            little_group, mats, tol=max(tol_f, 1e-6), require_irreducible=False
+        )
 
-    irrep_list = tuple(irreps) if irreps is not None else little_group.unitary_irreps(tol=min(tol_f, 1e-8))
+    irrep_list = (
+        tuple(irreps)
+        if irreps is not None
+        else little_group.unitary_irreps(tol=min(tol_f, 1e-8))
+    )
     rep_chars = [complex(torch.trace(m).item()) for m in mats]
     total_dim = int(mats[0].shape[0])
 
     mults: list[int] = []
     max_resid = 0.0
     for irr in irrep_list:
-        val = (
-            sum(c_i.conjugate() * c_r for c_i, c_r in zip(irr.characters, rep_chars, strict=True))
-            / float(n_u)
-        )
+        val = sum(
+            c_i.conjugate() * c_r
+            for c_i, c_r in zip(irr.characters, rep_chars, strict=True)
+        ) / float(n_u)
         m_int = int(round(val.real))
         err = abs(val - complex(m_int, 0.0))
         max_resid = max(max_resid, float(err))
@@ -930,20 +968,18 @@ def kramers_pairing(
     :func:`~qten.pointgroups.magnetic.kramers_canonical_basis`.
     """
     if not little_group.has_antiunitary:
-        raise ValueError("Cannot perform Kramers pairing when antiunitary little coset A_q is empty.")
+        raise ValueError(
+            "Cannot perform Kramers pairing when antiunitary little coset A_q is empty."
+        )
     n_u = little_group.n_unitary
     order = little_group.order
     candidates = (
-        (int(a0_local_idx),)
-        if a0_local_idx is not None
-        else tuple(range(n_u, order))
+        (int(a0_local_idx),) if a0_local_idx is not None else tuple(range(n_u, order))
     )
     last_err: Exception | None = None
     for a_loc in candidates:
         if a_loc < n_u or a_loc >= order:
-            raise ValueError(
-                f"a0_local_idx must be in [{n_u}, {order}), got {a_loc}."
-            )
+            raise ValueError(f"a0_local_idx must be in [{n_u}, {order}), got {a_loc}.")
         u_a = little_group.sewing(a_loc, convention="type_ii")
         try:
             return kramers_canonical_basis(frame_at_k, u_a, tol=tol)
@@ -998,7 +1034,9 @@ def compatibility_relations(
     """
     tol_f = validate_nonneg_finite(tol, "tol")
     if parent_lg.action is not child_lg.action:
-        raise ValueError("parent_lg and child_lg must belong to the same BoundMagneticAction.")
+        raise ValueError(
+            "parent_lg and child_lg must belong to the same BoundMagneticAction."
+        )
     if delta_q is not None and reciprocal_winding is not None:
         raise ValueError("Specify at most one of delta_q or reciprocal_winding.")
 
@@ -1066,7 +1104,9 @@ def compatibility_relations(
         for c_loc, g_idx in enumerate(child_lg.unitary_group_indices):
             tau_g = np.array(
                 [
-                    float(complex(sy.N(sg_can.translations_exact[g_idx][ax, 0], 30)).real)
+                    float(
+                        complex(sy.N(sg_can.translations_exact[g_idx][ax, 0], 30)).real
+                    )
                     for ax in range(dim)
                 ],
                 dtype=np.float64,
@@ -1119,13 +1159,10 @@ def compatibility_relations(
             child_lg, restricted_mats, tol=max(tol_f, 1e-6), require_irreducible=False
         )
         for j, c_irr in enumerate(c_irreps):
-            val = (
-                sum(
-                    c_ch.conjugate() * r_ch
-                    for c_ch, r_ch in zip(c_irr.characters, restricted_chars, strict=True)
-                )
-                / float(n_c)
-            )
+            val = sum(
+                c_ch.conjugate() * r_ch
+                for c_ch, r_ch in zip(c_irr.characters, restricted_chars, strict=True)
+            ) / float(n_c)
             m_int = int(round(val.real))
             if m_int < 0 or abs(val - complex(m_int, 0.0)) > max(tol_f, 1e-4):
                 raise ValueError(
@@ -1133,13 +1170,22 @@ def compatibility_relations(
                     f"to child {c_irr.label}."
                 )
             branching[i, j] = m_int
-        if sum(int(branching[i, j]) * c_irreps[j].dim for j in range(len(c_irreps))) != p_irr.dim:
-            raise ValueError(f"Dimension mismatch in branching of parent irrep {p_irr.label}.")
+        if (
+            sum(int(branching[i, j]) * c_irreps[j].dim for j in range(len(c_irreps)))
+            != p_irr.dim
+        ):
+            raise ValueError(
+                f"Dimension mismatch in branching of parent irrep {p_irr.label}."
+            )
 
     branching.setflags(write=False)
     dq.setflags(write=False)
-    p_coreps = tuple(herring_wigner_indicator(parent_lg, irr, tol=tol_f) for irr in p_irreps)
-    c_coreps = tuple(herring_wigner_indicator(child_lg, irr, tol=tol_f) for irr in c_irreps)
+    p_coreps = tuple(
+        herring_wigner_indicator(parent_lg, irr, tol=tol_f) for irr in p_irreps
+    )
+    c_coreps = tuple(
+        herring_wigner_indicator(child_lg, irr, tol=tol_f) for irr in c_irreps
+    )
     return CompatibilityTable(
         parent_k_index=parent_lg.k_index,
         child_k_index=child_lg.k_index,

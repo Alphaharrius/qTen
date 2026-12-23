@@ -40,7 +40,9 @@ def _make_1d_chain(length: int, sites: dict[str, ImmutableDenseMatrix]) -> Latti
     )
 
 
-def _make_2d_square(shape: tuple[int, int], sites: dict[str, ImmutableDenseMatrix]) -> Lattice:
+def _make_2d_square(
+    shape: tuple[int, int], sites: dict[str, ImmutableDenseMatrix]
+) -> Lattice:
     return Lattice(
         basis=ImmutableDenseMatrix.eye(2),
         unit_cell=sites,
@@ -82,7 +84,9 @@ def _spinful_space(
 
 def _rand_hermitian(n_k: int, n_orb: int, *, seed: int) -> torch.Tensor:
     rng = np.random.default_rng(seed)
-    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(size=(n_k, n_orb, n_orb))
+    raw = rng.normal(size=(n_k, n_orb, n_orb)) + 1j * rng.normal(
+        size=(n_k, n_orb, n_orb)
+    )
     h = 0.5 * (raw + np.swapaxes(raw.conj(), -1, -2))
     return torch.tensor(h, dtype=torch.complex128)
 
@@ -120,7 +124,10 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     # 1D inversion centered at c = 1/4: g = {-1 | 1/2} (both Type I, II, and Type III).
     lat_1d = _make_1d_chain(
         4,
-        {"A": ImmutableDenseMatrix([[0]]), "B": ImmutableDenseMatrix([[Rational(1, 2)]])},
+        {
+            "A": ImmutableDenseMatrix([[0]]),
+            "B": ImmutableDenseMatrix([[Rational(1, 2)]]),
+        },
     )
     k_1d = brillouin_zone(lat_1d.dual)
     orb_1d = _spinless_space(lat_1d, ["A", "B"])
@@ -133,16 +140,22 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     mg_i = MagneticPointGroup.type_i([id_1d, inv_1d])
     assert mg_i.group_type == "I"
     placed_i = mg_i.fixpoint_at(center_1d)
-    assert placed_i.operations[1].translation_in(aff_1d) == ImmutableDenseMatrix([[Rational(1, 2)]])
+    assert placed_i.operations[1].translation_in(aff_1d) == ImmutableDenseMatrix(
+        [[Rational(1, 2)]]
+    )
     bound_i = placed_i.bind(k_1d, orb_1d)
     assert bound_i.verify_twisted_cocycle() < 1e-13
 
     # Type III: {E | 0} and Theta * {-1 | 1/2}
     mg_iii = MagneticPointGroup.type_iii([id_1d], inv_1d)
     assert mg_iii.group_type == "III"
-    op_e = MagneticOpr(PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)), False)
+    op_e = MagneticOpr(
+        PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)), False
+    )
     op_ti = MagneticOpr(
-        PointGroupOpr.seitz(inv_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)),
+        PointGroupOpr.seitz(
+            inv_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)
+        ),
         True,
     )
     placed_iii = PlacedMagneticPointGroup.from_seitz(
@@ -156,23 +169,32 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     lat_3d = _make_3d_cubic(
         (2, 2, 2),
         {
-            "A": ImmutableDenseMatrix([[Rational(1, 4)], [Rational(1, 4)], [Rational(1, 4)]]),
-            "B": ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)], [Rational(1, 2)]]),
+            "A": ImmutableDenseMatrix(
+                [[Rational(1, 4)], [Rational(1, 4)], [Rational(1, 4)]]
+            ),
+            "B": ImmutableDenseMatrix(
+                [[Rational(1, 2)], [Rational(1, 2)], [Rational(1, 2)]]
+            ),
         },
     )
     k_3d = brillouin_zone(lat_3d.dual)
     orb_3d = _spinless_space(lat_3d, ["A", "B"])
     aff_3d = AffineSpace(basis=lat_3d.basis)
     c_3d = Offset(
-        ImmutableDenseMatrix([[Rational(3, 8)], [Rational(3, 8)], [Rational(3, 8)]]), aff_3d
+        ImmutableDenseMatrix([[Rational(3, 8)], [Rational(3, 8)], [Rational(3, 8)]]),
+        aff_3d,
     )
     ci_3d = pointgroup("Ci")
     id_3d = ci_3d.elements()[0]
     inv_3d = ci_3d.elements()[1]
     shifted_tau = Offset(
-        ImmutableDenseMatrix([[Rational(-1, 4)], [Rational(-1, 4)], [Rational(-1, 4)]]), aff_3d
+        ImmutableDenseMatrix([[Rational(-1, 4)], [Rational(-1, 4)], [Rational(-1, 4)]]),
+        aff_3d,
     )
-    op_e3 = MagneticOpr(PointGroupOpr.seitz(id_3d, Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d)), False)
+    op_e3 = MagneticOpr(
+        PointGroupOpr.seitz(id_3d, Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d)),
+        False,
+    )
     op_i3 = MagneticOpr(PointGroupOpr.seitz(inv_3d, shifted_tau), False)
     placed_3d = PlacedMagneticPointGroup.from_seitz(
         [op_e3, op_i3], center=c_3d, lattice=lat_3d, canonicalize=False
@@ -182,7 +204,9 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     assert bound_3d.verify_twisted_cocycle() < 1e-13
 
     # 2D non-origin C4 with lattice-shifted Seitz representatives producing nontrivial n_L != 0
-    lat_2d = _make_2d_square((4, 4), {"A": ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)]])})
+    lat_2d = _make_2d_square(
+        (4, 4), {"A": ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)]])}
+    )
     k_2d = brillouin_zone(lat_2d.dual)
     orb_2d = _spinless_space(lat_2d, ["A"])
     aff_2d = AffineSpace(basis=lat_2d.basis)
@@ -193,7 +217,9 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     for idx, elem in enumerate(c4_elems):
         op = MagneticPointElement(elem, antiunitary=False).fixpoint_at(c_2d)
         if idx == 1:
-            tau_shift = Offset(op.translation_in(aff_2d) + ImmutableDenseMatrix([[1], [0]]), aff_2d)
+            tau_shift = Offset(
+                op.translation_in(aff_2d) + ImmutableDenseMatrix([[1], [0]]), aff_2d
+            )
             op = MagneticOpr(PointGroupOpr.seitz(elem, tau_shift), False)
         ops_2d.append(op)
     placed_c4 = PlacedMagneticPointGroup.from_seitz(
@@ -206,28 +232,41 @@ def test_non_origin_fixpoints_and_shifted_seitz_representatives(
     assert bound_c4.verify_twisted_cocycle() < 1e-13
 
 
-def test_from_seitz_rejects_glides_screws_antitranslations_and_mismatched_centers() -> None:
+def test_from_seitz_rejects_glides_screws_antitranslations_and_mismatched_centers() -> (
+    None
+):
     x, y, z = sy.symbols("x y z")
 
     # 2D glide: Theta * {diag(-1, 1) | (0, 1/2)}
     lat_2d = _make_2d_square((2, 2), {"A": ImmutableDenseMatrix.zeros(2, 1)})
     aff_2d = AffineSpace(basis=lat_2d.basis)
-    id_2d = PointGroupElement(ImmutableDenseMatrix.eye(2), (x, y), ImmutableDenseMatrix.eye(3))
+    id_2d = PointGroupElement(
+        ImmutableDenseMatrix.eye(2), (x, y), ImmutableDenseMatrix.eye(3)
+    )
     mx_2d = PointGroupElement(
         ImmutableDenseMatrix([[-1, 0], [0, 1]]),
         (x, y),
         ImmutableDenseMatrix([[-1, 0, 0], [0, 1, 0], [0, 0, 1]]),
     )
     glide_ops = [
-        MagneticOpr(PointGroupOpr.seitz(id_2d, Offset(ImmutableDenseMatrix.zeros(2, 1), aff_2d)), False),
         MagneticOpr(
-            PointGroupOpr.seitz(mx_2d, Offset(ImmutableDenseMatrix([[0], [Rational(1, 2)]]), aff_2d)),
+            PointGroupOpr.seitz(
+                id_2d, Offset(ImmutableDenseMatrix.zeros(2, 1), aff_2d)
+            ),
+            False,
+        ),
+        MagneticOpr(
+            PointGroupOpr.seitz(
+                mx_2d, Offset(ImmutableDenseMatrix([[0], [Rational(1, 2)]]), aff_2d)
+            ),
             True,
         ),
     ]
     with pytest.raises(ValueError, match="common fixpoint"):
         PlacedMagneticPointGroup.from_seitz(
-            glide_ops, center=Offset(ImmutableDenseMatrix.zeros(2, 1), aff_2d), lattice=lat_2d
+            glide_ops,
+            center=Offset(ImmutableDenseMatrix.zeros(2, 1), aff_2d),
+            lattice=lat_2d,
         )
 
     # 3D screw: {diag(-1, -1, 1) | (0, 0, 1/2)}
@@ -236,15 +275,25 @@ def test_from_seitz_rejects_glides_screws_antitranslations_and_mismatched_center
     id_3d = PointGroupElement(ImmutableDenseMatrix.eye(3), (x, y, z))
     c2z_3d = PointGroupElement(ImmutableDenseMatrix(sy.diag(-1, -1, 1)), (x, y, z))
     screw_ops = [
-        MagneticOpr(PointGroupOpr.seitz(id_3d, Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d)), False),
         MagneticOpr(
-            PointGroupOpr.seitz(c2z_3d, Offset(ImmutableDenseMatrix([[0], [0], [Rational(1, 2)]]), aff_3d)),
+            PointGroupOpr.seitz(
+                id_3d, Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d)
+            ),
+            False,
+        ),
+        MagneticOpr(
+            PointGroupOpr.seitz(
+                c2z_3d,
+                Offset(ImmutableDenseMatrix([[0], [0], [Rational(1, 2)]]), aff_3d),
+            ),
             False,
         ),
     ]
     with pytest.raises(ValueError, match="common fixpoint"):
         PlacedMagneticPointGroup.from_seitz(
-            screw_ops, center=Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d), lattice=lat_3d
+            screw_ops,
+            center=Offset(ImmutableDenseMatrix.zeros(3, 1), aff_3d),
+            lattice=lat_3d,
         )
 
     # 1D anti-translation: Theta * {+1 | 1/2}
@@ -252,38 +301,55 @@ def test_from_seitz_rejects_glides_screws_antitranslations_and_mismatched_center
     aff_1d = AffineSpace(basis=lat_1d.basis)
     id_1d = _id_1d_element()
     anti_t_ops = [
-        MagneticOpr(PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)), False),
         MagneticOpr(
-            PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)),
+            PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)),
+            False,
+        ),
+        MagneticOpr(
+            PointGroupOpr.seitz(
+                id_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)
+            ),
             True,
         ),
     ]
     with pytest.raises(ValueError, match="common fixpoint"):
         PlacedMagneticPointGroup.from_seitz(
-            anti_t_ops, center=Offset(ImmutableDenseMatrix([[Rational(1, 4)]]), aff_1d), lattice=lat_1d
+            anti_t_ops,
+            center=Offset(ImmutableDenseMatrix([[Rational(1, 4)]]), aff_1d),
+            lattice=lat_1d,
         )
 
     # Two inversions with distinct fixpoints (0 and 1/4)
     inv_1d = _inv_1d_element()
     mixed_ops = [
-        MagneticOpr(PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)), False),
-        MagneticOpr(PointGroupOpr.seitz(inv_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)), False),
         MagneticOpr(
-            PointGroupOpr.seitz(inv_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)),
+            PointGroupOpr.seitz(id_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)),
+            False,
+        ),
+        MagneticOpr(
+            PointGroupOpr.seitz(inv_1d, Offset(ImmutableDenseMatrix([[0]]), aff_1d)),
+            False,
+        ),
+        MagneticOpr(
+            PointGroupOpr.seitz(
+                inv_1d, Offset(ImmutableDenseMatrix([[Rational(1, 2)]]), aff_1d)
+            ),
             True,
         ),
     ]
     with pytest.raises(ValueError, match="common fixpoint"):
         PlacedMagneticPointGroup.from_seitz(
-            mixed_ops, center=Offset(ImmutableDenseMatrix([[0]]), aff_1d), lattice=lat_1d
+            mixed_ops,
+            center=Offset(ImmutableDenseMatrix([[0]]), aff_1d),
+            lattice=lat_1d,
         )
 
 
-def test_triangular_lattice_contragredient_action(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_triangular_lattice_contragredient_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
-    basis = ImmutableDenseMatrix(
-        [[1, Rational(1, 2)], [0, sy.sqrt(3) / 2]]
-    )
+    basis = ImmutableDenseMatrix([[1, Rational(1, 2)], [0, sy.sqrt(3) / 2]])
     lat = Lattice(
         basis=basis,
         unit_cell={"A": ImmutableDenseMatrix.zeros(2, 1)},
@@ -292,9 +358,7 @@ def test_triangular_lattice_contragredient_action(monkeypatch: pytest.MonkeyPatc
     k_space = brillouin_zone(lat.dual)
     orb_space = _spinless_space(lat, ["A"])
     c6 = pointgroup("C6", plane="xy")
-    gen_c6 = next(
-        e for e in c6.elements() if e.group_order() == 6
-    )
+    gen_c6 = next(e for e in c6.elements() if e.group_order() == 6)
     m_c6 = MagneticPointElement(gen_c6, antiunitary=False)
     r_dir = m_c6.direct_fractional_matrix(lat)
     r_rec = m_c6.reciprocal_fractional_matrix(lat)
@@ -373,7 +437,10 @@ def test_symbolic_spin_permutation_covariance_and_mixed_rejection(
     # Basis change matrix P_{ij} = <e_i | e'_j>
     n = s_orb.dim
     p_mat = torch.zeros((n, n), dtype=torch.complex128)
-    orb_map = {psi.rays(): (i, complex(sy.N(psi.coef))) for i, psi in enumerate(s_orb.elements())}
+    orb_map = {
+        psi.rays(): (i, complex(sy.N(psi.coef)))
+        for i, psi in enumerate(s_orb.elements())
+    }
     for j, psi in enumerate(s_sp.elements()):
         i, c_orig = orb_map[psi.rays()]
         c_new = complex(sy.N(psi.coef))
@@ -398,10 +465,15 @@ def test_symbolic_spin_permutation_covariance_and_mixed_rejection(
     avg_orb = b_orb.average_operator(h_orb)
     avg_sp = b_sp.average_operator(h_sp)
     transformed_avg = p_mat.mH.unsqueeze(0) @ avg_orb.data @ p_mat.unsqueeze(0)
-    assert float(torch.linalg.matrix_norm(avg_sp.data - transformed_avg).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(avg_sp.data - transformed_avg).amax().item())
+        < 1e-13
+    )
 
     # Mixed spinful / spinless Hilbert space rejected
-    mixed_space = HilbertSpace.new([U1Basis.new(lat.at("A"), Spin.up), U1Basis.new(lat.at("B"))])
+    mixed_space = HilbertSpace.new(
+        [U1Basis.new(lat.at("A"), Spin.up), U1Basis.new(lat.at("B"))]
+    )
     with pytest.raises(ValueError, match="mixed spinful and spinless"):
         build_time_reversal_unitary(mixed_space)
 
@@ -419,7 +491,9 @@ def test_custom_tr_unitary_rejects_site_mixing_off_gamma(
     )
     k_space = brillouin_zone(lat.dual)
     orb = _spinless_space(lat, ["A", "B"])
-    center = Offset(ImmutableDenseMatrix([[Rational(1, 4)], [0]]), AffineSpace(basis=lat.basis))
+    center = Offset(
+        ImmutableDenseMatrix([[Rational(1, 4)], [0]]), AffineSpace(basis=lat.basis)
+    )
     c2 = pointgroup("C2", plane="xy")
     mg = MagneticPointGroup.type_ii(c2)
     # U_T = sigma_x commutes with D(C2, Gamma) = sigma_x at Gamma,
@@ -498,22 +572,37 @@ def test_type_i_bz_wrap_nonstandard_offsets_and_embedding_intertwining(
     b_frac = np.array([0.25, 0.0], dtype=np.float64)
     recip_b = np.array(lat.dual.basis.evalf(), dtype=np.float64)
     b_cart = recip_b @ b_frac
-    t_b = emb.bind(k_space, orb_shift).overlap(
-        torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1),
-        torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1),
-        b_cart,
-    ).numpy()
+    t_b = (
+        emb.bind(k_space, orb_shift)
+        .overlap(
+            torch.eye(2, dtype=torch.complex128)
+            .unsqueeze(0)
+            .expand(k_space.dim, -1, -1),
+            torch.eye(2, dtype=torch.complex128)
+            .unsqueeze(0)
+            .expand(k_space.dim, -1, -1),
+            b_cart,
+        )
+        .numpy()
+    )
     for m in range(bound_shift.group.order):
         eps = bound_shift.operations[m].antiunitary
         m_k = np.array(
-            bound_shift.operations[m].momentum_fractional_matrix(lat).evalf(), dtype=np.float64
+            bound_shift.operations[m].momentum_fractional_matrix(lat).evalf(),
+            dtype=np.float64,
         )
         tau_dir = np.array(
             bound_shift.operations[m].translation_in(lat).evalf(), dtype=np.float64
         ).reshape(-1)
         b_prime = m_k @ b_frac
         b_prime_cart = recip_b @ b_prime
-        t_bp = np.diag(np.exp(-1j * (np.array(lat.basis.evalf(), dtype=np.float64) @ r_mat.T).T @ b_prime_cart))
+        t_bp = np.diag(
+            np.exp(
+                -1j
+                * (np.array(lat.basis.evalf(), dtype=np.float64) @ r_mat.T).T
+                @ b_prime_cart
+            )
+        )
         u_q = bound_shift.sewing(m, convention="type_ii").to_numpy()
         # Evaluate q + b directly on bound_shift (shift by +1 along axis 0 since b_frac = [1/4, 0]).
         q_plus_idx = np.empty(k_space.dim, dtype=np.int64)
@@ -521,7 +610,9 @@ def test_type_i_bz_wrap_nonstandard_offsets_and_embedding_intertwining(
             target = np.mod(q_np[i] + b_frac, 1.0)
             dists = np.max(np.abs(np.mod(q_np - target + 0.5, 1.0) - 0.5), axis=1)
             q_plus_idx[i] = int(np.argmin(dists))
-        u_qb = bound_shift.sewing(m, k_indices=q_plus_idx, convention="type_ii").to_numpy()
+        u_qb = bound_shift.sewing(
+            m, k_indices=q_plus_idx, convention="type_ii"
+        ).to_numpy()
         lhs = u_q @ (t_b.conj() if eps else t_b) @ np.swapaxes(u_qb.conj(), -1, -2)
         phase = np.exp(2j * math.pi * float(np.dot(b_prime, tau_dir)))
         rhs = phase * t_bp[None, :, :]
@@ -553,7 +644,10 @@ def test_operator_subspace_frame_separation_and_incompatible_sewing(
     for m in range(bound.group.order):
         h_fwd = bound.apply_operator(h_rand, m)
         h_back = bound.pullback_operator(h_fwd, m)
-        assert float(torch.linalg.matrix_norm(h_back.data - h_rand.data).amax().item()) < 1e-13
+        assert (
+            float(torch.linalg.matrix_norm(h_back.data - h_rand.data).amax().item())
+            < 1e-13
+        )
 
     h_sym = bound.average_operator(h_rand, hermitize=True)
     assert bound.operator_residual(h_sym) < 1e-13
@@ -573,7 +667,8 @@ def test_operator_subspace_frame_separation_and_incompatible_sewing(
     # Perturbed invariant subspace recovers via average_subspace
     rng = np.random.default_rng(42)
     noise = torch.tensor(
-        rng.normal(size=(k_space.dim, orb.dim, 2)) + 1j * rng.normal(size=(k_space.dim, orb.dim, 2)),
+        rng.normal(size=(k_space.dim, orb.dim, 2))
+        + 1j * rng.normal(size=(k_space.dim, orb.dim, 2)),
         dtype=torch.complex128,
     )
     w_pert_raw, _r = torch.linalg.qr(w_sym.data + 1e-2 * noise, mode="reduced")
@@ -582,7 +677,10 @@ def test_operator_subspace_frame_separation_and_incompatible_sewing(
     w_avg = bound.average_subspace(w_pert)
     assert bound.subspace_residual(w_avg) < 1e-13
     assert projector_distance(w_avg, w_sym, reduction="max") < 0.05
-    assert projector_distance(bound.average_subspace(w_sym), w_sym, reduction="max") < 1e-13
+    assert (
+        projector_distance(bound.average_subspace(w_sym), w_sym, reduction="max")
+        < 1e-13
+    )
 
     # Gapless broken-symmetry subspace raises ValueError
     w_rand = Tensor(data=_rand_iso(k_space.dim, orb.dim, 2, seed=43), dims=w_sym.dims)
@@ -597,7 +695,9 @@ def test_operator_subspace_frame_separation_and_incompatible_sewing(
     assert bound.frame_residual(w_cov_avg, sewing) < 1e-12
     eye_2 = torch.eye(2, dtype=torch.complex128).unsqueeze(0)
     orth_err = float(
-        torch.linalg.matrix_norm(w_cov_avg.data.mH @ w_cov_avg.data - eye_2).amax().item()
+        torch.linalg.matrix_norm(w_cov_avg.data.mH @ w_cov_avg.data - eye_2)
+        .amax()
+        .item()
     )
     assert orth_err < 1e-13
 
@@ -624,9 +724,12 @@ def test_antiunitary_square_classification_and_canonical_bases(
     c2_gen = c4_gen @ c4_gen
 
     # Spinless Theta -> "real"
-    b_sl = MagneticPointGroup.type_ii([c2_gen]).fixpoint_at(center).bind(k_space, orb_sl)
+    b_sl = (
+        MagneticPointGroup.type_ii([c2_gen]).fixpoint_at(center).bind(k_space, orb_sl)
+    )
     idx_theta_sl = next(
-        i for i, e in enumerate(b_sl.group.elements)
+        i
+        for i, e in enumerate(b_sl.group.elements)
         if e.antiunitary and e.cartesian_matrix == ImmutableDenseMatrix.eye(2)
     )
     info_real_sl = b_sl.classify_antiunitary_square(idx_theta_sl, 0)
@@ -635,15 +738,18 @@ def test_antiunitary_square_classification_and_canonical_bases(
     # Spin-1/2: Theta -> "kramers", Theta*C2z -> "real", Theta*C4z -> "non_scalar"
     b_sf = MagneticPointGroup.type_ii(c4_pg).fixpoint_at(center).bind(k_space, orb_sf)
     theta_idx = next(
-        i for i, e in enumerate(b_sf.group.elements)
+        i
+        for i, e in enumerate(b_sf.group.elements)
         if e.antiunitary and e.cartesian_matrix == ImmutableDenseMatrix.eye(2)
     )
     tc2_idx = next(
-        i for i, e in enumerate(b_sf.group.elements)
+        i
+        for i, e in enumerate(b_sf.group.elements)
         if e.antiunitary and e.cartesian_matrix == c2_gen.irrep
     )
     tc4_idx = next(
-        i for i, e in enumerate(b_sf.group.elements)
+        i
+        for i, e in enumerate(b_sf.group.elements)
         if e.antiunitary and e.cartesian_matrix == c4_gen.irrep
     )
     assert b_sf.classify_antiunitary_square(theta_idx, 0).classification == "kramers"
@@ -671,8 +777,14 @@ def test_antiunitary_square_classification_and_canonical_bases(
         m_t = Tensor(data=m_raw, dims=(s2, s2))
         w_t = Tensor(data=torch.eye(2, dtype=torch.complex128), dims=(s2, s2))
         v_r = antiunitary_real_basis(w_t, m_t)
-        assert float(torch.linalg.matrix_norm(m_raw @ v_r.data.conj() - v_r.data).item()) < 1e-13
-        assert float(torch.linalg.matrix_norm(v_r.data.mH @ v_r.data - eye_2).item()) < 1e-13
+        assert (
+            float(torch.linalg.matrix_norm(m_raw @ v_r.data.conj() - v_r.data).item())
+            < 1e-13
+        )
+        assert (
+            float(torch.linalg.matrix_norm(v_r.data.mH @ v_r.data - eye_2).item())
+            < 1e-13
+        )
 
     # Rejects "kramers" and "non_scalar"
     m_kram = Tensor(
@@ -693,22 +805,46 @@ def test_antiunitary_square_classification_and_canonical_bases(
     )
     u_rand = _rand_iso(1, 4, 4, seed=51)[0]
     m_kram4 = u_rand @ m_kram4_raw @ u_rand.T
-    assert classify_antiunitary_matrix(Tensor(data=m_kram4, dims=(s4, s4))).classification == "kramers"
+    assert (
+        classify_antiunitary_matrix(Tensor(data=m_kram4, dims=(s4, s4))).classification
+        == "kramers"
+    )
     v_k = kramers_canonical_basis(
         Tensor(data=torch.eye(4, dtype=torch.complex128), dims=(s4, s4)),
         Tensor(data=m_kram4, dims=(s4, s4)),
     )
-    assert float(torch.linalg.matrix_norm(m_kram4 @ v_k.data.conj() - v_k.data @ m_kram4_raw).item()) < 1e-13
-    assert float(torch.linalg.matrix_norm(v_k.data.mH @ v_k.data - torch.eye(4, dtype=torch.complex128)).item()) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                m_kram4 @ v_k.data.conj() - v_k.data @ m_kram4_raw
+            ).item()
+        )
+        < 1e-13
+    )
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                v_k.data.mH @ v_k.data - torch.eye(4, dtype=torch.complex128)
+            ).item()
+        )
+        < 1e-13
+    )
 
     with pytest.raises(ValueError, match="classification='kramers'"):
-        kramers_canonical_basis(w_id2, Tensor(data=torch.eye(2, dtype=torch.complex128), dims=(s2, s2)))
+        kramers_canonical_basis(
+            w_id2, Tensor(data=torch.eye(2, dtype=torch.complex128), dims=(s2, s2))
+        )
     with pytest.raises(ValueError, match="classification='kramers'"):
         kramers_canonical_basis(w_id2, Tensor(data=m_ns, dims=(s2, s2)))
-    m_kram3 = torch.tensor([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=torch.complex128)
+    m_kram3 = torch.tensor(
+        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=torch.complex128
+    )
     s3 = IndexSpace.linear(3)
     with pytest.raises(ValueError, match="classification='kramers'"):
-        kramers_canonical_basis(Tensor(data=torch.eye(3, dtype=torch.complex128), dims=(s3, s3)), Tensor(data=m_kram3, dims=(s3, s3)))
+        kramers_canonical_basis(
+            Tensor(data=torch.eye(3, dtype=torch.complex128), dims=(s3, s3)),
+            Tensor(data=m_kram3, dims=(s3, s3)),
+        )
     # Invariant 1D subspace of a Kramers operator cannot satisfy M M* = -I; check odd-dim guard directly
     w_odd = Tensor(data=torch.eye(4, dtype=torch.complex128)[:, :3], dims=(s4, s3))
     with pytest.raises(ValueError, match="invariant subspace"):
@@ -737,61 +873,96 @@ def test_memory_bounded_cache_and_chunk_parity(monkeypatch: pytest.MonkeyPatch) 
         items = value if isinstance(value, (list, tuple)) else (value,)
         for item in items:
             if isinstance(item, (np.ndarray, torch.Tensor)):
-                assert tuple(item.shape) != forbidden, f"Dense sewing cached in {attr_name}"
+                assert tuple(item.shape) != forbidden, (
+                    f"Dense sewing cached in {attr_name}"
+                )
 
-    h_t = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=61), dims=(k_space, orb, orb))
+    h_t = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=61), dims=(k_space, orb, orb)
+    )
     h_sym = bound.average_operator(h_t, hermitize=True, chunk_k=None)
     h_sym_c = bound.average_operator(h_t, hermitize=True, chunk_k=2)
-    assert float(torch.linalg.matrix_norm(h_sym.data - h_sym_c.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(h_sym.data - h_sym_c.data).amax().item()) < 1e-13
+    )
     assert bound.operator_residual(h_t, chunk_k=None) == pytest.approx(
         bound.operator_residual(h_t, chunk_k=2), abs=1e-13
     )
-    assert float(
-        torch.linalg.matrix_norm(
-            bound.apply_operator(h_t, 1, chunk_k=None).data
-            - bound.apply_operator(h_t, 1, chunk_k=2).data
-        ).amax().item()
-    ) < 1e-13
-    assert float(
-        torch.linalg.matrix_norm(
-            bound.pullback_operator(h_t, 1, chunk_k=None).data
-            - bound.pullback_operator(h_t, 1, chunk_k=2).data
-        ).amax().item()
-    ) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                bound.apply_operator(h_t, 1, chunk_k=None).data
+                - bound.apply_operator(h_t, 1, chunk_k=2).data
+            )
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                bound.pullback_operator(h_t, 1, chunk_k=None).data
+                - bound.pullback_operator(h_t, 1, chunk_k=2).data
+            )
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
 
     _ev, evec = torch.linalg.eigh(h_sym.data)
     w_t = Tensor(data=evec[:, :, :2], dims=(k_space, orb, IndexSpace.linear(2)))
-    assert float(
-        torch.linalg.matrix_norm(
-            bound.apply_frame(w_t, 1, chunk_k=None).data
-            - bound.apply_frame(w_t, 1, chunk_k=2).data
-        ).amax().item()
-    ) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                bound.apply_frame(w_t, 1, chunk_k=None).data
+                - bound.apply_frame(w_t, 1, chunk_k=2).data
+            )
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
     assert bound.subspace_residual(w_t, chunk_k=None) == pytest.approx(
         bound.subspace_residual(w_t, chunk_k=2), abs=1e-13
     )
-    assert projector_distance(
-        bound.average_subspace(w_t, chunk_k=None),
-        bound.average_subspace(w_t, chunk_k=2),
-        reduction="max",
-    ) < 1e-13
+    assert (
+        projector_distance(
+            bound.average_subspace(w_t, chunk_k=None),
+            bound.average_subspace(w_t, chunk_k=2),
+            reduction="max",
+        )
+        < 1e-13
+    )
 
-    sewing = [bound.induced_sewing(w_t, m, chunk_k=None) for m in range(bound.group.order)]
-    sewing_c = [bound.induced_sewing(w_t, m, chunk_k=2) for m in range(bound.group.order)]
+    sewing = [
+        bound.induced_sewing(w_t, m, chunk_k=None) for m in range(bound.group.order)
+    ]
+    sewing_c = [
+        bound.induced_sewing(w_t, m, chunk_k=2) for m in range(bound.group.order)
+    ]
     for s0, sc in zip(sewing, sewing_c, strict=True):
         assert float(torch.linalg.matrix_norm(s0.data - sc.data).amax().item()) < 1e-13
     assert bound.frame_residual(w_t, sewing, chunk_k=None) == pytest.approx(
         bound.frame_residual(w_t, sewing, chunk_k=2), abs=1e-13
     )
-    assert float(
-        torch.linalg.matrix_norm(
-            bound.average_frame(w_t, sewing, chunk_k=None).data
-            - bound.average_frame(w_t, sewing, chunk_k=2).data
-        ).amax().item()
-    ) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                bound.average_frame(w_t, sewing, chunk_k=None).data
+                - bound.average_frame(w_t, sewing, chunk_k=2).data
+            )
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
 
 
-def test_triangular_non_origin_fixpoint_and_rebase(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_triangular_non_origin_fixpoint_and_rebase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     basis = ImmutableDenseMatrix([[1, Rational(1, 2)], [0, sy.sqrt(3) / 2]])
     lat = Lattice(
@@ -816,17 +987,24 @@ def test_triangular_non_origin_fixpoint_and_rebase(monkeypatch: pytest.MonkeyPat
 
     # Non-origin C2 on triangular lattice: tau_dir = (I - (-I)) @ (1/2, 0)^T = (1, 0)^T.
     op_tc2 = placed_fp.operations[1]
-    assert sy.simplify(op_tc2.translation_in(lat) - ImmutableDenseMatrix([[1], [0]])) == sy.zeros(2, 1)
+    assert sy.simplify(
+        op_tc2.translation_in(lat) - ImmutableDenseMatrix([[1], [0]])
+    ) == sy.zeros(2, 1)
     # Round-trip rebase through Cartesian frame preserves exact non-orthogonal coordinates.
     op_cart = op_tc2.rebase(cart)
     op_back = op_cart.rebase(aff)
-    assert sy.simplify(op_back.translation_in(lat) - op_tc2.translation_in(lat)) == sy.zeros(2, 1)
+    assert sy.simplify(
+        op_back.translation_in(lat) - op_tc2.translation_in(lat)
+    ) == sy.zeros(2, 1)
     assert sy.simplify(
         op_back.direct_fractional_matrix(lat) - op_tc2.direct_fractional_matrix(lat)
     ) == sy.zeros(2, 2)
 
     placed_seitz = PlacedMagneticPointGroup.from_seitz(
-        [placed_fp.operations[0], op_back], center=center, lattice=lat, canonicalize=False
+        [placed_fp.operations[0], op_back],
+        center=center,
+        lattice=lat,
+        canonicalize=False,
     )
     bound = placed_seitz.bind(k_space, orb)
     assert bound.verify_twisted_cocycle() < 1e-13
@@ -843,7 +1021,9 @@ def test_type_iii_custom_tr_unitary_rejection(monkeypatch: pytest.MonkeyPatch) -
     )
     k_space = brillouin_zone(lat.dual)
     orb = _spinless_space(lat, ["A", "B"])
-    center = Offset(ImmutableDenseMatrix([[Rational(1, 4)], [0]]), AffineSpace(basis=lat.basis))
+    center = Offset(
+        ImmutableDenseMatrix([[Rational(1, 4)], [0]]), AffineSpace(basis=lat.basis)
+    )
     c2_pg = pointgroup("C2", plane="xy")
     mg_iii = MagneticPointGroup.type_iii([c2_pg.elements()[0]], c2_pg.elements()[1])
     assert mg_iii.group_type == "III"
@@ -881,7 +1061,8 @@ def test_real_float64_inputs_promote_to_complex_without_truncation(
     )
     # Use a C4 operation (complex SU(2) lift + Bloch phases).
     idx_c4 = next(
-        i for i, e in enumerate(bound.group.elements)
+        i
+        for i, e in enumerate(bound.group.elements)
         if not e.antiunitary and e.element.group_order() == 4
     )
     h_fwd = bound.apply_operator(h_real, idx_c4)
@@ -889,7 +1070,14 @@ def test_real_float64_inputs_promote_to_complex_without_truncation(
     assert float(h_fwd.data.imag.abs().max().item()) > 1e-2
     h_back = bound.pullback_operator(h_fwd, idx_c4)
     assert h_back.dtype == torch.complex128
-    assert float(torch.linalg.matrix_norm(h_back.data - h_real.data.to(torch.complex128)).amax().item()) < 1e-13
+    assert (
+        float(
+            torch.linalg.matrix_norm(h_back.data - h_real.data.to(torch.complex128))
+            .amax()
+            .item()
+        )
+        < 1e-13
+    )
 
     h_avg = bound.average_operator(h_real, hermitize=True)
     assert h_avg.dtype == torch.complex128
@@ -906,7 +1094,10 @@ def test_real_float64_inputs_promote_to_complex_without_truncation(
     assert d_ind.dtype == torch.complex128
 
     w_real_sub = Tensor(
-        data=torch.eye(orb.dim, dtype=torch.float64)[:, :2].unsqueeze(0).expand(k_space.dim, -1, -1).contiguous(),
+        data=torch.eye(orb.dim, dtype=torch.float64)[:, :2]
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .contiguous(),
         dims=(k_space, orb, IndexSpace.linear(2)),
     )
     w_avg_sub = bound.average_subspace(w_real_sub)
@@ -943,8 +1134,18 @@ def test_takagi_near_degenerate_rotated_phases() -> None:
     s_t = Tensor(data=s_raw, dims=(s2, s2))
     w_t = Tensor(data=torch.eye(2, dtype=torch.complex128), dims=(s2, s2))
     v_r = antiunitary_real_basis(w_t, s_t)
-    assert float(torch.linalg.matrix_norm(s_raw @ v_r.data.conj() - v_r.data).item()) < 1e-13
-    assert float(torch.linalg.matrix_norm(v_r.data.mH @ v_r.data - torch.eye(2, dtype=torch.complex128)).item()) < 1e-14
+    assert (
+        float(torch.linalg.matrix_norm(s_raw @ v_r.data.conj() - v_r.data).item())
+        < 1e-13
+    )
+    assert (
+        float(
+            torch.linalg.matrix_norm(
+                v_r.data.mH @ v_r.data - torch.eye(2, dtype=torch.complex128)
+            ).item()
+        )
+        < 1e-14
+    )
 
 
 def test_frame_sewing_symbolic_band_alignment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -953,15 +1154,24 @@ def test_frame_sewing_symbolic_band_alignment(monkeypatch: pytest.MonkeyPatch) -
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center).bind(
-        k_space, orb
+    bound = (
+        MagneticPointGroup.type_ii(pointgroup("C4", plane="xy"))
+        .fixpoint_at(center)
+        .bind(k_space, orb)
     )
 
     band_fwd = HilbertSpace.new([U1Basis.new(Spin.up), U1Basis.new(Spin.down)])
     band_rev = HilbertSpace.new([U1Basis.new(Spin.down), U1Basis.new(Spin.up)])
-    band_bad = HilbertSpace.new([U1Basis.new(lat.at("A"), Spin.up), U1Basis.new(lat.at("A"), Spin.down)])
+    band_bad = HilbertSpace.new(
+        [U1Basis.new(lat.at("A"), Spin.up), U1Basis.new(lat.at("A"), Spin.down)]
+    )
 
-    eye2 = torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).contiguous()
+    eye2 = (
+        torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .contiguous()
+    )
     w_sym = Tensor(data=eye2, dims=(k_space, orb, band_fwd))
     sewing = [bound.induced_sewing(w_sym, m) for m in range(bound.group.order)]
 
@@ -971,7 +1181,9 @@ def test_frame_sewing_symbolic_band_alignment(monkeypatch: pytest.MonkeyPatch) -
     assert bound.frame_residual(w_sym, sewing_rev) < 1e-13
     w_avg = bound.average_frame(w_sym, sewing_rev)
     assert float(projector_distance(w_avg, w_sym, reduction="max")) < 1e-13
-    assert float(torch.linalg.matrix_norm(w_avg.data - w_sym.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(w_avg.data - w_sym.data).amax().item()) < 1e-13
+    )
 
     # Mismatched row/col band space on a single sewing matrix still aligns cleanly.
     sewing_mixed = list(sewing)
@@ -987,7 +1199,9 @@ def test_frame_sewing_symbolic_band_alignment(monkeypatch: pytest.MonkeyPatch) -
         bound.frame_residual(w_bad_dim, sewing)
 
 
-def test_nonfinite_inputs_and_tolerances_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nonfinite_inputs_and_tolerances_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lat = _make_1d_chain(4, {"A": ImmutableDenseMatrix([[0]])})
     k_space = brillouin_zone(lat.dual)
@@ -1080,7 +1294,9 @@ def test_nonfinite_inputs_and_tolerances_rejected(monkeypatch: pytest.MonkeyPatc
             bound.polish_operator(h_ok, target_residual=bad_pos)
 
 
-def test_offset_free_orbital_space_translation_phases(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_offset_free_orbital_space_translation_phases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     # 1D Type I {E | 1} on offset-free spinful space (orbitals at cell origin).
     lat_1d = _make_1d_chain(4, {"A": ImmutableDenseMatrix([[0]])})
@@ -1089,7 +1305,9 @@ def test_offset_free_orbital_space_translation_phases(monkeypatch: pytest.Monkey
     aff_1d = AffineSpace(basis=lat_1d.basis)
     center_1d = Offset(ImmutableDenseMatrix([[0]]), aff_1d)
     op_shift = MagneticOpr(
-        PointGroupOpr.seitz(_id_1d_element(), Offset(ImmutableDenseMatrix([[1]]), aff_1d)),
+        PointGroupOpr.seitz(
+            _id_1d_element(), Offset(ImmutableDenseMatrix([[1]]), aff_1d)
+        ),
         antiunitary=False,
     )
     placed_1d = PlacedMagneticPointGroup.from_seitz(
@@ -1114,7 +1332,9 @@ def test_offset_free_orbital_space_translation_phases(monkeypatch: pytest.Monkey
         mg_c4.fixpoint_at(c4_center).bind(k_2d, orb_2d)
 
     # Non-origin C2 at (1/2, 1/2) has integer tau=(1, 1) -> accepted with full phase consistency.
-    c2_center = Offset(ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)]]), aff_2d)
+    c2_center = Offset(
+        ImmutableDenseMatrix([[Rational(1, 2)], [Rational(1, 2)]]), aff_2d
+    )
     mg_c2 = MagneticPointGroup.type_i(pointgroup("C2", plane="xy"))
     bound_c2 = mg_c2.fixpoint_at(c2_center).bind(k_2d, orb_2d)
     assert bound_c2.verify_twisted_cocycle() < 1e-14
@@ -1126,22 +1346,38 @@ def test_offset_free_orbital_space_translation_phases(monkeypatch: pytest.Monkey
     assert float(torch.linalg.matrix_norm(u_c2_ii - u_c2_ii[0:1]).amax().item()) > 1.0
 
 
-def test_zero_min_gap_and_min_sv_still_reject_degeneracy(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_zero_min_gap_and_min_sv_still_reject_degeneracy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lat = _make_1d_chain(4, {"A": ImmutableDenseMatrix([[0]])})
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix([[0]]), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii([_id_1d_element()]).fixpoint_at(center).bind(k_space, orb)
+    bound = (
+        MagneticPointGroup.type_ii([_id_1d_element()])
+        .fixpoint_at(center)
+        .bind(k_space, orb)
+    )
 
     # Rank-1 Kramers partner averages to 0.5 * I_2 (exact gap 0.0).
-    w_up = torch.tensor([[1.0], [0.0]], dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).contiguous()
+    w_up = (
+        torch.tensor([[1.0], [0.0]], dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .contiguous()
+    )
     w_kramers = Tensor(data=w_up, dims=(k_space, orb, IndexSpace.linear(1)))
     with pytest.raises(ValueError, match="gapless or ambiguous"):
         bound.average_subspace(w_kramers, min_gap=0.0)
 
     # 1j * W under antiunitary {E, T} averages identically to zero.
-    eye2 = torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).contiguous()
+    eye2 = (
+        torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .contiguous()
+    )
     w_sym = Tensor(data=eye2, dims=(k_space, orb, IndexSpace.linear(2)))
     sewing = [bound.induced_sewing(w_sym, m) for m in range(bound.group.order)]
     w_zero = Tensor(data=1j * eye2, dims=w_sym.dims)
@@ -1155,7 +1391,11 @@ def test_sewing_rejects_non_complex_dtype(monkeypatch: pytest.MonkeyPatch) -> No
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix([[0]]), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii([_id_1d_element()]).fixpoint_at(center).bind(k_space, orb)
+    bound = (
+        MagneticPointGroup.type_ii([_id_1d_element()])
+        .fixpoint_at(center)
+        .bind(k_space, orb)
+    )
 
     for bad_dtype in (torch.float64, torch.float32):
         with pytest.raises(ValueError, match="complex dtype"):
@@ -1175,9 +1415,13 @@ def test_resolve_idx_checks_seitz_translation(monkeypatch: pytest.MonkeyPatch) -
     id_el = c4_pg.elements()[0]
     bound = MagneticPointGroup.type_i(c4_pg).fixpoint_at(center).bind(k_space, orb)
 
-    op_exact = MagneticOpr(PointGroupOpr.seitz(id_el, Offset(ImmutableDenseMatrix.zeros(2, 1), aff)), False)
+    op_exact = MagneticOpr(
+        PointGroupOpr.seitz(id_el, Offset(ImmutableDenseMatrix.zeros(2, 1), aff)), False
+    )
     op_half = MagneticOpr(
-        PointGroupOpr.seitz(id_el, Offset(ImmutableDenseMatrix([[Rational(1, 2)], [0]]), aff)),
+        PointGroupOpr.seitz(
+            id_el, Offset(ImmutableDenseMatrix([[Rational(1, 2)], [0]]), aff)
+        ),
         False,
     )
     op_one = MagneticOpr(
@@ -1192,15 +1436,26 @@ def test_resolve_idx_checks_seitz_translation(monkeypatch: pytest.MonkeyPatch) -
             bound.sewing(op_wrong)
 
 
-def test_average_frame_check_rank_default_and_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_average_frame_check_rank_default_and_opt_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("QTEN_FORBID_MOMENTUM_MATERIALIZE", "1")
     lat = _make_1d_chain(4, {"A": ImmutableDenseMatrix([[0]])})
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix([[0]]), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii([_id_1d_element()]).fixpoint_at(center).bind(k_space, orb)
+    bound = (
+        MagneticPointGroup.type_ii([_id_1d_element()])
+        .fixpoint_at(center)
+        .bind(k_space, orb)
+    )
 
-    eye2 = torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1).contiguous()
+    eye2 = (
+        torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(k_space.dim, -1, -1)
+        .contiguous()
+    )
     w_sym = Tensor(data=eye2, dims=(k_space, orb, IndexSpace.linear(2)))
     sewing = [bound.induced_sewing(w_sym, m) for m in range(bound.group.order)]
     w_bad = Tensor(data=1j * eye2, dims=w_sym.dims)
@@ -1217,13 +1472,13 @@ def test_complex64_default_tolerance_roundtrip(monkeypatch: pytest.MonkeyPatch) 
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    placed = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center)
+    placed = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(
+        center
+    )
     bound = placed.bind(k_space, orb)
 
     # Complex64 orthonormal frame round-trip: induced_sewing -> validate / residual / average.
-    w_exact_mat = torch.tensor(
-        [[0.8, 0.6j], [0.6j, 0.8]], dtype=torch.complex64
-    )
+    w_exact_mat = torch.tensor([[0.8, 0.6j], [0.6j, 0.8]], dtype=torch.complex64)
     frames_c64 = [
         Tensor(
             data=w_exact_mat.unsqueeze(0).expand(k_space.dim, -1, -1).contiguous(),
@@ -1231,7 +1486,9 @@ def test_complex64_default_tolerance_roundtrip(monkeypatch: pytest.MonkeyPatch) 
         ),
         *[
             Tensor(
-                data=_rand_iso(k_space.dim, orb.dim, 2, seed=400 + s).to(torch.complex64),
+                data=_rand_iso(k_space.dim, orb.dim, 2, seed=400 + s).to(
+                    torch.complex64
+                ),
                 dims=(k_space, orb, IndexSpace.linear(2)),
             )
             for s in range(3)
@@ -1260,7 +1517,10 @@ def test_complex64_default_tolerance_roundtrip(monkeypatch: pytest.MonkeyPatch) 
     # Complex64 symmetric operator polish passes with default target_residual=None,
     # while explicit double-precision target_residual=1e-13 is strictly enforced.
     h_sym128 = bound.average_operator(
-        Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=410), dims=(k_space, orb, orb)),
+        Tensor(
+            data=_rand_hermitian(k_space.dim, orb.dim, seed=410),
+            dims=(k_space, orb, orb),
+        ),
         hermitize=True,
     )
     h_sym64 = Tensor(data=h_sym128.data.to(torch.complex64), dims=h_sym128.dims)
@@ -1289,7 +1549,11 @@ def test_wide_matrix_rejected_for_rank_and_orthonormalization(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix([[0]]), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_i([_id_1d_element()]).fixpoint_at(center).bind(k_space, orb)
+    bound = (
+        MagneticPointGroup.type_i([_id_1d_element()])
+        .fixpoint_at(center)
+        .bind(k_space, orb)
+    )
 
     band3 = IndexSpace.linear(3)
     w_wide_mat = torch.tensor(
@@ -1333,8 +1597,10 @@ def test_average_frame_orthonormalize_backward_at_degenerate_identity(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center).bind(
-        k_space, orb
+    bound = (
+        MagneticPointGroup.type_ii(pointgroup("C4", plane="xy"))
+        .fixpoint_at(center)
+        .bind(k_space, orb)
     )
 
     band = IndexSpace.linear(2)
@@ -1349,11 +1615,13 @@ def test_average_frame_orthonormalize_backward_at_degenerate_identity(
 
     rng = np.random.default_rng(420)
     target = torch.tensor(
-        rng.normal(size=(k_space.dim, 2, 2)) + 1j * rng.normal(size=(k_space.dim, 2, 2)),
+        rng.normal(size=(k_space.dim, 2, 2))
+        + 1j * rng.normal(size=(k_space.dim, 2, 2)),
         dtype=torch.complex128,
     )
     direction = torch.tensor(
-        rng.normal(size=(k_space.dim, 2, 2)) + 1j * rng.normal(size=(k_space.dim, 2, 2)),
+        rng.normal(size=(k_space.dim, 2, 2))
+        + 1j * rng.normal(size=(k_space.dim, 2, 2)),
         dtype=torch.complex128,
     )
 
@@ -1403,8 +1671,10 @@ def test_subnormal_and_huge_operator_residual_and_polish(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center).bind(
-        k_space, orb
+    bound = (
+        MagneticPointGroup.type_ii(pointgroup("C4", plane="xy"))
+        .fixpoint_at(center)
+        .bind(k_space, orb)
     )
 
     eye_k = (
@@ -1495,9 +1765,7 @@ def test_low_precision_large_rank_kramers_and_zero_rejection(
     kramers_block = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.float64)
     for rank in (16, 64, 128):
         space = IndexSpace.linear(rank)
-        m_kramers = torch.kron(
-            torch.eye(rank // 2, dtype=torch.float64), kramers_block
-        )
+        m_kramers = torch.kron(torch.eye(rank // 2, dtype=torch.float64), kramers_block)
         m_zero = torch.zeros((rank, rank), dtype=torch.float64)
 
         # bfloat16 defaults must refuse unreliable classification instead of mislabeling Kramers as real.
@@ -1547,7 +1815,10 @@ def test_low_precision_large_rank_kramers_and_zero_rejection(
         else:
             with pytest.raises(ValueError, match="Precision"):
                 classify_antiunitary_matrix(t_k_f16)
-            assert classify_antiunitary_matrix(t_k_f16, tol=0.1).classification == "kramers"
+            assert (
+                classify_antiunitary_matrix(t_k_f16, tol=0.1).classification
+                == "kramers"
+            )
             with pytest.raises(ValueError, match="not unitary"):
                 classify_antiunitary_matrix(t_z_f16, tol=0.1)
 
@@ -1566,7 +1837,11 @@ def test_low_precision_large_rank_kramers_and_zero_rejection(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix([[0]]), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_i([_id_1d_element()]).fixpoint_at(center).bind(k_space, orb)
+    bound = (
+        MagneticPointGroup.type_i([_id_1d_element()])
+        .fixpoint_at(center)
+        .bind(k_space, orb)
+    )
     band2 = IndexSpace.linear(2)
     zero_sew = [
         Tensor(
@@ -1594,8 +1869,10 @@ def test_conjugate_view_operator_residual_and_div_real_scalar(
     assert torch.allclose(res_sc, torch.tensor(1.0 - 2.0j, dtype=torch.complex128))
 
     mat = torch.tensor(
-        [[1e-310 + 2e-310j, 3e-310 - 1e-310j, -2e-310 + 4e-310j],
-         [5e-310 + 0.0j, -1e-310 + 3e-310j, 2e-310 - 2e-310j]],
+        [
+            [1e-310 + 2e-310j, 3e-310 - 1e-310j, -2e-310 + 4e-310j],
+            [5e-310 + 0.0j, -1e-310 + 3e-310j, 2e-310 - 2e-310j],
+        ],
         dtype=torch.complex128,
     )
     for view in (mat.conj(), mat.mH, mat[:, ::2].conj(), mat.conj().neg()):
@@ -1610,10 +1887,14 @@ def test_conjugate_view_operator_residual_and_div_real_scalar(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center).bind(
-        k_space, orb
+    bound = (
+        MagneticPointGroup.type_ii(pointgroup("C4", plane="xy"))
+        .fixpoint_at(center)
+        .bind(k_space, orb)
     )
-    h_raw = Tensor(data=_rand_hermitian(k_space.dim, orb.dim, seed=501), dims=(k_space, orb, orb))
+    h_raw = Tensor(
+        data=_rand_hermitian(k_space.dim, orb.dim, seed=501), dims=(k_space, orb, orb)
+    )
     h_conj_view = Tensor(data=h_raw.data.conj(), dims=h_raw.dims)
     assert h_conj_view.data.is_conj()
     res_conj = bound.operator_residual(h_conj_view)
@@ -1627,7 +1908,10 @@ def test_conjugate_view_operator_residual_and_div_real_scalar(
         .expand(k_space.dim, -1, -1)
         .contiguous()
     )
-    h_sym_conj = Tensor(data=(h_sym.data.real.to(torch.complex128) + 0.0j * eye_c).conj(), dims=h_sym.dims)
+    h_sym_conj = Tensor(
+        data=(h_sym.data.real.to(torch.complex128) + 0.0j * eye_c).conj(),
+        dims=h_sym.dims,
+    )
     assert h_sym_conj.data.is_conj()
     _ = bound.operator_residual(h_sym_conj)
     h_id_conj = Tensor(data=eye_c.conj(), dims=h_sym.dims)
@@ -1644,8 +1928,10 @@ def test_induced_sewing_gradient_continuity_at_identity(
     k_space = brillouin_zone(lat.dual)
     orb = _spinful_space(lat, ["A"])
     center = Offset(ImmutableDenseMatrix.zeros(2, 1), AffineSpace(basis=lat.basis))
-    bound = MagneticPointGroup.type_ii(pointgroup("C4", plane="xy")).fixpoint_at(center).bind(
-        k_space, orb
+    bound = (
+        MagneticPointGroup.type_ii(pointgroup("C4", plane="xy"))
+        .fixpoint_at(center)
+        .bind(k_space, orb)
     )
 
     band = IndexSpace.linear(2)
@@ -1668,12 +1954,16 @@ def test_induced_sewing_gradient_continuity_at_identity(
     eps = 1e-7
     with torch.no_grad():
         f_plus = float(
-            bound.induced_sewing(Tensor(data=(1.0 + eps) * eye2, dims=(k_space, orb, band)), 0)
+            bound.induced_sewing(
+                Tensor(data=(1.0 + eps) * eye2, dims=(k_space, orb, band)), 0
+            )
             .data[0, 0, 0]
             .real.item()
         )
         f_minus = float(
-            bound.induced_sewing(Tensor(data=(1.0 - eps) * eye2, dims=(k_space, orb, band)), 0)
+            bound.induced_sewing(
+                Tensor(data=(1.0 - eps) * eye2, dims=(k_space, orb, band)), 0
+            )
             .data[0, 0, 0]
             .real.item()
         )
@@ -1683,14 +1973,18 @@ def test_induced_sewing_gradient_continuity_at_identity(
     # Non-radial complex perturbation on nontrivial C4 element matches central finite differences.
     rng = np.random.default_rng(515)
     target = torch.tensor(
-        rng.normal(size=(k_space.dim, 2, 2)) + 1j * rng.normal(size=(k_space.dim, 2, 2)),
+        rng.normal(size=(k_space.dim, 2, 2))
+        + 1j * rng.normal(size=(k_space.dim, 2, 2)),
         dtype=torch.complex128,
     )
     direction_raw = torch.tensor(
-        rng.normal(size=(k_space.dim, 2, 2)) + 1j * rng.normal(size=(k_space.dim, 2, 2)),
+        rng.normal(size=(k_space.dim, 2, 2))
+        + 1j * rng.normal(size=(k_space.dim, 2, 2)),
         dtype=torch.complex128,
     )
-    direction = direction_raw / float(torch.linalg.matrix_norm(direction_raw).amax().item())
+    direction = direction_raw / float(
+        torch.linalg.matrix_norm(direction_raw).amax().item()
+    )
     w_param = eye2.clone().detach().requires_grad_(True)
     d_c4 = bound.induced_sewing(Tensor(data=w_param, dims=(k_space, orb, band)), 1)
     loss = (target.conj() * d_c4.data).real.sum()

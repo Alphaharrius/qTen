@@ -36,7 +36,9 @@ def _two_orbital_spaces():
 
 
 @pytest.mark.parametrize("scalar", [1.0, -2.5, 0.5 + 1.25j])
-def test_scalar_identity_shifts_are_basis_permutation_covariant(scalar: complex) -> None:
+def test_scalar_identity_shifts_are_basis_permutation_covariant(
+    scalar: complex,
+) -> None:
     _lat, ha, hb = _two_orbital_spaces()
     raw = torch.tensor([[1.2, 0.3], [0.3, -0.7]], dtype=torch.complex128)
     h_ref = Tensor(data=raw, dims=(ha, ha))
@@ -83,7 +85,9 @@ def test_tensor_scalar_division_subnormals_exactness_and_autograd() -> None:
     t_real = Tensor(data=torch.tensor([0.0, tiny], dtype=torch.float64), dims=(idx2,))
     q_real = t_real / tiny
     assert torch.isfinite(q_real.data).all()
-    assert torch.allclose(q_real.data, torch.tensor([0.0, 1.0], dtype=torch.float64), atol=0.0)
+    assert torch.allclose(
+        q_real.data, torch.tensor([0.0, 1.0], dtype=torch.float64), atol=0.0
+    )
 
     t_cplx = Tensor(
         data=torch.tensor([0.0 + 0.0j, tiny + 0.0j], dtype=torch.complex128),
@@ -92,7 +96,9 @@ def test_tensor_scalar_division_subnormals_exactness_and_autograd() -> None:
     q_cplx = t_cplx / tiny
     assert torch.isfinite(q_cplx.data).all()
     assert torch.allclose(
-        q_cplx.data, torch.tensor([0.0 + 0.0j, 1.0 + 0.0j], dtype=torch.complex128), atol=0.0
+        q_cplx.data,
+        torch.tensor([0.0 + 0.0j, 1.0 + 0.0j], dtype=torch.complex128),
+        atol=0.0,
     )
 
     q_cplx_div = t_real / complex(tiny, tiny)
@@ -103,7 +109,9 @@ def test_tensor_scalar_division_subnormals_exactness_and_autograd() -> None:
         atol=1e-14,
     )
 
-    t_49 = Tensor(data=torch.tensor([49.0], dtype=torch.float64), dims=(IndexSpace.linear(1),))
+    t_49 = Tensor(
+        data=torch.tensor([49.0], dtype=torch.float64), dims=(IndexSpace.linear(1),)
+    )
     assert float((t_49 / 49.0).data[0].item()) == 1.0
 
     with pytest.raises(ZeroDivisionError):
@@ -134,7 +142,9 @@ def test_momentum_block_tensor_subtype_preserved_under_scalar_ops() -> None:
     assert isinstance(scaled, MomentumBlockTensor)
     assert isinstance(divided, MomentumBlockTensor)
     aligned = divided.align(2, ha)
-    expected = torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1)
+    expected = (
+        torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(k_space.dim, -1, -1)
+    )
     assert torch.allclose(aligned.data, expected, atol=1e-14)
 
 
@@ -149,7 +159,9 @@ def test_matrix_exp_row_col_permutation_and_unitarity_invariants() -> None:
     u_perm = matrix_exp((-1j) * h_perm).align(0, ha).align(1, ha)
     assert torch.allclose(u_perm.data, u_ref.data, atol=1e-13)
     assert torch.allclose(
-        (u_perm.h(-2, -1) @ u_perm).data, torch.eye(2, dtype=torch.complex128), atol=1e-13
+        (u_perm.h(-2, -1) @ u_perm).data,
+        torch.eye(2, dtype=torch.complex128),
+        atol=1e-13,
     )
     exp_pos = matrix_exp(h_perm)
     exp_neg = matrix_exp(-h_perm)
@@ -159,7 +171,9 @@ def test_matrix_exp_row_col_permutation_and_unitarity_invariants() -> None:
 
 def test_hilbert_space_rejects_duplicate_physical_rays() -> None:
     with pytest.raises(ValueError, match="unique physical rays"):
-        HilbertSpace.new([U1Basis(sy.Integer(1), ("a",)), U1Basis(sy.Integer(-1), ("a",))])
+        HilbertSpace.new(
+            [U1Basis(sy.Integer(1), ("a",)), U1Basis(sy.Integer(-1), ("a",))]
+        )
 
 
 @pytest.mark.parametrize(
@@ -231,7 +245,9 @@ def test_u1_phase_contract_across_eye_scalar_align_and_matmul(
     )
     m_ab = m_aa.align(1, hb)
     assert torch.allclose(
-        m_ab.align(1, ha).data.to(torch.complex128), m_aa.data.to(torch.complex128), atol=1e-13
+        m_ab.align(1, ha).data.to(torch.complex128),
+        m_aa.data.to(torch.complex128),
+        atol=1e-13,
     )
     # (M.align(1, hb)).h == (M.h).align(0, hb)
     assert torch.allclose(

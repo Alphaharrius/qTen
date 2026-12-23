@@ -11,7 +11,12 @@ from sympy import ImmutableDenseMatrix, Rational
 import torch
 
 from qten.bands.sampling import upsample
-from qten.bands.transform import MomentumBlockTensor, bandfold, bandunfold, get_band_transform
+from qten.bands.transform import (
+    MomentumBlockTensor,
+    bandfold,
+    bandunfold,
+    get_band_transform,
+)
 from qten.geometries import (
     AffineSpace,
     BasisTransform,
@@ -23,7 +28,12 @@ from qten.geometries import (
 from qten.geometries.fourier import fourier_restrict_columns, fourier_sandwich
 from qten.linalg.tensors import Tensor
 from qten.phys.spin import Spin
-from qten.pointgroups import PointGroupBasis, PointGroupElement, PointGroupOpr, pointgroup
+from qten.pointgroups import (
+    PointGroupBasis,
+    PointGroupElement,
+    PointGroupOpr,
+    pointgroup,
+)
 from qten.symbolics import (
     HilbertSpace,
     IndexSpace,
@@ -46,7 +56,14 @@ def test_spinless_bloch_transform_off_grid_inversion_phase() -> None:
     space = HilbertSpace.new([U1Basis.new(lat.at("A")), U1Basis.new(lat.at("B"))])
     k_off = MomentumSpace(
         structure=OrderedDict(
-            [(Momentum(rep=ImmutableDenseMatrix([[Rational(1, 4)]]), space=lat.dual), 0)]
+            [
+                (
+                    Momentum(
+                        rep=ImmutableDenseMatrix([[Rational(1, 4)]]), space=lat.dual
+                    ),
+                    0,
+                )
+            ]
         )
     )
     x = sy.Symbol("x")
@@ -81,7 +98,9 @@ def test_spinless_bloch_transform_supports_2d_multidim_point_group_basis() -> No
     py = PointGroupBasis(
         expr=y, axes=(x, y), order=1, rep=ImmutableDenseMatrix([[0], [1]])
     )
-    space = HilbertSpace.new([U1Basis.new(lat.at("A"), px), U1Basis.new(lat.at("A"), py)])
+    space = HilbertSpace.new(
+        [U1Basis.new(lat.at("A"), px), U1Basis.new(lat.at("A"), py)]
+    )
     k_space = brillouin_zone(lat.dual)
     transform = get_band_transform(c3_opr, k_space, space)
     # Must be unitary at every k and satisfy D(C3)^3 = I at Gamma
@@ -151,7 +170,9 @@ def test_fourier_real_complex_closure_and_basis_permutation_covariance() -> None
     # fourier_sandwich row/col permutation covariance
     h_data = torch.zeros((k_space.dim, 2, 2), dtype=torch.complex128)
     for idx in range(k_space.dim):
-        h_data[idx] = torch.tensor([[1.0 + idx, 0.5], [0.5, -1.0]], dtype=torch.complex128)
+        h_data[idx] = torch.tensor(
+            [[1.0 + idx, 0.5], [0.5, -1.0]], dtype=torch.complex128
+        )
     h = Tensor(data=h_data, dims=(k_space, orb, orb))
     f0 = fourier_sandwich(h, region)
     f1 = fourier_sandwich(h.align(2, orb_swap), region)
@@ -213,9 +234,13 @@ def test_lazy_momentum_block_tensor_sliced_shuffled_and_repeated_contraction(
         unit_cell={"A": ImmutableDenseMatrix([[0], [0]])},
     )
     k_full = brillouin_zone(lat.dual)
-    orb = HilbertSpace.new([U1Basis.new(lat.at("A"), ("m", 0)), U1Basis.new(lat.at("A"), ("m", 1))])
+    orb = HilbertSpace.new(
+        [U1Basis.new(lat.at("A"), ("m", 0)), U1Basis.new(lat.at("A"), ("m", 1))]
+    )
     idx_all = np.arange(k_full.dim, dtype=np.int32)
-    mb_space_full = MomentumBlockSpace.from_indexed_pairs(k_full, k_full, idx_all, idx_all)
+    mb_space_full = MomentumBlockSpace.from_indexed_pairs(
+        k_full, k_full, idx_all, idx_all
+    )
     rng = torch.Generator().manual_seed(7)
     mb_data = torch.randn((k_full.dim, 2, 2), generator=rng, dtype=torch.float64).to(
         torch.complex128
@@ -225,7 +250,9 @@ def test_lazy_momentum_block_tensor_sliced_shuffled_and_repeated_contraction(
     # Sliced lazy MomentumBlockTensor contracted with subset MomentumSpace (shuffled order)
     mb_slice = mb_full[:2]
     k_sub_shuf = k_full[[1, 0]]
-    t_sub_data = torch.randn((2, 2, 2), generator=rng, dtype=torch.float64).to(torch.complex128)
+    t_sub_data = torch.randn((2, 2, 2), generator=rng, dtype=torch.float64).to(
+        torch.complex128
+    )
     t_sub = Tensor(data=t_sub_data, dims=(k_sub_shuf, orb, orb))
 
     left_prod = mb_slice @ t_sub
@@ -242,9 +269,14 @@ def test_lazy_momentum_block_tensor_sliced_shuffled_and_repeated_contraction(
 
     # Repeated momentum references in a lazy block space
     mb_rep_space = MomentumBlockSpace.from_indexed_pairs(
-        k_full, k_full, np.array([1, 0, 1], dtype=np.int32), np.array([0, 1, 1], dtype=np.int32)
+        k_full,
+        k_full,
+        np.array([1, 0, 1], dtype=np.int32),
+        np.array([0, 1, 1], dtype=np.int32),
     )
-    mb_rep_data = torch.randn((3, 2, 2), generator=rng, dtype=torch.float64).to(torch.complex128)
+    mb_rep_data = torch.randn((3, 2, 2), generator=rng, dtype=torch.float64).to(
+        torch.complex128
+    )
     mb_rep = MomentumBlockTensor(data=mb_rep_data, dims=(mb_rep_space, orb, orb))
     rep_left = mb_rep @ t_sub
     rep_right = t_sub @ mb_rep

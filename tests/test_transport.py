@@ -34,9 +34,7 @@ from qten.symbolics.state_space import (
 )
 
 
-def _random_isometry(
-    n_k: int, n_row: int, n_col: int, seed: int
-) -> torch.Tensor:
+def _random_isometry(n_k: int, n_row: int, n_col: int, seed: int) -> torch.Tensor:
     rng = np.random.default_rng(seed)
     raw = rng.normal(size=(n_k, n_row, n_col)) + 1j * rng.normal(
         size=(n_k, n_row, n_col)
@@ -65,9 +63,7 @@ def _square_setup(
         for idx in range(len(sublattice))
     ]
     orbs = HilbertSpace.new(basis_states)
-    pos = np.array(
-        [[float(rx), float(ry)] for rx, ry in sublattice], dtype=np.float64
-    )
+    pos = np.array([[float(rx), float(ry)] for rx, ry in sublattice], dtype=np.float64)
     return lat, k_space, orbs, pos
 
 
@@ -183,9 +179,7 @@ def test_multiplicative_log_norm_bound_and_mutation_invalidation(
     space_6 = IndexSpace.linear(6)
     space_4 = IndexSpace.linear(4)
     space_2 = IndexSpace.linear(2)
-    emb6 = OrbitalEmbedding(
-        np.arange(12, dtype=np.float64).reshape(6, 2) * 0.1
-    )
+    emb6 = OrbitalEmbedding(np.arange(12, dtype=np.float64).reshape(6, 2) * 0.1)
 
     w1_data = _random_isometry(k_space.dim, 6, 4, seed=11)
     w2_data = _random_isometry(k_space.dim, 4, 2, seed=12)
@@ -260,10 +254,15 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
     b_per = PeriodicTransport().bind(k_space, orbs)
 
     # Periodic grid neighbor map along +e_x (includes BZ-boundary wrapping)
-    grid = np.rint(frac_k * np.array(shape, dtype=float)).astype(np.int64) % np.array(shape)
+    grid = np.rint(frac_k * np.array(shape, dtype=float)).astype(np.int64) % np.array(
+        shape
+    )
     lookup = {tuple(int(v) for v in row): i for i, row in enumerate(grid)}
     dst_x = np.array(
-        [lookup[tuple(int(v) for v in (pt + np.array([1, 0])) % np.array(shape))] for pt in grid],
+        [
+            lookup[tuple(int(v) for v in (pt + np.array([1, 0])) % np.array(shape))]
+            for pt in grid
+        ],
         dtype=np.int64,
     )
     src_t = torch.arange(n_k, dtype=torch.long)
@@ -279,7 +278,10 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
             U1Basis.new(
                 Offset(
                     ImmutableDenseMatrix(
-                        [sy.Rational(str(pos_shifted[i, 0])), sy.Rational(str(pos_shifted[i, 1]))]
+                        [
+                            sy.Rational(str(pos_shifted[i, 0])),
+                            sy.Rational(str(pos_shifted[i, 1])),
+                        ]
                     ),
                     aff,
                 ),
@@ -288,13 +290,17 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
             for i in range(n_orb)
         ]
     )
-    emb_aff_shifted = OrbitalEmbedding.from_space(orbs_aff_shifted, wrap_to_unit_cell=False)
+    emb_aff_shifted = OrbitalEmbedding.from_space(
+        orbs_aff_shifted, wrap_to_unit_cell=False
+    )
     assert np.allclose(emb_aff_shifted.positions, pos_shifted, atol=1e-14)
     # Phase transformation U'(k) = diag(exp(+i k · R)) U(k)
     rel_phase = np.exp(1j * (k_cart @ shifts_int.T))  # (n_k, n_orb)
     u_shifted = torch.from_numpy(rel_phase).unsqueeze(-1) * u_raw
 
-    m_orig = b_emb.overlap(u_raw, u_raw[dst_t], b_step_x, src_indices=src_t, dst_indices=dst_t)
+    m_orig = b_emb.overlap(
+        u_raw, u_raw[dst_t], b_step_x, src_indices=src_t, dst_indices=dst_t
+    )
     m_shift = emb_aff_shifted.bind(k_space, orbs_aff_shifted).overlap(
         u_shifted, u_shifted[dst_t], b_step_x, src_indices=src_t, dst_indices=dst_t
     )
@@ -307,8 +313,10 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
     # Also test supercell-wrapped Offset on a finite Lattice (period = 4)
     shifts_sc = np.array([[4.0, 0.0], [0.0, -4.0], [4.0, 4.0], [-4.0, 4.0]])
     u_sc = torch.from_numpy(np.exp(1j * (k_cart @ shifts_sc.T))).unsqueeze(-1) * u_raw
-    m_sc = OrbitalEmbedding(pos + shifts_sc, orbital_space=orbs).bind(k_space, orbs).overlap(
-        u_sc, u_sc[dst_t], b_step_x
+    m_sc = (
+        OrbitalEmbedding(pos + shifts_sc, orbital_space=orbs)
+        .bind(k_space, orbs)
+        .overlap(u_sc, u_sc[dst_t], b_step_x)
     )
     assert torch.allclose(m_sc, m_orig, atol=1e-14, rtol=0.0)
 
@@ -316,7 +324,9 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
     v_k = torch.from_numpy(np.exp(1j * (k_cart @ pos.T)))  # V(k)
     u_type1 = v_k.conj().unsqueeze(-1) * u_raw  # |u_k> = V(k)^H U(k)
     g_vecs = (k_cart + b_step_x[None, :]) - k_cart[dst_x]  # G = k_0 + b - k_1
-    boundary_phase = torch.from_numpy(np.exp(-1j * np.sum(g_vecs[:, None, :] * pos[None, :, :], axis=-1)))
+    boundary_phase = torch.from_numpy(
+        np.exp(-1j * np.sum(g_vecs[:, None, :] * pos[None, :, :], axis=-1))
+    )
     m_type1 = torch.matmul(u_type1.mH, boundary_phase.unsqueeze(-1) * u_type1[dst_t])
     assert torch.allclose(m_orig, m_type1, atol=1e-14, rtol=0.0)
 
@@ -336,8 +346,10 @@ def test_orbital_embedding_relabeling_boundary_origin_gauge_and_reciprocity(
 
     # 3. Origin translation r -> r + c multiplies M(k, b) by exp(-i b · c)
     origin_shift = np.array([0.7, -1.3])
-    m_origin = OrbitalEmbedding(pos + origin_shift).bind(k_space, orbs).overlap(
-        u_raw, u_raw[dst_t], b_step_x
+    m_origin = (
+        OrbitalEmbedding(pos + origin_shift)
+        .bind(k_space, orbs)
+        .overlap(u_raw, u_raw[dst_t], b_step_x)
     )
     expected_factor = np.exp(-1j * float(b_step_x @ origin_shift))
     assert torch.allclose(m_origin, expected_factor * m_orig, atol=1e-14, rtol=0.0)
@@ -386,7 +398,9 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
     w_rot_t = Tensor(data=w_rot, dims=(k1, orb2, idx1))
     u1 = torch.ones((k1.dim, 1, 1), dtype=torch.float64)
     dk = 2.0 * math.pi / 16.0
-    dst1 = torch.tensor((np.rint(frac1 * 16).astype(np.int64) + 1) % 16, dtype=torch.long)
+    dst1 = torch.tensor(
+        (np.rint(frac1 * 16).astype(np.int64) + 1) % 16, dtype=torch.long
+    )
     grid_order = np.argsort(frac1)
     src_a = torch.tensor(grid_order, dtype=torch.long)
     dst_a = torch.tensor(np.roll(grid_order, -1), dtype=torch.long)
@@ -452,12 +466,16 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
     assert torch.allclose(t_rev, t_mat.mH, atol=1e-13, rtol=0.0)
 
     # apply_left & transport_operator match explicit link_matrix
-    applied_got = b43.apply_left(u32[dst_i], b_vec, src_indices=src_i, dst_indices=dst_i)
+    applied_got = b43.apply_left(
+        u32[dst_i], b_vec, src_indices=src_i, dst_indices=dst_i
+    )
     applied_ref = torch.matmul(t_mat, u32[dst_i])
     assert torch.allclose(applied_got, applied_ref, atol=1e-13, rtol=0.0)
 
     p3 = torch.matmul(u32, u32.mH)
-    op_got = b43.transport_operator(p3[dst_i], b_vec, src_indices=src_i, dst_indices=dst_i)
+    op_got = b43.transport_operator(
+        p3[dst_i], b_vec, src_indices=src_i, dst_indices=dst_i
+    )
     op_ref = torch.matmul(torch.matmul(t_mat, p3[dst_i]), t_mat.mH)
     assert torch.allclose(op_got, op_ref, atol=1e-13, rtol=0.0)
 
@@ -466,7 +484,9 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
     try:
         k_elems = list(k_space.elements())
         perm_k = np.array([2, 0, 3, 1], dtype=np.int64)
-        k_shuf = MomentumSpace(OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k)))
+        k_shuf = MomentumSpace(
+            OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k))
+        )
     finally:
         os.environ["QTEN_FORBID_MOMENTUM_MATERIALIZE"] = "1"
     s3_h = HilbertSpace.new([U1Basis.new(("c", i)) for i in range(3)])
@@ -499,7 +519,9 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
         ov = b_emb4.overlap(u[src_i], u[dst_i], b_vec)
         return (ov.real.square() + ov.imag.square()).sum()
 
-    assert torch.autograd.gradcheck(_fn_emb, (_random_isometry(n_k, 4, 2, seed=53).requires_grad_(True),))
+    assert torch.autograd.gradcheck(
+        _fn_emb, (_random_isometry(n_k, 4, 2, seed=53).requires_grad_(True),)
+    )
 
     def _fn_proj(u: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
         t_p = ProjectedTransport(
@@ -526,7 +548,9 @@ def test_projected_transport_contractive_nesting_alignment_and_autograd(
         return (p_in[src_i].conj() * op_t).real.sum()
 
     p_g = (u_g.detach() @ u_g.detach().mH).requires_grad_(True)
-    assert torch.autograd.gradcheck(_fn_proj_op, (p_g, w_g.detach().clone().requires_grad_(True)))
+    assert torch.autograd.gradcheck(
+        _fn_proj_op, (p_g, w_g.detach().clone().requires_grad_(True))
+    )
 
 
 def test_high_level_gather_dtypes_inference_and_chunk_convert(
@@ -546,7 +570,9 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
         [lookup2[((int(row[0]) + 1) % 2, int(row[1]))] for row in grid2],
         dtype=torch.long,
     )
-    b_nz = np.array([math.pi, 0.0])  # matches +1/2 shift along axis 0: k_dst = k_src + b (mod G)
+    b_nz = np.array(
+        [math.pi, 0.0]
+    )  # matches +1/2 shift along axis 0: k_dst = k_src + b (mod G)
     b_wrong = np.array([0.0, math.pi])
     b_zero = np.array([0.0, 0.0])
 
@@ -563,15 +589,27 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     for tr in (PeriodicTransport(), emb, p_proj):
         if isinstance(tr, ProjectedTransport):
             ov_got = tr.overlap(
-                Tensor(data=torch.ones((n_k, 1, 1), dtype=torch.complex128), dims=(k_space, idx1, idx1)),
-                Tensor(data=torch.ones((n_k, 1, 1), dtype=torch.complex128), dims=(k_space, idx1, idx1)),
+                Tensor(
+                    data=torch.ones((n_k, 1, 1), dtype=torch.complex128),
+                    dims=(k_space, idx1, idx1),
+                ),
+                Tensor(
+                    data=torch.ones((n_k, 1, 1), dtype=torch.complex128),
+                    dims=(k_space, idx1, idx1),
+                ),
                 b_nz,
                 src_indices=src,
                 dst_indices=dst,
             )
             ov_dst_only = tr.overlap(
-                Tensor(data=torch.ones((n_k, 1, 1), dtype=torch.complex128), dims=(k_space, idx1, idx1)),
-                Tensor(data=torch.ones((n_k, 1, 1), dtype=torch.complex128), dims=(k_space, idx1, idx1)),
+                Tensor(
+                    data=torch.ones((n_k, 1, 1), dtype=torch.complex128),
+                    dims=(k_space, idx1, idx1),
+                ),
+                Tensor(
+                    data=torch.ones((n_k, 1, 1), dtype=torch.complex128),
+                    dims=(k_space, idx1, idx1),
+                ),
                 b_nz,
                 dst_indices=dst,
             )
@@ -587,15 +625,19 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     ov_dir = emb.overlap(u_rand_t, u_rand_t, b_nz, src_indices=src, dst_indices=dst)
     phase_x = torch.from_numpy(np.exp(-1j * (b_nz @ pos.T))).view(1, 2, 1)
     ov_dir_ref = torch.matmul(u_rand[src].mH, phase_x * u_rand[dst])
-    ov_dir_wrong = emb.overlap(u_rand_t, u_rand_t, b_wrong, src_indices=src, dst_indices=dst)
+    ov_dir_wrong = emb.overlap(
+        u_rand_t, u_rand_t, b_wrong, src_indices=src, dst_indices=dst
+    )
     assert torch.allclose(ov_dir, ov_dir_ref, atol=1e-14, rtol=0.0)
     assert float((ov_dir - ov_dir_wrong).abs().amax().item()) > 1e-2
 
     # Precision-lowering cast invalidates bound log_norm_bound & norm_slack
     angle = 0.43
-    w_exact = torch.tensor(
-        [[math.cos(angle)], [math.sin(angle)]], dtype=torch.float64
-    ).expand(n_k, -1, -1).clone()
+    w_exact = (
+        torch.tensor([[math.cos(angle)], [math.sin(angle)]], dtype=torch.float64)
+        .expand(n_k, -1, -1)
+        .clone()
+    )
     t_exact = ProjectedTransport(
         Tensor(data=w_exact, dims=(k_space, orbs, idx1)),
         parent=PeriodicTransport(),
@@ -618,18 +660,25 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     assert lm_override.dtype == torch.float16
     assert b_c128.log_norm_bound_for(lm_override.dtype) is None
     t_nested_exact = ProjectedTransport(
-        Tensor(data=torch.ones((n_k, 1, 1), dtype=torch.float64), dims=(k_space, idx1, idx1)),
+        Tensor(
+            data=torch.ones((n_k, 1, 1), dtype=torch.float64),
+            dims=(k_space, idx1, idx1),
+        ),
         parent=t_exact,
         orthonormality_tol=1e-6,
     )
-    assert t_nested_exact.bind(k_space, idx1, dtype=torch.float16).log_norm_bound is None
+    assert (
+        t_nested_exact.bind(k_space, idx1, dtype=torch.float16).log_norm_bound is None
+    )
     nested_c128 = t_nested_exact.bind(k_space, idx1, dtype=torch.complex128)
     assert nested_c128.log_norm_bound_for(torch.float16) is None
     assert nested_c128.norm_slack_for(torch.float16) is None
     assert nested_c128.log_norm_bound_for(torch.complex128) == pytest.approx(
         2.0 * math.log1p(1e-6), rel=1e-15
     )
-    assert PeriodicTransport().bind(k_space, orbs).log_norm_bound_for(torch.float16) == 0.0
+    assert (
+        PeriodicTransport().bind(k_space, orbs).log_norm_bound_for(torch.float16) == 0.0
+    )
     assert emb.bind(k_space, orbs).norm_slack_for(torch.complex64) == 0.0
 
     # Permuted right MomentumSpace at b=0 must align before overlap
@@ -637,7 +686,9 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     try:
         k_elems = list(k_space.elements())
         perm_k = np.array([1, 0, 3, 2], dtype=np.int64)
-        k_shuf = MomentumSpace(OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k)))
+        k_shuf = MomentumSpace(
+            OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k))
+        )
     finally:
         os.environ["QTEN_FORBID_MOMENTUM_MATERIALIZE"] = "1"
     u_shuf = Tensor(data=u_alt[perm_k].clone(), dims=(k_shuf, orbs, idx1))
@@ -645,9 +696,13 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     assert torch.allclose(ov_shuf, torch.ones_like(ov_shuf), atol=1e-14)
 
     # High-level apply_left and transport_operator gather dst_indices
-    app_got = PeriodicTransport().apply_left(u_t, b_nz, src_indices=src, dst_indices=dst)
+    app_got = PeriodicTransport().apply_left(
+        u_t, b_nz, src_indices=src, dst_indices=dst
+    )
     assert torch.allclose(app_got, u_alt[dst], atol=1e-14)
-    op_got = PeriodicTransport().transport_operator(p_t, b_nz, src_indices=src, dst_indices=dst)
+    op_got = PeriodicTransport().transport_operator(
+        p_t, b_nz, src_indices=src, dst_indices=dst
+    )
     assert torch.allclose(op_got, p_t.data[dst], atol=1e-14)
 
     # Nonzero b without endpoints must raise in high-level APIs and ProjectedTransport bound APIs
@@ -724,7 +779,9 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     app_mix = b_mix.apply_left(u_32[dst], b_nz, src_indices=src, dst_indices=dst)
     assert app_mix.dtype == torch.float64
     lifted_64 = torch.matmul(q_p, q_c_32.to(torch.float64))
-    ref_app = torch.matmul(lifted_64[src].mH, torch.matmul(lifted_64[dst], u_32[dst].to(torch.float64)))
+    ref_app = torch.matmul(
+        lifted_64[src].mH, torch.matmul(lifted_64[dst], u_32[dst].to(torch.float64))
+    )
     assert torch.allclose(app_mix, ref_app, atol=1e-6, rtol=0.0)
     p_32 = torch.matmul(u_32, u_32.mH)
     op_mix = b_mix.transport_operator(p_32[dst], b_nz, src_indices=src, dst_indices=dst)
@@ -770,7 +827,11 @@ def test_high_level_gather_dtypes_inference_and_chunk_convert(
     seen_shapes: list[tuple[int, ...]] = []
 
     def _spy_to(self: torch.Tensor, *args: object, **kwargs: object) -> torch.Tensor:
-        if self.dtype == torch.complex64 and self.ndim == 3 and self.shape[1:] == (4, 2):
+        if (
+            self.dtype == torch.complex64
+            and self.ndim == 3
+            and self.shape[1:] == (4, 2)
+        ):
             seen_shapes.append(tuple(int(s) for s in self.shape))
         return orig_to(self, *args, **kwargs)  # type: ignore[call-overload]
 

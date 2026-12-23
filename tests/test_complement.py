@@ -96,7 +96,10 @@ def test_full_and_ambient_complement_identities() -> None:
     assert st["max_projector_spectral_error"] < 1e-13
     assert st["max_output_orthonormality_error"] < 1e-13
     assert st["max_output_cross_error"] < 1e-13
-    assert st["max_cast_output_orthonormality_error"] == st["max_output_orthonormality_error"]
+    assert (
+        st["max_cast_output_orthonormality_error"]
+        == st["max_output_orthonormality_error"]
+    )
     assert st["min_probe_gram_eig"] is None
 
     # Ambient complement: 9x6 ambient containing 9x3 frame -> 9x3 complement.
@@ -134,7 +137,15 @@ def test_probe_success_full_fallback_mixed_batch_and_ambient_projection() -> Non
     q_probe = orthogonal_complement(frm, probe=prb_good, stats=st_ok)
     q_eigh = orthogonal_complement(frm, method="eigh")
     _assert_complement_contract(q_probe.data, frm.data)
-    assert float((q_probe.data @ q_probe.data.mH - q_eigh.data @ q_eigh.data.mH).abs().amax().item()) < 1e-12
+    assert (
+        float(
+            (q_probe.data @ q_probe.data.mH - q_eigh.data @ q_eigh.data.mH)
+            .abs()
+            .amax()
+            .item()
+        )
+        < 1e-12
+    )
     assert st_ok["n_items"] == 6
     assert st_ok["n_probe_success"] == 6
     assert st_ok["n_probe_fallback"] == 0
@@ -144,7 +155,9 @@ def test_probe_success_full_fallback_mixed_batch_and_ambient_projection() -> Non
     b_inside = u_full[:, :, :4].contiguous()
     st_fb_in: dict[str, Any] = {}
     q_fb_in = orthogonal_complement(
-        frm, probe=Tensor(data=b_inside, dims=(b6, row_8, _space("pin", 4))), stats=st_fb_in
+        frm,
+        probe=Tensor(data=b_inside, dims=(b6, row_8, _space("pin", 4))),
+        stats=st_fb_in,
     )
     _assert_complement_contract(q_fb_in.data, frm.data)
     assert st_fb_in["n_probe_success"] == 0
@@ -181,22 +194,32 @@ def test_probe_success_full_fallback_mixed_batch_and_ambient_projection() -> Non
     # Ambient + probe projection: frame=cols[:2], ambient=cols[:5], complement=cols[2:5] (r=3).
     # Probe has 1 column outside ambient (col 7) + 3 complement columns (cols[2:5]):
     # outside component must be annihilated so Q stays strictly in col(ambient).
-    u_amb = Tensor(data=u_full[:, :, :5].contiguous(), dims=(b6, row_8, _space("u5", 5)))
-    frm_2 = Tensor(data=u_full[:, :, :2].contiguous(), dims=(b6, row_8, _space("f2", 2)))
+    u_amb = Tensor(
+        data=u_full[:, :, :5].contiguous(), dims=(b6, row_8, _space("u5", 5))
+    )
+    frm_2 = Tensor(
+        data=u_full[:, :, :2].contiguous(), dims=(b6, row_8, _space("f2", 2))
+    )
     prb_leak = Tensor(
         data=u_full[:, :, [7, 2, 3, 4]].contiguous(),
         dims=(b6, row_8, _space("pleak", 4)),
     )
     st_amb_prb: dict[str, Any] = {}
-    q_amb_prb = orthogonal_complement(frm_2, ambient=u_amb, probe=prb_leak, stats=st_amb_prb)
+    q_amb_prb = orthogonal_complement(
+        frm_2, ambient=u_amb, probe=prb_leak, stats=st_amb_prb
+    )
     _assert_complement_contract(q_amb_prb.data, frm_2.data, u_amb.data)
     assert st_amb_prb["n_probe_success"] == 6
     assert st_amb_prb["n_probe_fallback"] == 0
 
     # Probe purely outside ambient (cols[5:8]) -> projects to 0 inside ambient -> full fallback!
-    prb_out = Tensor(data=u_full[:, :, 5:8].contiguous(), dims=(b6, row_8, _space("pout", 3)))
+    prb_out = Tensor(
+        data=u_full[:, :, 5:8].contiguous(), dims=(b6, row_8, _space("pout", 3))
+    )
     st_amb_out: dict[str, Any] = {}
-    q_amb_out = orthogonal_complement(frm_2, ambient=u_amb, probe=prb_out, stats=st_amb_out)
+    q_amb_out = orthogonal_complement(
+        frm_2, ambient=u_amb, probe=prb_out, stats=st_amb_out
+    )
     _assert_complement_contract(q_amb_out.data, frm_2.data, u_amb.data)
     assert st_amb_out["n_probe_success"] == 0
     assert st_amb_out["n_probe_fallback"] == 6
@@ -217,12 +240,17 @@ def test_gauge_invariance_and_method_chunk_parity() -> None:
         q1 = orthogonal_complement(frm1, ambient=amb, method=method)
         q2 = orthogonal_complement(frm2, ambient=amb, method=method)
         _assert_complement_contract(q1.data, frm1.data, amb.data)
-        assert float((q1.data @ q1.data.mH - q2.data @ q2.data.mH).abs().amax().item()) < 1e-12
+        assert (
+            float((q1.data @ q1.data.mH - q2.data @ q2.data.mH).abs().amax().item())
+            < 1e-12
+        )
 
     # Cross-method and chunk_size parity on full complement (real & complex).
     for is_cplx in (False, True):
         dt = torch.complex128 if is_cplx else torch.float64
-        x_full = _random_unitary_columns((7,), 9, 4, seed=44, is_complex=is_cplx, dtype=dt)
+        x_full = _random_unitary_columns(
+            (7,), 9, 4, seed=44, is_complex=is_cplx, dtype=dt
+        )
         t_full = Tensor(data=x_full, dims=(b7, row_9, _space("f4", 4)))
         st_qr: dict[str, Any] = {}
         q_eigh = orthogonal_complement(t_full, method="eigh")
@@ -230,7 +258,15 @@ def test_gauge_invariance_and_method_chunk_parity() -> None:
         q_qr = orthogonal_complement(t_full, method="qr", chunk_size=3, stats=st_qr)
         assert float((q_eigh.data - q_eigh_c.data).abs().amax().item()) == 0.0
         _assert_complement_contract(q_qr.data, t_full.data)
-        assert float((q_eigh.data @ q_eigh.data.mH - q_qr.data @ q_qr.data.mH).abs().amax().item()) < 1e-12
+        assert (
+            float(
+                (q_eigh.data @ q_eigh.data.mH - q_qr.data @ q_qr.data.mH)
+                .abs()
+                .amax()
+                .item()
+            )
+            < 1e-12
+        )
         assert st_qr["max_projector_spectral_error"] < 1e-13
         assert st_qr["max_output_orthonormality_error"] < 1e-13
         assert st_qr["max_output_cross_error"] < 1e-13
@@ -280,7 +316,10 @@ def test_failure_guards_and_argument_validation() -> None:
 
     # Non-orthonormal probe raises when check_orthonormal=True.
     t_valid = Tensor(
-        data=torch.eye(4, 2, dtype=torch.float64).unsqueeze(0).expand(2, -1, -1).clone(),
+        data=torch.eye(4, 2, dtype=torch.float64)
+        .unsqueeze(0)
+        .expand(2, -1, -1)
+        .clone(),
         dims=(b2, row_4, f_col),
     )
     bad_probe = torch.zeros((2, 4, 2), dtype=torch.float64)
@@ -302,7 +341,10 @@ def test_failure_guards_and_argument_validation() -> None:
         orthogonal_complement(t_valid, stats=[])  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="Boolean"):
         orthogonal_complement(
-            Tensor(data=torch.ones((2, 4, 1), dtype=torch.bool), dims=(b2, row_4, _space("b1", 1)))
+            Tensor(
+                data=torch.ones((2, 4, 1), dtype=torch.bool),
+                dims=(b2, row_4, _space("b1", 1)),
+            )
         )
 
     with pytest.raises(ValueError, match="rank"):
@@ -311,7 +353,10 @@ def test_failure_guards_and_argument_validation() -> None:
         orthogonal_complement(
             t_valid,
             ambient=Tensor(
-                data=torch.eye(4, 1, dtype=torch.float64).unsqueeze(0).expand(2, -1, -1).clone(),
+                data=torch.eye(4, 1, dtype=torch.float64)
+                .unsqueeze(0)
+                .expand(2, -1, -1)
+                .clone(),
                 dims=(b2, row_4, _space("u1", 1)),
             ),
         )
@@ -339,16 +384,26 @@ def test_failure_guards_and_argument_validation() -> None:
         huge_x[0, 1, 0] = huge_val
         with pytest.raises(RuntimeError):
             orthogonal_complement(
-                Tensor(data=huge_x, dims=(IndexSpace.linear(1), row_4, _space("fh1", 1))),
+                Tensor(
+                    data=huge_x, dims=(IndexSpace.linear(1), row_4, _space("fh1", 1))
+                ),
                 check_orthonormal=False,
             )
     with pytest.raises(ValueError, match="rank >= 2"):
-        orthogonal_complement(Tensor(data=torch.ones(4, dtype=torch.float64), dims=(row_4,)))
+        orthogonal_complement(
+            Tensor(data=torch.ones(4, dtype=torch.float64), dims=(row_4,))
+        )
 
     with pytest.raises(RuntimeError, match="exceed row dimension"):
         orthogonal_complement(
-            Tensor(data=torch.zeros((2, 2, 1), dtype=torch.float64), dims=(b2, _space("r2", 2), _space("f1", 1))),
-            ambient=Tensor(data=torch.zeros((2, 2, 3), dtype=torch.float64), dims=(b2, _space("r2", 2), _space("u3", 3))),
+            Tensor(
+                data=torch.zeros((2, 2, 1), dtype=torch.float64),
+                dims=(b2, _space("r2", 2), _space("f1", 1)),
+            ),
+            ambient=Tensor(
+                data=torch.zeros((2, 2, 3), dtype=torch.float64),
+                dims=(b2, _space("r2", 2), _space("u3", 3)),
+            ),
         )
 
 
@@ -375,15 +430,27 @@ def test_symbolic_alignment_and_zero_momentum_materialization(
 
     frm = Tensor(data=x_raw, dims=(k_sp, row_ord, _space("f2", 2)))
     amb_aligned = Tensor(data=u_raw, dims=(k_sp, row_ord, _space("u4", 4)))
-    amb_rev = Tensor(data=u_raw[:, perm, :].contiguous(), dims=(k_sp, row_rev, _space("u4", 4)))
-    prb_rev = Tensor(data=prb_raw[:, perm, :].contiguous(), dims=(k_sp, row_rev, _space("p3", 3)))
+    amb_rev = Tensor(
+        data=u_raw[:, perm, :].contiguous(), dims=(k_sp, row_rev, _space("u4", 4))
+    )
+    prb_rev = Tensor(
+        data=prb_raw[:, perm, :].contiguous(), dims=(k_sp, row_rev, _space("p3", 3))
+    )
 
     q_ref = orthogonal_complement(frm, ambient=amb_aligned)
     q_perm = orthogonal_complement(frm, ambient=amb_rev, probe=prb_rev)
     assert q_perm.dims[0] is k_sp
     assert q_perm.dims[1] == row_ord
     _assert_complement_contract(q_perm.data, frm.data, amb_aligned.data)
-    assert float((q_perm.data @ q_perm.data.mH - q_ref.data @ q_ref.data.mH).abs().amax().item()) < 1e-12
+    assert (
+        float(
+            (q_perm.data @ q_perm.data.mH - q_ref.data @ q_ref.data.mH)
+            .abs()
+            .amax()
+            .item()
+        )
+        < 1e-12
+    )
 
     # BroadcastSpace on leading batch axis and MomentumBlockSpace without materializing MomentumSpace.
     idx = np.arange(n_k, dtype=np.int32)
@@ -403,7 +470,9 @@ def test_symbolic_alignment_and_zero_momentum_materialization(
 def test_autograd_forward_only_contract() -> None:
     row_5 = _space("r5", 5)
     b2 = IndexSpace.linear(2)
-    x_req = _random_unitary_columns((2,), 5, 2, seed=71, is_complex=True).requires_grad_(True)
+    x_req = _random_unitary_columns(
+        (2,), 5, 2, seed=71, is_complex=True
+    ).requires_grad_(True)
     t_req = Tensor(data=x_req, dims=(b2, row_5, _space("f2", 2)))
 
     x_plain = Tensor(
@@ -411,7 +480,9 @@ def test_autograd_forward_only_contract() -> None:
         dims=t_req.dims,
     )
     u_req = Tensor(
-        data=_random_unitary_columns((2,), 5, 4, seed=72, is_complex=True).requires_grad_(True),
+        data=_random_unitary_columns(
+            (2,), 5, 4, seed=72, is_complex=True
+        ).requires_grad_(True),
         dims=(b2, row_5, _space("u4", 4)),
     )
 
@@ -437,7 +508,9 @@ def test_edge_cases_ranks_and_dtypes() -> None:
     b3 = IndexSpace.linear(3)
 
     # 1. rank == 0 (p == m): valid returns 0-col IndexSpace.linear(0); bad input still fails.
-    x_full4 = _random_unitary_columns((3,), 4, 4, seed=81, is_complex=False, dtype=torch.float64)
+    x_full4 = _random_unitary_columns(
+        (3,), 4, 4, seed=81, is_complex=False, dtype=torch.float64
+    )
     t_full4 = Tensor(data=x_full4, dims=(b3, row_4, _space("f4", 4)))
     q_r0 = orthogonal_complement(t_full4, rank=0)
     assert q_r0.data.shape == (3, 4, 0)
@@ -446,16 +519,25 @@ def test_edge_cases_ranks_and_dtypes() -> None:
     bad_r0 = x_full4.clone()
     bad_r0[:, :, -1] = bad_r0[:, :, 0]
     with pytest.raises(RuntimeError):
-        orthogonal_complement(Tensor(data=bad_r0, dims=t_full4.dims), check_orthonormal=False)
+        orthogonal_complement(
+            Tensor(data=bad_r0, dims=t_full4.dims), check_orthonormal=False
+        )
 
     # 2. p == 0 (empty frame): with and without ambient.
-    x_p0 = Tensor(data=torch.zeros((3, 4, 0), dtype=torch.float64), dims=(b3, row_4, _space("f0", 0)))
+    x_p0 = Tensor(
+        data=torch.zeros((3, 4, 0), dtype=torch.float64),
+        dims=(b3, row_4, _space("f0", 0)),
+    )
     q_p0 = orthogonal_complement(x_p0)
     assert q_p0.data.shape == (3, 4, 4)
-    assert torch.allclose(q_p0.data, torch.eye(4, dtype=torch.float64).expand(3, -1, -1))
+    assert torch.allclose(
+        q_p0.data, torch.eye(4, dtype=torch.float64).expand(3, -1, -1)
+    )
 
     u_3 = Tensor(
-        data=_random_unitary_columns((3,), 4, 3, seed=82, is_complex=False, dtype=torch.float64),
+        data=_random_unitary_columns(
+            (3,), 4, 3, seed=82, is_complex=False, dtype=torch.float64
+        ),
         dims=(b3, row_4, _space("u3", 3)),
     )
     q_p0_amb = orthogonal_complement(x_p0, ambient=u_3)
@@ -464,7 +546,10 @@ def test_edge_cases_ranks_and_dtypes() -> None:
 
     # 3. Empty batch (n_batch == 0).
     b0 = IndexSpace.linear(0)
-    t_b0 = Tensor(data=torch.empty((0, 4, 2), dtype=torch.complex128), dims=(b0, row_4, _space("f2", 2)))
+    t_b0 = Tensor(
+        data=torch.empty((0, 4, 2), dtype=torch.complex128),
+        dims=(b0, row_4, _space("f2", 2)),
+    )
     st_b0: dict[str, Any] = {}
     q_b0 = orthogonal_complement(t_b0, stats=st_b0)
     assert q_b0.data.shape == (0, 4, 2)
@@ -473,7 +558,9 @@ def test_edge_cases_ranks_and_dtypes() -> None:
 
     # 4. Unbatched 2D and 4D multi-batch.
     x_2d = Tensor(
-        data=_random_unitary_columns((), 5, 2, seed=83, is_complex=False, dtype=torch.float64),
+        data=_random_unitary_columns(
+            (), 5, 2, seed=83, is_complex=False, dtype=torch.float64
+        ),
         dims=(_space("r5", 5), _space("f2", 2)),
     )
     q_2d = orthogonal_complement(x_2d)
@@ -490,12 +577,16 @@ def test_edge_cases_ranks_and_dtypes() -> None:
 
     # 5. Mixed real/complex, integer, float16, and bfloat16 inputs.
     u_f32 = Tensor(
-        data=_random_unitary_columns((2,), 5, 4, seed=85, is_complex=False, dtype=torch.float32),
+        data=_random_unitary_columns(
+            (2,), 5, 4, seed=85, is_complex=False, dtype=torch.float32
+        ),
         dims=(IndexSpace.linear(2), _space("r5", 5), _space("u4", 4)),
     )
     x_c64 = Tensor(
         data=u_f32.data.to(torch.complex64)
-        @ _random_unitary_columns((2,), 4, 2, seed=86, is_complex=True, dtype=torch.complex64),
+        @ _random_unitary_columns(
+            (2,), 4, 2, seed=86, is_complex=True, dtype=torch.complex64
+        ),
         dims=(IndexSpace.linear(2), _space("r5", 5), _space("f2", 2)),
     )
     q_mix_dt = orthogonal_complement(x_c64, ambient=u_f32)
@@ -527,7 +618,9 @@ def test_edge_cases_ranks_and_dtypes() -> None:
 
         # Generic rotated low-precision frame uses auto orthonormality tolerance with explicit projector_tol.
         t_rot_bf = Tensor(
-            data=_random_unitary_columns((2,), 4, 2, seed=87, is_complex=False, dtype=torch.float64).to(low_dt),
+            data=_random_unitary_columns(
+                (2,), 4, 2, seed=87, is_complex=False, dtype=torch.float64
+            ).to(low_dt),
             dims=(IndexSpace.linear(2), row_4, _space("f2", 2)),
         )
         q_rot_low = orthogonal_complement(t_rot_bf, projector_tol=5e-2)
@@ -606,7 +699,9 @@ def test_probe_spectral_dtype_isolation_ambient_lift_and_telemetry() -> None:
         dims=(b1, row_3, _space("u2", 2)),
     )
     x_leak_small = Tensor(
-        data=torch.tensor([[[math.sqrt(1.0 - 1e-8)], [0.0], [1e-4]]], dtype=torch.float64),
+        data=torch.tensor(
+            [[[math.sqrt(1.0 - 1e-8)], [0.0], [1e-4]]], dtype=torch.float64
+        ),
         dims=(b1, row_3, _space("f1", 1)),
     )
     b_e2_bf16 = Tensor(
@@ -669,7 +764,9 @@ def test_probe_spectral_dtype_isolation_ambient_lift_and_telemetry() -> None:
     orthogonal_complement(x_e1, method="eigh", stats=st_eigh)
     orthogonal_complement(x_e1, method="qr", stats=st_qr)
     orthogonal_complement(x_e1, probe=b_e23, stats=st_probe)
-    orthogonal_complement(x_e1, probe=b_e23, check_orthonormal=False, stats=st_probe_unchecked)
+    orthogonal_complement(
+        x_e1, probe=b_e23, check_orthonormal=False, stats=st_probe_unchecked
+    )
 
     for st_item in (st_eigh, st_qr, st_probe):
         assert st_item["max_input_orthonormality_error"] is not None

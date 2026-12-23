@@ -281,8 +281,7 @@ def _momentum_mesh_indexing(
     order, neighbor_rows = diagonal
     canonical_indices = torch.as_tensor(order, dtype=torch.long, device=device)
     neighbors = tuple(
-        torch.as_tensor(row, dtype=torch.long, device=device)
-        for row in neighbor_rows
+        torch.as_tensor(row, dtype=torch.long, device=device) for row in neighbor_rows
     )
     return canonical_indices, neighbors, grid_shape, momentum_dim
 
@@ -387,7 +386,9 @@ def _fhs_links_and_singularity(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
     """Compute FHS link phases via ``slogdet`` and link singularity via ``sigma_min``."""
     left_c = left if left.dtype == torch.complex128 else left.to(dtype=torch.complex128)
-    right_c = right if right.dtype == torch.complex128 else right.to(dtype=torch.complex128)
+    right_c = (
+        right if right.dtype == torch.complex128 else right.to(dtype=torch.complex128)
+    )
     overlap = left_c.mH @ right_c
     return _fhs_links_from_overlaps(
         overlap, singular_tol=singular_tol, ortho_slack=ortho_slack
@@ -687,9 +688,9 @@ def _triangle_loop_qgt(
             qgt_canon[:, j, i] = qgt_canon[:, i, j].conj()
 
     if eff_units == "cartesian":
-        inv_step = torch.from_numpy(
-            np.ascontiguousarray(np.linalg.inv(step_basis))
-        ).to(device=qgt_canon.device, dtype=torch.complex128)
+        inv_step = torch.from_numpy(np.ascontiguousarray(np.linalg.inv(step_basis))).to(
+            device=qgt_canon.device, dtype=torch.complex128
+        )
         qgt_canon = torch.einsum("ai,kab,bj->kij", inv_step, qgt_canon, inv_step)
         qgt_canon = 0.5 * (qgt_canon + qgt_canon.mH)
 
@@ -738,9 +739,7 @@ def _overlap_fubini_study_metric(
 
     g_canon = torch.empty((n_k, d, d), dtype=torch.float64, device=u_c.device)
     for i in range(d):
-        g_canon[:, i, i] = float(n_band) - 0.5 * (
-            frob_fwd[i] + frob_fwd[i][bwd[i]]
-        )
+        g_canon[:, i, i] = float(n_band) - 0.5 * (frob_fwd[i] + frob_fwd[i][bwd[i]])
         for j in range(i + 1, d):
             nb_p = neighbors[j][neighbors[i]]
             nb_p_inv = bwd[j][bwd[i]]
@@ -768,9 +767,9 @@ def _overlap_fubini_study_metric(
             g_canon[:, j, i] = val
 
     if eff_units == "cartesian":
-        inv_step = torch.from_numpy(
-            np.ascontiguousarray(np.linalg.inv(step_basis))
-        ).to(device=g_canon.device, dtype=torch.float64)
+        inv_step = torch.from_numpy(np.ascontiguousarray(np.linalg.inv(step_basis))).to(
+            device=g_canon.device, dtype=torch.float64
+        )
         g_canon = torch.einsum("ai,kab,bj->kij", inv_step, g_canon, inv_step)
         g_canon = 0.5 * (g_canon + g_canon.transpose(-2, -1))
 
@@ -1105,9 +1104,7 @@ def _discrete_chern_number(
     neighbor_x, neighbor_y = grid.neighbors
     n_band = int(grid.occupied.shape[-1])
     ortho_tol_eff = (
-        1e-10
-        if grid.occupied.dtype in (torch.float64, torch.complex128)
-        else 1e-4
+        1e-10 if grid.occupied.dtype in (torch.float64, torch.complex128) else 1e-4
     )
     _eff_t, bound_t = _resolve_and_bind_topology_transport(
         transport,
@@ -1192,7 +1189,9 @@ def _validate_frame_inputs(
     check_orthonormal: bool = True,
 ) -> tuple[torch.Tensor, MomentumSpace, HilbertSpace | IndexSpace, float | None]:
     if not isinstance(frame, Tensor):
-        raise TypeError(f"{fn_name}: frame must be a qten Tensor, got {type(frame).__name__}.")
+        raise TypeError(
+            f"{fn_name}: frame must be a qten Tensor, got {type(frame).__name__}."
+        )
     if frame.rank() != 3:
         raise ValueError(
             f"{fn_name} expects a rank-3 Tensor (MomentumSpace, HilbertSpace, band), got rank {frame.rank()}."
@@ -1208,7 +1207,9 @@ def _validate_frame_inputs(
     if isinstance(singular_tol, bool) or not isinstance(singular_tol, (int, float)):
         raise TypeError(f"singular_tol must be a real number, got {singular_tol!r}")
     if not math.isfinite(float(singular_tol)) or float(singular_tol) <= 0.0:
-        raise ValueError(f"singular_tol must be positive and finite, got {singular_tol!r}")
+        raise ValueError(
+            f"singular_tol must be positive and finite, got {singular_tol!r}"
+        )
     if on_singular not in ("raise", "nan"):
         raise ValueError(f"on_singular must be 'raise' or 'nan', got {on_singular!r}")
     if isinstance(orthonormality_tol, bool) or not isinstance(
@@ -1532,7 +1533,9 @@ def slice_chern_numbers(
         k_space, device=data.device, require_diagonal=True
     )
     if momentum_dim != 3 or len(grid_shape) != 3:
-        raise ValueError("slice_chern_numbers requires a three-dimensional periodic grid.")
+        raise ValueError(
+            "slice_chern_numbers requires a three-dimensional periodic grid."
+        )
 
     step_basis = _primitive_step_basis(k_space.extract(ReciprocalLattice))
     _eff_t, bound_t = _resolve_and_bind_topology_transport(
@@ -1549,7 +1552,9 @@ def slice_chern_numbers(
     n_plane = n_a1 * n_a2
     step = 1 if chunk_slices is None else min(n_slices, chunk_slices)
 
-    ang_slices = torch.empty((n_slices, n_a1, n_a2), dtype=torch.float64, device=data.device)
+    ang_slices = torch.empty(
+        (n_slices, n_a1, n_a2), dtype=torch.float64, device=data.device
+    )
     min_sv_per_slice = np.empty((n_slices,), dtype=np.float64)
     min_log_per_slice = np.empty((n_slices,), dtype=np.float64)
     slice_sing = np.zeros((n_slices,), dtype=bool)

@@ -91,7 +91,9 @@ def test_radial_second_moment_large_coordinate_cancellation_resistance() -> None
     weights = np.array([1.0, 1.0])
     assert radial_second_moment(disp, weights) == pytest.approx(0.25, abs=1e-14)
     # 3D translation invariance
-    disp3 = np.array([[1e8, 1e8 + 1.0, 1e8 + 2.0], [-2e8, -2e8, -2e8], [5e7, 5e7 + 1.0, 5e7 - 1.0]])
+    disp3 = np.array(
+        [[1e8, 1e8 + 1.0, 1e8 + 2.0], [-2e8, -2e8, -2e8], [5e7, 5e7 + 1.0, 5e7 - 1.0]]
+    )
     w3 = np.array([0.2, 0.5, 0.3])
     shift = np.array([[1e8], [-2e8], [5e7]])
     assert radial_second_moment(disp3, w3) == pytest.approx(

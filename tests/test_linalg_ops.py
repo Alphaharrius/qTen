@@ -103,7 +103,11 @@ def test_project_mixed_dtypes_momentum_guards_permuted_and_autograd(
         dims=(k_sp, orb_sq, orb_sq),
     )
     proj_rf = project(h_sq_real, wide_l, narrow_r)
-    ref_rf = wide_l.data.mH.to(torch.complex128) @ h_sq_real.data.to(torch.complex128) @ narrow_r.data
+    ref_rf = (
+        wide_l.data.mH.to(torch.complex128)
+        @ h_sq_real.data.to(torch.complex128)
+        @ narrow_r.data
+    )
     assert float((proj_rf.data - ref_rf).abs().max().item()) < 1e-13
 
     # Diagonal MomentumBlockSpace without MomentumSpace materialization
@@ -115,7 +119,18 @@ def test_project_mixed_dtypes_momentum_guards_permuted_and_autograd(
     ref_mb = l_mb.data.mH @ h_sq_real.data.to(torch.complex128) @ r_mb.data
     assert proj_mb.dims[0] is k_sp
     assert float((proj_mb.data - ref_mb).abs().max().item()) < 1e-13
-    assert float((project(h_sq_real, l_mb).data - (l_mb.data.mH @ h_sq_real.data.to(torch.complex128) @ l_mb.data)).abs().max().item()) < 1e-13
+    assert (
+        float(
+            (
+                project(h_sq_real, l_mb).data
+                - (l_mb.data.mH @ h_sq_real.data.to(torch.complex128) @ l_mb.data)
+            )
+            .abs()
+            .max()
+            .item()
+        )
+        < 1e-13
+    )
 
     # Permuted orbital fallback aligns basis order correctly
     orb_perm = _reordered(orb_sq)
@@ -218,17 +233,29 @@ def test_hermitize_diagonal_shift_trace_traceless_and_isfinite(
     orb_perm = _reordered(orb)
 
     # hermitize: int64 promotion & permuted column alignment
-    int_op = Tensor(data=torch.tensor([[0, 1], [0, 0]], dtype=torch.int64), dims=(orb, orb))
+    int_op = Tensor(
+        data=torch.tensor([[0, 1], [0, 0]], dtype=torch.int64), dims=(orb, orb)
+    )
     h_int = hermitize(int_op)
     assert h_int.data.dtype == torch.float64
-    assert float((h_int.data - torch.tensor([[0.0, 0.5], [0.5, 0.0]], dtype=torch.float64)).abs().max().item()) == 0.0
+    assert (
+        float(
+            (h_int.data - torch.tensor([[0.0, 0.5], [0.5, 0.0]], dtype=torch.float64))
+            .abs()
+            .max()
+            .item()
+        )
+        == 0.0
+    )
 
     cplx_perm = Tensor(
         data=torch.tensor([[1.0, 2.0 + 1.0j], [0.0, 3.0]], dtype=torch.complex128),
         dims=(orb, orb_perm),
     )
     h_perm = hermitize(cplx_perm)
-    expected_aligned = torch.tensor([[2.0 + 1.0j, 1.0], [3.0, 0.0]], dtype=torch.complex128)
+    expected_aligned = torch.tensor(
+        [[2.0 + 1.0j, 1.0], [3.0, 0.0]], dtype=torch.complex128
+    )
     expected_h = 0.5 * (expected_aligned + expected_aligned.mH)
     assert h_perm.dims == (orb, orb)
     assert float((h_perm.data - expected_h).abs().max().item()) < 1e-14
@@ -360,12 +387,15 @@ def test_solve_extreme_scales_autograd_and_symbolic_covariance():
     assert torch.allclose(x_chunk.data, x_full.data, atol=1e-15, rtol=0.0)
 
     # 3. Autograd gradients match analytical derivatives (-A^{-1} X, A^{-1})
-    a_g_raw = (
-        torch.tensor([[2.0, 0.5, 0.0], [0.5, 3.0, -0.2], [0.0, -0.2, 1.5]], dtype=torch.float64)
-        .requires_grad_(True)
+    a_g_raw = torch.tensor(
+        [[2.0, 0.5, 0.0], [0.5, 3.0, -0.2], [0.0, -0.2, 1.5]], dtype=torch.float64
+    ).requires_grad_(True)
+    b_g_raw = torch.tensor(
+        [[1.0, -2.0], [0.5, 1.5], [-1.0, 0.2]], dtype=torch.float64
+    ).requires_grad_(True)
+    x_g = solve(
+        Tensor(data=a_g_raw, dims=(orb, orb)), Tensor(data=b_g_raw, dims=(orb, rhs_sp))
     )
-    b_g_raw = torch.tensor([[1.0, -2.0], [0.5, 1.5], [-1.0, 0.2]], dtype=torch.float64).requires_grad_(True)
-    x_g = solve(Tensor(data=a_g_raw, dims=(orb, orb)), Tensor(data=b_g_raw, dims=(orb, rhs_sp)))
     loss = (x_g.data * x_g.data).sum()
     loss.backward()
     x_ref = torch.linalg.solve(a_g_raw.detach(), b_g_raw.detach())
@@ -395,15 +425,23 @@ def test_solve_zero_rhs_autograd_and_mixed_scale_rhs():
     x_zero = solve(Tensor(data=a_id, dims=(o2, o2)), Tensor(data=b_zero, dims=(o2, o2)))
     x_zero.data.sum().backward()
     assert b_zero.grad is not None
-    assert torch.allclose(b_zero.grad, torch.ones((2, 2), dtype=torch.float64), atol=1e-14)
+    assert torch.allclose(
+        b_zero.grad, torch.ones((2, 2), dtype=torch.float64), atol=1e-14
+    )
     assert a_id.grad is not None
-    assert torch.allclose(a_id.grad, torch.zeros((2, 2), dtype=torch.float64), atol=1e-14)
+    assert torch.allclose(
+        a_id.grad, torch.zeros((2, 2), dtype=torch.float64), atol=1e-14
+    )
 
     # 2. torch.autograd.gradcheck on zero RHS, partial-batch zero RHS, and complex RHS
-    a_mat = torch.tensor([[2.0, 0.3], [-0.4, 1.7]], dtype=torch.float64, requires_grad=True)
+    a_mat = torch.tensor(
+        [[2.0, 0.3], [-0.4, 1.7]], dtype=torch.float64, requires_grad=True
+    )
     b_z = torch.zeros((2, 2), dtype=torch.float64, requires_grad=True)
     assert torch.autograd.gradcheck(
-        lambda aa, bb: solve(Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))).data,
+        lambda aa, bb: solve(
+            Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))
+        ).data,
         (a_mat, b_z),
     )
 
@@ -433,7 +471,9 @@ def test_solve_zero_rhs_autograd_and_mixed_scale_rhs():
     )
     b_c = torch.zeros((2, 2), dtype=torch.complex128, requires_grad=True)
     assert torch.autograd.gradcheck(
-        lambda aa, bb: solve(Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))).data,
+        lambda aa, bb: solve(
+            Tensor(data=aa, dims=(o2, o2)), Tensor(data=bb, dims=(o2, o2))
+        ).data,
         (a_c, b_c),
     )
 
@@ -448,7 +488,8 @@ def test_solve_zero_rhs_autograd_and_mixed_scale_rhs():
 
     b_col_mix = torch.tensor([[1e200], [1e-200]], dtype=torch.float64)
     x_col_mix = solve(
-        Tensor(data=eye2, dims=(o2, o2)), Tensor(data=b_col_mix, dims=(o2, _space("c1", 1)))
+        Tensor(data=eye2, dims=(o2, o2)),
+        Tensor(data=b_col_mix, dims=(o2, _space("c1", 1))),
     )
     assert float(x_col_mix.data[0, 0].item()) == pytest.approx(1e200, rel=1e-14)
     assert float(x_col_mix.data[1, 0].item()) == pytest.approx(1e-200, rel=1e-14)

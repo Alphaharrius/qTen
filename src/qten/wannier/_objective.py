@@ -120,9 +120,7 @@ def _grassmann_retract_polar(
     for k0 in range(0, n_k, step):
         k1 = min(k0 + step, n_k)
         trial = (
-            y[k0:k1]
-            if direction is None
-            else (y[k0:k1] + step_size * direction[k0:k1])
+            y[k0:k1] if direction is None else (y[k0:k1] + step_size * direction[k0:k1])
         )
         gram = torch.matmul(trial.mH, trial)
         gram = 0.5 * (gram + gram.mH)
@@ -508,9 +506,10 @@ def _pair_adjoint_edges(
                 continue
             if not np.array_equal(nb_np[b_pos, nb_np[b_neg]], arange_k):
                 continue
-            if eb_np is not None and float(
-                np.max(np.abs(eb_np[b_neg] - eb_np[b_pos].conj()))
-            ) > 1e-13:
+            if (
+                eb_np is not None
+                and float(np.max(np.abs(eb_np[b_neg] - eb_np[b_pos].conj()))) > 1e-13
+            ):
                 continue
             used[b_neg] = True
             w_eff += float(weights[b_neg])
@@ -573,7 +572,11 @@ def _transport_primal_step(
         fast = s_a[..., 0] <= 0.99
         if bool(fast.any().item()):
             cos_a = torch.sqrt((1.0 - s_a * s_a).clamp_min(1e-12))
-            c1 = ((s_a * s_a) / (cos_a * (1.0 + cos_a))).to(dtype=y_c.dtype).unsqueeze(-2)
+            c1 = (
+                ((s_a * s_a) / (cos_a * (1.0 + cos_a)))
+                .to(dtype=y_c.dtype)
+                .unsqueeze(-2)
+            )
             c2 = (s_a / cos_a).to(dtype=y_c.dtype).unsqueeze(-2)
             yv = torch.matmul(y_c, vh_a.mH)
             zu = torch.matmul(z_c, u_a)
@@ -654,7 +657,9 @@ def _precompute_complement_bias(
     """Precompute ``(M_bias, E_const)`` for complement dual ``C = I - Q``."""
     n_k, m_free = int(f_free.shape[0]), int(f_free.shape[2])
     step = n_k if chunk_k is None else chunk_k
-    m_full = torch.zeros((n_k, m_free, m_free), dtype=f_free.dtype, device=f_free.device)
+    m_full = torch.zeros(
+        (n_k, m_free, m_free), dtype=f_free.dtype, device=f_free.device
+    )
     e_full = torch.zeros((), dtype=torch.float64, device=f_free.device)
 
     for b_idx, w_eff in edge_list:
@@ -665,7 +670,13 @@ def _precompute_complement_bias(
             src_idx = torch.arange(k0, k1, dtype=torch.long, device=f_free.device)
             dst_idx = nb_tensor[b_idx, k0:k1]
             s_e = _transport_overlap(
-                bound_transport, eb_b, f_free[src_idx], f_free[dst_idx], b_vec, src_idx, dst_idx
+                bound_transport,
+                eb_b,
+                f_free[src_idx],
+                f_free[dst_idx],
+                b_vec,
+                src_idx,
+                dst_idx,
             )
             e_full = e_full + w_eff * _frob_sq(s_e)
             m_full[k0:k1].add_(torch.matmul(s_e, s_e.mH), alpha=w_eff)
@@ -674,7 +685,9 @@ def _precompute_complement_bias(
     _hermitize_chunked_(m_full, chunk_k)
     e_const = e_ff + float(e_full.item())
     if f_frz is not None:
-        b_frz = torch.zeros((n_k, m_free, m_free), dtype=f_free.dtype, device=f_free.device)
+        b_frz = torch.zeros(
+            (n_k, m_free, m_free), dtype=f_free.dtype, device=f_free.device
+        )
         for b_idx, w_eff in edge_list:
             b_vec = b_vectors[b_idx]
             eb_b = eb_tensor[b_idx] if eb_tensor is not None else None
@@ -683,11 +696,23 @@ def _precompute_complement_bias(
                 src_idx = torch.arange(k0, k1, dtype=torch.long, device=f_free.device)
                 dst_idx = nb_tensor[b_idx, k0:k1]
                 a_of = _transport_overlap(
-                    bound_transport, eb_b, f_free[src_idx], f_frz[dst_idx], b_vec, src_idx, dst_idx
+                    bound_transport,
+                    eb_b,
+                    f_free[src_idx],
+                    f_frz[dst_idx],
+                    b_vec,
+                    src_idx,
+                    dst_idx,
                 )
                 b_frz[k0:k1].add_(torch.matmul(a_of, a_of.mH), alpha=w_eff)
                 a_fo = _transport_overlap(
-                    bound_transport, eb_b, f_frz[src_idx], f_free[dst_idx], b_vec, src_idx, dst_idx
+                    bound_transport,
+                    eb_b,
+                    f_frz[src_idx],
+                    f_free[dst_idx],
+                    b_vec,
+                    src_idx,
+                    dst_idx,
                 )
                 _scatter_add_0(b_frz, dst_idx, w_eff * torch.matmul(a_fo.mH, a_fo))
         _hermitize_chunked_(b_frz, chunk_k)
@@ -733,7 +758,13 @@ def _eval_omega_only_comp(
             src_idx = torch.arange(k0, k1, dtype=torch.long, device=z.device)
             dst_idx = nb_tensor[b_idx, k0:k1]
             ov = _transport_overlap(
-                bound_transport, eb_b, x_z[src_idx], x_z[dst_idx], b_vec, src_idx, dst_idx
+                bound_transport,
+                eb_b,
+                x_z[src_idx],
+                x_z[dst_idx],
+                b_vec,
+                src_idx,
+                dst_idx,
             )
             ov_qq = ov_qq + w_eff * _frob_sq(ov)
 
@@ -839,12 +870,24 @@ def _eval_m_tot_and_omega_comp(
             src_idx = torch.arange(k0, k1, dtype=torch.long, device=z.device)
             dst_idx = nb_tensor[b_idx, k0:k1]
             a_out = _transport_overlap(
-                bound_transport, eb_b, f_free[src_idx], x_z[dst_idx], b_vec, src_idx, dst_idx
+                bound_transport,
+                eb_b,
+                f_free[src_idx],
+                x_z[dst_idx],
+                b_vec,
+                src_idx,
+                dst_idx,
             )
             m_q_op[k0:k1].add_(torch.matmul(a_out, a_out.mH), alpha=w_eff)
 
             a_in = _transport_overlap(
-                bound_transport, eb_b, x_z[src_idx], f_free[dst_idx], b_vec, src_idx, dst_idx
+                bound_transport,
+                eb_b,
+                x_z[src_idx],
+                f_free[dst_idx],
+                b_vec,
+                src_idx,
+                dst_idx,
             ).mH
             _scatter_add_0(m_q_op, dst_idx, w_eff * torch.matmul(a_in, a_in.mH))
 
@@ -894,15 +937,31 @@ def _eval_returned_metrics(
     chunk_k: int | None,
     out_dtype: torch.dtype,
     force_unchanged: bool,
-) -> tuple[float, float, float | None, float | None, float, float, bool, float, float, float, bool]:
+) -> tuple[
+    float,
+    float,
+    float | None,
+    float | None,
+    float,
+    float,
+    bool,
+    float,
+    float,
+    float,
+    bool,
+]:
     """Re-evaluate spread, gradient/preconditioner metrics, leakages, and ``changed`` post-cast."""
     cast_check = subspace_work.to(dtype=out_dtype).to(dtype=subspace_work.dtype)
     orth_err = _max_gram_orth_error(cast_check, subspace_work.dtype, chunk_k)
-    outer_leak = _max_containment_leakage(cast_check, outer_work, subspace_work.dtype, chunk_k)
+    outer_leak = _max_containment_leakage(
+        cast_check, outer_work, subspace_work.dtype, chunk_k
+    )
     frz_leak = (
         0.0
         if frozen_work is None
-        else _max_containment_leakage(frozen_work, cast_check, subspace_work.dtype, chunk_k)
+        else _max_containment_leakage(
+            frozen_work, cast_check, subspace_work.dtype, chunk_k
+        )
     )
 
     # Evaluate omega_i directly on cast_check matching gauge_invariant_spread
@@ -930,16 +989,26 @@ def _eval_returned_metrics(
         precond_null_after = False
     else:
         if f_frz is not None:
-            x_cast = cast_check - torch.matmul(f_frz, torch.matmul(f_frz.mH, cast_check))
+            x_cast = cast_check - torch.matmul(
+                f_frz, torch.matmul(f_frz.mH, cast_check)
+            )
             y_proj = torch.matmul(f_free.mH, x_cast)
             r_free = int(total_rank - f_frz.shape[-1])
             x_raw_t = Tensor(
                 data=cast_check,
-                dims=(IndexSpace.linear(n_k), IndexSpace.linear(int(cast_check.shape[1])), IndexSpace.linear(total_rank)),
+                dims=(
+                    IndexSpace.linear(n_k),
+                    IndexSpace.linear(int(cast_check.shape[1])),
+                    IndexSpace.linear(total_rank),
+                ),
             )
             f_frz_t = Tensor(
                 data=f_frz,
-                dims=(IndexSpace.linear(n_k), IndexSpace.linear(int(f_frz.shape[1])), IndexSpace.linear(int(f_frz.shape[2]))),
+                dims=(
+                    IndexSpace.linear(n_k),
+                    IndexSpace.linear(int(f_frz.shape[1])),
+                    IndexSpace.linear(int(f_frz.shape[2])),
+                ),
             )
             if frz_leak <= 1e-4:
                 x_free_t = orthogonal_complement(
@@ -984,7 +1053,9 @@ def _eval_returned_metrics(
                 or (-dir_deriv_hat) <= grad_tol_val * grad_tol_val
             )
         )
-        p_grad_norm_hat_clean = 0.0 if p_grad_norm_hat == 0.0 else float(p_grad_norm_hat)
+        p_grad_norm_hat_clean = (
+            0.0 if p_grad_norm_hat == 0.0 else float(p_grad_norm_hat)
+        )
         dir_deriv_hat_clean = 0.0 if dir_deriv_hat == 0.0 else float(dir_deriv_hat)
         if d_free is not None:
             if d_max == 0.0:

@@ -25,9 +25,7 @@ from .ops import (
 from .tensors import Tensor
 
 
-def _is_lattice_bridged_schur_axis(
-    a_ax: Any, b_ax: Any, c_ax: Any, d_ax: Any
-) -> bool:
+def _is_lattice_bridged_schur_axis(a_ax: Any, b_ax: Any, c_ax: Any, d_ax: Any) -> bool:
     """Return True if ``(a, b, c, d)`` form a valid diagonal lattice-inference Schur bridge.
 
     Specifically: ``a`` lives on ``MomentumSpace(A)``, ``d`` lives on ``MomentumSpace(D)``
@@ -286,12 +284,8 @@ def schur_complement(
         skew_norm_s: torch.Tensor | None = None
         if hermitian_d and not assume_hermitian_d:
             skew_scaled = 0.5 * (d_scaled - d_scaled.mH)
-            skew_norm_s = torch.linalg.matrix_norm(
-                skew_scaled, ord="fro", dim=(-2, -1)
-            )
-            d_norm_s = torch.linalg.matrix_norm(
-                d_scaled, ord="fro", dim=(-2, -1)
-            )
+            skew_norm_s = torch.linalg.matrix_norm(skew_scaled, ord="fro", dim=(-2, -1))
+            d_norm_s = torch.linalg.matrix_norm(d_scaled, ord="fro", dim=(-2, -1))
             safe_d_norm_s = torch.where(
                 d_norm_s > 0.0, d_norm_s, torch.ones_like(d_norm_s)
             )
@@ -313,13 +307,9 @@ def schur_complement(
                 svals_s = batched_cpu_linalg(torch.linalg.eigvalsh, d_herm_s).abs()
                 s_min_s = svals_s.amin(dim=-1)
                 s_max_s = svals_s.amax(dim=-1)
-                if skew_norm_s is not None and bool(
-                    (skew_norm_s > 0.0).any().item()
-                ):
+                if skew_norm_s is not None and bool((skew_norm_s > 0.0).any().item()):
                     upper = s_max_s + skew_norm_s
-                    safe_upper = torch.where(
-                        upper > 0.0, upper, torch.ones_like(upper)
-                    )
+                    safe_upper = torch.where(upper > 0.0, upper, torch.ones_like(upper))
                     lower_s = (s_min_s - skew_norm_s).clamp_min(0.0)
                     ambig = skew_norm_s > 1e-6 * s_min_s
                     if min_singular_value_tol is not None:
@@ -347,9 +337,7 @@ def schur_complement(
             s_max_k = d_scale * s_max_s
             cur_min_sv = float(s_min_k.amin().item())
             cur_max_sv = float(s_max_k.amax().item())
-            safe_s_max_s = torch.where(
-                s_max_s > 0.0, s_max_s, torch.ones_like(s_max_s)
-            )
+            safe_s_max_s = torch.where(s_max_s > 0.0, s_max_s, torch.ones_like(s_max_s))
             rel_sv_k = torch.where(
                 s_max_s > 0.0,
                 s_min_s / safe_s_max_s,
@@ -357,17 +345,15 @@ def schur_complement(
             )
             cur_rel_min_sv = float(rel_sv_k.amin().item())
 
-            if (
-                min_singular_value_tol is not None
-                and cur_min_sv <= float(min_singular_value_tol)
+            if min_singular_value_tol is not None and cur_min_sv <= float(
+                min_singular_value_tol
             ):
                 raise RuntimeError(
                     "Schur complement D block violated min_singular_value_tol: "
                     f"min_sv={cur_min_sv:.6e} <= {float(min_singular_value_tol):.6e}."
                 )
-            if (
-                rel_singular_value_tol is not None
-                and cur_rel_min_sv <= float(rel_singular_value_tol)
+            if rel_singular_value_tol is not None and cur_rel_min_sv <= float(
+                rel_singular_value_tol
             ):
                 raise RuntimeError(
                     "Schur complement D block violated rel_singular_value_tol: "
@@ -383,9 +369,7 @@ def schur_complement(
             ((d_scale > 0.0) & ((d_scale < 1e-100) | (d_scale > 1e100))).any().item()
         ):
             c_scale = c_c.abs().amax(dim=(-2, -1))
-            safe_c_scale = torch.where(
-                c_scale > 0.0, c_scale, torch.ones_like(c_scale)
-            )
+            safe_c_scale = torch.where(c_scale > 0.0, c_scale, torch.ones_like(c_scale))
             x_s = torch.linalg.solve(
                 d_scaled, c_c / safe_c_scale.unsqueeze(-1).unsqueeze(-1)
             )
@@ -428,9 +412,7 @@ def schur_complement(
         corr_c = torch.matmul(b_c, x_c)
         out_c = a_c - corr_c
         if not bool(torch.isfinite(out_c).all().item()):
-            raise RuntimeError(
-                "Schur complement output contains non-finite values."
-            )
+            raise RuntimeError("Schur complement output contains non-finite values.")
         out_cast = out_c.to(dtype=out_dtype)
         if not bool(torch.isfinite(out_cast).all().item()):
             raise RuntimeError(

@@ -191,8 +191,7 @@ def nearest_sites(
             ranges = [range(c - radius, c + radius + 1) for c in origin_lll]
             for z_tuple in product(*ranges):
                 if radius and all(
-                    abs(z_tuple[i] - origin_lll[i]) < radius
-                    for i in range(lattice.dim)
+                    abs(z_tuple[i] - origin_lll[i]) < radius for i in range(lattice.dim)
                 ):
                     continue
                 cell_offset = u_mat @ np.asarray(z_tuple, dtype=np.int64)
@@ -439,7 +438,10 @@ def _frechet_1d_axis_candidates(
                 global_mins.append(c)
         if not any(abs(c - g) <= 1e-10 for g in seeds):
             seeds.append(c)
-            if len(seeds) >= max(len(global_mins), max_extra) and variances[idx] > min_var + tol:
+            if (
+                len(seeds) >= max(len(global_mins), max_extra)
+                and variances[idx] > min_var + tol
+            ):
                 break
     global_mins.sort()
     return global_mins, seeds
@@ -511,7 +513,9 @@ def _periodic_frechet_center(
     unique_cands: list[np.ndarray] = []
     for cand in seed_list:
         c_snap = _snap_unit_torus(cand)
-        if not any(float(np.max(np.abs(c_snap - prev))) <= 1e-10 for prev in unique_cands):
+        if not any(
+            float(np.max(np.abs(c_snap - prev))) <= 1e-10 for prev in unique_cands
+        ):
             unique_cands.append(c_snap)
 
     scored = [(_pbc_obj(c), c) for c in unique_cands]
@@ -595,14 +599,19 @@ def center_of_region(region: tuple[OffsetType, ...]) -> OffsetType:
         mean_rep = ImmutableDenseMatrix(sy.simplify(total_rep / len(region)))
         exact_center = point_type(rep=mean_rep, space=first.space)
         exact_bdry = _snap_unit_torus(
-            np.array((boundary_inv_sym @ exact_center.rep).evalf(), dtype=np.float64).reshape(-1)
+            np.array(
+                (boundary_inv_sym @ exact_center.rep).evalf(), dtype=np.float64
+            ).reshape(-1)
         )
         torus_diff = np.abs(exact_bdry - mean_boundary)
         if float(np.max(np.minimum(torus_diff, 1.0 - torus_diff))) <= 1e-6:
             return exact_center
         mean_rep_np = boundary_basis @ mean_boundary
         mean_rep_fb = ImmutableDenseMatrix(
-            [sy.nsimplify(float(x), rational=True, tolerance=1e-10) for x in mean_rep_np]
+            [
+                sy.nsimplify(float(x), rational=True, tolerance=1e-10)
+                for x in mean_rep_np
+            ]
         )
         return point_type(rep=mean_rep_fb, space=first.space)
 
@@ -636,7 +645,10 @@ def center_of_region(region: tuple[OffsetType, ...]) -> OffsetType:
         if float(np.max(np.minimum(torus_diff, 1.0 - torus_diff))) <= 1e-6:
             return exact_center
         mean_rep_fb = ImmutableDenseMatrix(
-            [sy.nsimplify(float(x), rational=True, tolerance=1e-10) for x in mean_rep_np]
+            [
+                sy.nsimplify(float(x), rational=True, tolerance=1e-10)
+                for x in mean_rep_np
+            ]
         )
         return point_type(rep=mean_rep_fb, space=first.space)
 

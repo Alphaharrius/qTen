@@ -88,7 +88,6 @@ class PointGroupOpr(Opr, HasBase[AffineSpace]):
     @overload
     def invoke(self, obj: _T, **kwargs) -> _T | Multiple[_T]: ...  # type: ignore[override]
 
-
 def element_identity_key(
     element: PointGroupElement,
 ) -> tuple[tuple[float, ...], tuple[float, ...] | None]: ...

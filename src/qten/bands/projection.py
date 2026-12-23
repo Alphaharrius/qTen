@@ -346,11 +346,7 @@ def svd_projection(
         else (
             torch.float16
             if common_dtype == torch.float16
-            else (
-                torch.bfloat16
-                if common_dtype == torch.bfloat16
-                else torch.float64
-            )
+            else (torch.bfloat16 if common_dtype == torch.bfloat16 else torch.float64)
         )
     ).eps
 

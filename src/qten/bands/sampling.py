@@ -209,9 +209,7 @@ def _compute_wigner_seitz_plan(
     if orbital_offsets is not None:
         shift = orbital_offsets[None, :, :] - orbital_offsets[:, None, :]
         if shift.size > 0:
-            max_shift_norm = float(
-                np.max(np.linalg.norm(shift @ basis.T, axis=-1))
-            )
+            max_shift_norm = float(np.max(np.linalg.norm(shift @ basis.T, axis=-1)))
     from ..geometries._lattice_reduce import wigner_seitz_candidate_shifts
 
     supercell = basis @ np.diag(periods)

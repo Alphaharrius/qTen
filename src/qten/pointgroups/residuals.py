@@ -250,7 +250,9 @@ def _time_reversal_partner(operator: Tensor) -> np.ndarray | None:
     scale: int | None = None
     if recip is not None:
         try:
-            boundary = np.array(recip.lattice.boundaries.basis.evalf(), dtype=np.float64)
+            boundary = np.array(
+                recip.lattice.boundaries.basis.evalf(), dtype=np.float64
+            )
             det_val = abs(int(round(float(np.linalg.det(boundary)))))
             if det_val > 0:
                 scaled = fractions * float(det_val)
@@ -351,7 +353,9 @@ def polish_spinless_time_reversal(operator: Tensor) -> Tensor:
     partner = time_reversal_partner(aligned)
     src = aligned.data
     if src.dtype == torch.bool:
-        raise TypeError("polish_spinless_time_reversal does not support boolean tensors.")
+        raise TypeError(
+            "polish_spinless_time_reversal does not support boolean tensors."
+        )
     require_finite_tensor(src, "operator")
     work_dtype = torch.complex128 if src.is_complex() else torch.float64
     out_dtype = (

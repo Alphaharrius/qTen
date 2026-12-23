@@ -876,7 +876,10 @@ def test_localization_options_and_convergence_telemetry() -> None:
     idx = torch.arange(n_k, dtype=torch.long)
     neighbors = torch.stack([(idx + 1) % n_k, (idx - 1) % n_k], dim=0)
     overlap = torch.stack(
-        [frames.conj().transpose(-1, -2) @ frames[neighbors[bond]] for bond in range(2)],
+        [
+            frames.conj().transpose(-1, -2) @ frames[neighbors[bond]]
+            for bond in range(2)
+        ],
         dim=1,
     )
     gen = torch.randn(n_k, n_band, n_band, dtype=torch.complex128)
@@ -885,8 +888,12 @@ def test_localization_options_and_convergence_telemetry() -> None:
     b_vectors = torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], dtype=torch.float64)
     weights = torch.ones(2, dtype=torch.float64)
 
-    loose_opts = LocalizationOptions(grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3)
-    tight_opts = LocalizationOptions(grad_tol=1e-11, relative_drop_tol=1e-15, stall_steps=6)
+    loose_opts = LocalizationOptions(
+        grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3
+    )
+    tight_opts = LocalizationOptions(
+        grad_tol=1e-11, relative_drop_tol=1e-15, stall_steps=6
+    )
 
     steps_loose: list[LocalizationStep] = []
     _u_loose, stats_loose = minimize_spread(
@@ -922,14 +929,18 @@ def test_localization_options_and_convergence_telemetry() -> None:
     assert stats_loose["stop_reason"] == stats_loose["stop"] == "grad_tol"
     assert stats_loose["final_grad_norm"] == stats_loose["grad"] <= 1e-2
     assert stats_default["stop_reason"] in {"grad_tol", "relative_drop"}
-    assert stats_tight["final_grad_norm"] < min(0.2 * stats_default["final_grad_norm"], 1e-7)
+    assert stats_tight["final_grad_norm"] < min(
+        0.2 * stats_default["final_grad_norm"], 1e-7
+    )
     assert stats_tight["iters"] > stats_default["iters"] > stats_loose["iters"]
     assert stats_tight["grad_tol"] == pytest.approx(1e-11)
     assert stats_tight["relative_drop_tol"] == pytest.approx(1e-15)
     assert stats_tight["stall_steps"] == 6
     assert len(steps_tight) == int(stats_tight["iters"])
     assert stats_tight["last_step_drop"] == pytest.approx(steps_tight[-1].drop)
-    assert stats_tight["last_step_rel_drop"] == pytest.approx(steps_tight[-1].relative_drop)
+    assert stats_tight["last_step_rel_drop"] == pytest.approx(
+        steps_tight[-1].relative_drop
+    )
     assert steps_tight[-1].decision == stats_tight["stop_reason"]
 
     # Also verify high-level optimize_gauge forwards LocalizationOptions & reaches grad_tol=1e-11
@@ -947,17 +958,24 @@ def test_localization_options_and_convergence_telemetry() -> None:
     orb_sp = HilbertSpace.new([U1Basis.new(o0, i) for i in range(2)])
     g4 = torch.randn(4, 2, 2, dtype=torch.complex128)
     g4 = 0.5 * (g4 - g4.conj().transpose(-1, -2))
-    gauge_in = Tensor(data=torch.linalg.matrix_exp(0.35 * g4), dims=(k_sp, orb_sp, IndexSpace.linear(2)))
+    gauge_in = Tensor(
+        data=torch.linalg.matrix_exp(0.35 * g4),
+        dims=(k_sp, orb_sp, IndexSpace.linear(2)),
+    )
     g_steps: list[LocalizationStep] = []
     _g_out_loose, g_stats_loose = optimize_gauge(
         gauge_in,
         max_iter=200,
-        options=LocalizationOptions(grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3),
+        options=LocalizationOptions(
+            grad_tol=1e-2, relative_drop_tol=1e-12, stall_steps=3
+        ),
     )
     _g_out, g_stats = optimize_gauge(
         gauge_in,
         max_iter=200,
-        options=LocalizationOptions(grad_tol=1e-6, relative_drop_tol=1e-15, stall_steps=6),
+        options=LocalizationOptions(
+            grad_tol=1e-6, relative_drop_tol=1e-15, stall_steps=6
+        ),
         on_step=g_steps.append,
     )
     assert g_stats_loose["stop_reason"] == "grad_tol"

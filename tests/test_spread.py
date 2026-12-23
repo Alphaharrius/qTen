@@ -91,7 +91,9 @@ def _random_orthonormal_frame(
     n_k: int, n_orb: int, n_band: int, seed: int = 0
 ) -> torch.Tensor:
     rng = np.random.default_rng(seed)
-    raw = rng.normal(size=(n_k, n_orb, n_band)) + 1j * rng.normal(size=(n_k, n_orb, n_band))
+    raw = rng.normal(size=(n_k, n_orb, n_band)) + 1j * rng.normal(
+        size=(n_k, n_orb, n_band)
+    )
     q, _r = np.linalg.qr(raw)
     return torch.tensor(np.ascontiguousarray(q), dtype=torch.complex128)
 
@@ -210,7 +212,9 @@ def test_gauge_invariant_spread_equivalence_invariance_and_autograd(
             )
 
     # Exact parity with legacy spread_and_gradient (with MV + orbital phases)
-    st_mv = build_neighbor_stencil(frame, scheme="marzari_vanderbilt", include_orbital_phase=True)
+    st_mv = build_neighbor_stencil(
+        frame, scheme="marzari_vanderbilt", include_orbital_phase=True
+    )
     positions = _orbital_positions(orbs, lat)
     m0 = overlap_map(
         frame,
@@ -281,7 +285,9 @@ def test_gauge_invariant_spread_equivalence_invariance_and_autograd(
     orbs_perm = HilbertSpace.new([list(orbs.elements())[i] for i in perm_idx])
     frame_perm = Tensor(data=u_raw[:, perm_idx, :], dims=(k_space, orbs_perm, band_idx))
     assert float(
-        gauge_invariant_spread(frame_perm, stencil=st_mv, input_kind="frame").data.item()
+        gauge_invariant_spread(
+            frame_perm, stencil=st_mv, input_kind="frame"
+        ).data.item()
     ) == pytest.approx(float(om_i_new.data.item()), rel=1e-13, abs=1e-13)
 
     # 5. Shuffled MomentumSpace invariance
@@ -289,7 +295,9 @@ def test_gauge_invariant_spread_equivalence_invariance_and_autograd(
     try:
         k_elems = list(k_space.elements())
         perm_k = np.random.default_rng(7).permutation(n_k)
-        k_shuf = MomentumSpace(OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k)))
+        k_shuf = MomentumSpace(
+            OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm_k))
+        )
     finally:
         os.environ["QTEN_FORBID_MOMENTUM_MATERIALIZE"] = "1"
     frame_shuf = Tensor(data=u_raw[perm_k], dims=(k_shuf, orbs, band_idx))
@@ -401,7 +409,9 @@ def test_shortest_shell_unimodular_singular_and_nbands_consistency(
     )
     ka = brillouin_zone(lat_a.dual)
     kb = brillouin_zone(lat_b.dual)
-    orbs2 = HilbertSpace.new([U1Basis(coef=sy.Integer(1), base=(("o", i),)) for i in range(2)])
+    orbs2 = HilbertSpace.new(
+        [U1Basis(coef=sy.Integer(1), base=(("o", i),)) for i in range(2)]
+    )
     idx1 = IndexSpace.linear(1)
 
     def _plane_wave_frame(k_sp: MomentumSpace, u_mat: np.ndarray) -> Tensor:
@@ -439,7 +449,9 @@ def test_shortest_shell_unimodular_singular_and_nbands_consistency(
     eye2 = torch.eye(2, dtype=torch.complex128).expand(k_id.dim, -1, -1).clone()
     frame_id = Tensor(data=eye2, dims=(k_id, orbs_id, IndexSpace.linear(2)))
     assert float(
-        gauge_invariant_spread(frame_id, stencil=st_ss, check_orthonormal=True).data.item()
+        gauge_invariant_spread(
+            frame_id, stencil=st_ss, check_orthonormal=True
+        ).data.item()
     ) == pytest.approx(0.0, abs=1e-14)
     assert float(
         gauge_invariant_spread(
@@ -455,7 +467,11 @@ def test_shortest_shell_unimodular_singular_and_nbands_consistency(
     proj_id = Tensor(data=eye2, dims=(k_id, orbs_id, orbs_id))
     assert float(
         gauge_invariant_spread(
-            proj_id, stencil=st_ss, input_kind="projector", n_bands=2, check_orthonormal=True
+            proj_id,
+            stencil=st_ss,
+            input_kind="projector",
+            n_bands=2,
+            check_orthonormal=True,
         ).data.item()
     ) == pytest.approx(0.0, abs=1e-14)
     with pytest.raises(ValueError, match="exceed the orbital dimension"):
@@ -464,7 +480,11 @@ def test_shortest_shell_unimodular_singular_and_nbands_consistency(
         )
     with pytest.raises(ValueError, match="trace deviates"):
         gauge_invariant_spread(
-            proj_id, stencil=st_ss, input_kind="projector", n_bands=1, check_orthonormal=True
+            proj_id,
+            stencil=st_ss,
+            input_kind="projector",
+            n_bands=1,
+            check_orthonormal=True,
         )
     bad_proj = Tensor(data=0.5 * eye2, dims=(k_id, orbs_id, orbs_id))
     with pytest.raises(ValueError, match="Hermitian idempotent"):
@@ -490,7 +510,9 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
     st_no = build_neighbor_stencil(frame, include_orbital_phase=False)
     assert isinstance(st_per.transport, PeriodicTransport)
     assert st_per.include_orbital_phase is False
-    assert float(gauge_invariant_spread(frame, stencil=st_per).data.item()) == pytest.approx(
+    assert float(
+        gauge_invariant_spread(frame, stencil=st_per).data.item()
+    ) == pytest.approx(
         float(gauge_invariant_spread(frame, stencil=st_no).data.item()),
         rel=1e-13,
         abs=1e-13,
@@ -507,7 +529,9 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
     # Periodic geometry-only stencil may accept explicit OrbitalEmbedding without conflict
     emb_explicit = OrbitalEmbedding.from_space(orbs)
     om_comb = float(
-        gauge_invariant_spread(frame, stencil=st_per, transport=emb_explicit).data.item()
+        gauge_invariant_spread(
+            frame, stencil=st_per, transport=emb_explicit
+        ).data.item()
     )
     assert om_comb == pytest.approx(om_orb, rel=1e-13, abs=1e-13)
 
@@ -562,7 +586,10 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
             U1Basis.new(
                 Offset(
                     ImmutableDenseMatrix(
-                        [sy.Rational(str(pos_shifted[i, 0])), sy.Rational(str(pos_shifted[i, 1]))]
+                        [
+                            sy.Rational(str(pos_shifted[i, 0])),
+                            sy.Rational(str(pos_shifted[i, 1])),
+                        ]
                     ),
                     aff,
                 ),
@@ -571,22 +598,33 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
             for i in range(n_orb)
         ]
     )
-    u_shifted = torch.from_numpy(np.exp(1j * (k_cart @ int_shifts.T))).unsqueeze(-1) * u_raw
+    u_shifted = (
+        torch.from_numpy(np.exp(1j * (k_cart @ int_shifts.T))).unsqueeze(-1) * u_raw
+    )
     frame_shifted = Tensor(data=u_shifted, dims=(k_space, orbs_shifted, band_idx))
     assert float(
         gauge_invariant_spread(frame_shifted, transport="orbital").data.item()
     ) == pytest.approx(om_orb, rel=1e-13, abs=1e-13)
-    assert abs(
-        float(gauge_invariant_spread(frame_shifted, transport="periodic").data.item())
-        - float(gauge_invariant_spread(frame, transport="periodic").data.item())
-    ) > 1e-3
+    assert (
+        abs(
+            float(
+                gauge_invariant_spread(frame_shifted, transport="periodic").data.item()
+            )
+            - float(gauge_invariant_spread(frame, transport="periodic").data.item())
+        )
+        > 1e-3
+    )
 
     # 4. ProjectedTransport (single and nested) parity with explicit lifted Psi = W U
     s3 = IndexSpace.linear(3)
     s2 = IndexSpace.linear(2)
     s1 = IndexSpace.linear(1)
-    w43 = Tensor(data=_random_orthonormal_frame(n_k, n_orb, 3, seed=81), dims=(k_space, orbs, s3))
-    w32 = Tensor(data=_random_orthonormal_frame(n_k, 3, 2, seed=82), dims=(k_space, s3, s2))
+    w43 = Tensor(
+        data=_random_orthonormal_frame(n_k, n_orb, 3, seed=81), dims=(k_space, orbs, s3)
+    )
+    w32 = Tensor(
+        data=_random_orthonormal_frame(n_k, 3, 2, seed=82), dims=(k_space, s3, s2)
+    )
     u21 = _random_orthonormal_frame(n_k, 2, 1, seed=83)
     f21 = Tensor(data=u21, dims=(k_space, s2, s1))
     p22 = Tensor(data=u21 @ u21.mH, dims=(k_space, s2, s2))
@@ -601,16 +639,24 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
     assert isinstance(st_nested.transport, ProjectedTransport)
     assert st_nested.include_orbital_phase is False
     om_lifted = float(gauge_invariant_spread(lifted, stencil=st_orb).data.item())
-    om_proj_f = float(gauge_invariant_spread(f21, stencil=st_nested, input_kind="frame").data.item())
+    om_proj_f = float(
+        gauge_invariant_spread(f21, stencil=st_nested, input_kind="frame").data.item()
+    )
     om_proj_p = float(
-        gauge_invariant_spread(p22, stencil=st_nested, input_kind="projector", n_bands=1).data.item()
+        gauge_invariant_spread(
+            p22, stencil=st_nested, input_kind="projector", n_bands=1
+        ).data.item()
     )
     assert om_proj_f == pytest.approx(om_lifted, rel=1e-13, abs=1e-13)
     assert om_proj_p == pytest.approx(om_lifted, rel=1e-13, abs=1e-13)
     # Must differ from naive periodic spread in the 2-band effective space
-    assert abs(
-        om_proj_f - float(gauge_invariant_spread(f21, transport="periodic").data.item())
-    ) > 1e-3
+    assert (
+        abs(
+            om_proj_f
+            - float(gauge_invariant_spread(f21, transport="periodic").data.item())
+        )
+        > 1e-3
+    )
 
     # Autograd through ProjectedTransport in gauge_invariant_spread
     _lat2, k2, orbs2 = _cubic_setup((2, 2), distinct_offsets=True)
@@ -633,9 +679,9 @@ def test_spread_transport_integration_guards_relabeling_and_projection(
     assert torch.autograd.gradcheck(_om_proj_fn, (u_a, w_a))
 
     # Keep proj unused-warning free
-    assert float(gauge_invariant_spread(proj, stencil=st_orb, input_kind="projector").data.item()) == pytest.approx(
-        om_orb, rel=1e-13, abs=1e-13
-    )
+    assert float(
+        gauge_invariant_spread(proj, stencil=st_orb, input_kind="projector").data.item()
+    ) == pytest.approx(om_orb, rel=1e-13, abs=1e-13)
 
 
 def test_spread_reuses_stencil_with_unlabeled_orbital_embedding_under_permutation(
@@ -654,9 +700,12 @@ def test_spread_reuses_stencil_with_unlabeled_orbital_embedding_under_permutatio
     idx1 = IndexSpace.linear(1)
     u_raw = _random_orthonormal_frame(k_space.dim, 2, 1, seed=101)
     frame = Tensor(data=u_raw, dims=(k_space, orbs2, idx1))
-    frame_perm = Tensor(data=u_raw[:, [1, 0], :].clone(), dims=(k_space, orbs2_perm, idx1))
+    frame_perm = Tensor(
+        data=u_raw[:, [1, 0], :].clone(), dims=(k_space, orbs2_perm, idx1)
+    )
     proj_perm = Tensor(
-        data=frame_perm.data @ frame_perm.data.mH, dims=(k_space, orbs2_perm, orbs2_perm)
+        data=frame_perm.data @ frame_perm.data.mH,
+        dims=(k_space, orbs2_perm, orbs2_perm),
     )
 
     st_unlabeled = build_neighbor_stencil(frame, transport=emb_unlabeled)
@@ -665,7 +714,9 @@ def test_spread_reuses_stencil_with_unlabeled_orbital_embedding_under_permutatio
 
     om_ref = float(gauge_invariant_spread(frame, stencil=st_unlabeled).data.item())
     om_perm_f = float(
-        gauge_invariant_spread(frame_perm, stencil=st_unlabeled, input_kind="frame").data.item()
+        gauge_invariant_spread(
+            frame_perm, stencil=st_unlabeled, input_kind="frame"
+        ).data.item()
     )
     om_perm_p = float(
         gauge_invariant_spread(
@@ -699,7 +750,9 @@ def test_spread_reuses_stencil_with_unlabeled_orbital_embedding_under_permutatio
         transport=emb_unlabeled,
     )
     assert float(
-        gauge_invariant_spread(frame_perm, stencil=st_manual, input_kind="frame").data.item()
+        gauge_invariant_spread(
+            frame_perm, stencil=st_manual, input_kind="frame"
+        ).data.item()
     ) == pytest.approx(om_ref, rel=1e-13, abs=1e-13)
     assert float(
         gauge_invariant_spread(
@@ -714,6 +767,8 @@ def test_spread_reuses_stencil_with_unlabeled_orbital_embedding_under_permutatio
     st_replaced = dataclasses.replace(st_unlabeled, transport=emb_zero)
     st_zero_fresh = build_neighbor_stencil(frame, transport=emb_zero)
     om_replaced = float(gauge_invariant_spread(frame, stencil=st_replaced).data.item())
-    om_zero_fresh = float(gauge_invariant_spread(frame, stencil=st_zero_fresh).data.item())
+    om_zero_fresh = float(
+        gauge_invariant_spread(frame, stencil=st_zero_fresh).data.item()
+    )
     assert om_replaced == pytest.approx(om_zero_fresh, rel=1e-13, abs=1e-13)
     assert abs(om_replaced - om_ref) > 1e-3

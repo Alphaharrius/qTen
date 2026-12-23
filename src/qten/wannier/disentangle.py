@@ -145,7 +145,11 @@ def _emit_step_event(
                 y_src = orthogonal_complement(
                     Tensor(
                         data=state_raw,
-                        dims=(orig_k_dim, IndexSpace.linear(m_free), IndexSpace.linear(r_state)),
+                        dims=(
+                            orig_k_dim,
+                            IndexSpace.linear(m_free),
+                            IndexSpace.linear(r_state),
+                        ),
                     ),
                     rank=m_free - r_state,
                     method="eigh",
@@ -381,9 +385,13 @@ def _disentangle_subspace_core(
     snapshot_frame: SnapshotMode = False,
 ) -> DisentangleResult:
     if not isinstance(outer_frame, Tensor):
-        raise TypeError(f"outer_frame must be a Tensor, got {type(outer_frame).__name__}.")
+        raise TypeError(
+            f"outer_frame must be a Tensor, got {type(outer_frame).__name__}."
+        )
     if not isinstance(initial_frame, Tensor):
-        raise TypeError(f"initial_frame must be a Tensor, got {type(initial_frame).__name__}.")
+        raise TypeError(
+            f"initial_frame must be a Tensor, got {type(initial_frame).__name__}."
+        )
     if frozen_frame is not None and not isinstance(frozen_frame, Tensor):
         raise TypeError(
             f"frozen_frame must be a Tensor or None, got {type(frozen_frame).__name__}."
@@ -418,10 +426,10 @@ def _disentangle_subspace_core(
             f"method must be 'grassmann' or 'fixed_point', got {method!r}."
         )
     if on_step is not None and not callable(on_step):
-        raise TypeError(f"on_step must be callable or None, got {type(on_step).__name__}.")
-    if not (
-        isinstance(snapshot_frame, bool) or snapshot_frame in ("reduced", "full")
-    ):
+        raise TypeError(
+            f"on_step must be callable or None, got {type(on_step).__name__}."
+        )
+    if not (isinstance(snapshot_frame, bool) or snapshot_frame in ("reduced", "full")):
         raise ValueError(
             f"snapshot_frame must be bool, 'reduced', or 'full', got {snapshot_frame!r}."
         )
@@ -460,9 +468,7 @@ def _disentangle_subspace_core(
     orth_tol_val = _validate_real_scalar(
         orthonormality_tol, "orthonormality_tol", allow_zero=False
     )
-    chunk_val = (
-        None if chunk_k is None else _validate_positive_int(chunk_k, "chunk_k")
-    )
+    chunk_val = None if chunk_k is None else _validate_positive_int(chunk_k, "chunk_k")
 
     for label, tensor in (
         ("outer_frame", outer_frame),
@@ -474,9 +480,7 @@ def _disentangle_subspace_core(
             continue
         dt = tensor.data.dtype
         if dt == torch.bool or (not dt.is_floating_point and not dt.is_complex):
-            raise TypeError(
-                f"{label} must have floating or complex dtype, got {dt}."
-            )
+            raise TypeError(f"{label} must have floating or complex dtype, got {dt}.")
     device = outer_frame.data.device
     for label, tensor in (
         ("initial_frame", initial_frame),
@@ -556,9 +560,7 @@ def _disentangle_subspace_core(
     with torch.no_grad():
         outer_work = outer_al.data.detach().to(dtype=work_dtype)
         init_work = init_al.data.detach().to(dtype=work_dtype)
-        frz_work = (
-            None if frz_al is None else frz_al.data.detach().to(dtype=work_dtype)
-        )
+        frz_work = None if frz_al is None else frz_al.data.detach().to(dtype=work_dtype)
 
         _validate_frame_inclusions(
             outer_work,
@@ -585,7 +587,9 @@ def _disentangle_subspace_core(
         weight_sum = float(np.sum(weights))
 
         def _wrap_output(data_work: torch.Tensor, *, keep_init_cols: bool) -> Tensor:
-            col_dim = orig_init_col_dim if keep_init_cols else IndexSpace.linear(total_rank)
+            col_dim = (
+                orig_init_col_dim if keep_init_cols else IndexSpace.linear(total_rank)
+            )
             out_t = Tensor(
                 data=data_work.to(dtype=out_dtype),
                 dims=(outer_al.dims[0], outer_al.dims[1], col_dim),
@@ -626,26 +630,36 @@ def _disentangle_subspace_core(
         # Zero-free-dimensions fast path: avoid passing 0-column arrays to eigh/SVD
         if n_frozen == total_rank or total_rank == m_outer:
             precond_scale_nf: float | None = 1.0 if preconditioner is None else 0.0
-            om_after, _gn_b, _pgn_b, _dd_b, _pgn_hb, _dd_hb, _pn_b, orth_e, outer_l, frz_l, _chg = (
-                _eval_returned_metrics(
-                    init_work,
-                    outer_work,
-                    frz_work if n_frozen > 0 else None,
-                    init_work,
-                    None,
-                    None,
-                    0.0,
-                    b_vectors,
-                    weights,
-                    nb_tensor,
-                    bound_transport,
-                    eb_tensor,
-                    weight_sum=weight_sum,
-                    total_rank=total_rank,
-                    chunk_k=chunk_val,
-                    out_dtype=out_dtype,
-                    force_unchanged=True,
-                )
+            (
+                om_after,
+                _gn_b,
+                _pgn_b,
+                _dd_b,
+                _pgn_hb,
+                _dd_hb,
+                _pn_b,
+                orth_e,
+                outer_l,
+                frz_l,
+                _chg,
+            ) = _eval_returned_metrics(
+                init_work,
+                outer_work,
+                frz_work if n_frozen > 0 else None,
+                init_work,
+                None,
+                None,
+                0.0,
+                b_vectors,
+                weights,
+                nb_tensor,
+                bound_transport,
+                eb_tensor,
+                weight_sum=weight_sum,
+                total_rank=total_rank,
+                chunk_k=chunk_val,
+                out_dtype=out_dtype,
+                force_unchanged=True,
             )
             return {
                 "subspace": _wrap_output(init_work, keep_init_cols=True),
@@ -689,7 +703,11 @@ def _disentangle_subspace_core(
             )
             init_t = Tensor(
                 data=init_work,
-                dims=(outer_al.dims[0], outer_al.dims[1], IndexSpace.linear(total_rank)),
+                dims=(
+                    outer_al.dims[0],
+                    outer_al.dims[1],
+                    IndexSpace.linear(total_rank),
+                ),
             )
             f_free_t = orthogonal_complement(
                 frz_t,
@@ -731,7 +749,9 @@ def _disentangle_subspace_core(
 
         y0_pol = _grassmann_retract_polar(y0_raw, None, 0.0, chunk_val)
         if y0_pol is None:
-            raise ValueError("Initial reduced frame is rank-deficient inside outer_frame.")
+            raise ValueError(
+                "Initial reduced frame is rank-deficient inside outer_frame."
+            )
         y_cur = y0_pol
 
         d_free: torch.Tensor | None = None
@@ -959,13 +979,16 @@ def _disentangle_subspace_core(
                         if state_cand is not None:
                             armijo_ok = (
                                 math.isfinite(omega_cand)
-                                and omega_cand <= prev_omega + _ARMIJO_C * eta_hat * dir_deriv_hat
+                                and omega_cand
+                                <= prev_omega + _ARMIJO_C * eta_hat * dir_deriv_hat
                                 and (omega_cand < prev_omega or dir_deriv_hat == 0.0)
                             )
                             if armijo_ok:
                                 if use_complement:
                                     z_cur = state_cand
-                                    y_cur = _transport_primal_step(y_cur, z_cur, chunk_val)
+                                    y_cur = _transport_primal_step(
+                                        y_cur, z_cur, chunk_val
+                                    )
                                 else:
                                     y_cur = state_cand
                                 omega_cur = omega_cand
@@ -1005,8 +1028,10 @@ def _disentangle_subspace_core(
                             total_rank=total_rank,
                             chunk_k=chunk_val,
                         )
-                        xi_cur, p_grad_norm_hat, dir_deriv_hat = _apply_psd_preconditioner(
-                            z_cur, g_cur, d_free, d_is_diag, chunk_val
+                        xi_cur, p_grad_norm_hat, dir_deriv_hat = (
+                            _apply_psd_preconditioner(
+                                z_cur, g_cur, d_free, d_is_diag, chunk_val
+                            )
                         )
                     else:
                         omega_cur, g_cur, grad_norm = _eval_omega_and_grad(
@@ -1023,8 +1048,10 @@ def _disentangle_subspace_core(
                             total_rank=total_rank,
                             chunk_k=chunk_val,
                         )
-                        xi_cur, p_grad_norm_hat, dir_deriv_hat = _apply_psd_preconditioner(
-                            y_cur, g_cur, d_free, d_is_diag, chunk_val
+                        xi_cur, p_grad_norm_hat, dir_deriv_hat = (
+                            _apply_psd_preconditioner(
+                                y_cur, g_cur, d_free, d_is_diag, chunk_val
+                            )
                         )
                     history.append(omega_cur)
                     if on_step is not None:
@@ -1160,29 +1187,35 @@ def _disentangle_subspace_core(
                         z_new = torch.empty_like(z_cur)
                         for k0 in range(0, n_k, step_k):
                             k1 = min(k0 + step_k, n_k)
-                            _ev, vec = batched_cpu_linalg(torch.linalg.eigh, m_mix[k0:k1])
+                            _ev, vec = batched_cpu_linalg(
+                                torch.linalg.eigh, m_mix[k0:k1]
+                            )
                             z_new[k0:k1] = vec[..., :r_comp]
                         d_proj = _rms_projector_displacement(z_new, z_cur, chunk_val)
-                        m_feas_new, omega_new, grad_norm_new = _eval_m_tot_and_omega_comp(
-                            z_new,
-                            f_free,
-                            m_bias,
-                            e_const,
-                            edge_list,
-                            b_vectors,
-                            nb_tensor,
-                            bound_transport,
-                            eb_tensor,
-                            weight_sum=weight_sum,
-                            total_rank=total_rank,
-                            chunk_k=chunk_val,
+                        m_feas_new, omega_new, grad_norm_new = (
+                            _eval_m_tot_and_omega_comp(
+                                z_new,
+                                f_free,
+                                m_bias,
+                                e_const,
+                                edge_list,
+                                b_vectors,
+                                nb_tensor,
+                                bound_transport,
+                                eb_tensor,
+                                weight_sum=weight_sum,
+                                total_rank=total_rank,
+                                chunk_k=chunk_val,
+                            )
                         )
                         z_cur = z_new
                     else:
                         y_new = torch.empty_like(y_cur)
                         for k0 in range(0, n_k, step_k):
                             k1 = min(k0 + step_k, n_k)
-                            _ev, vec = batched_cpu_linalg(torch.linalg.eigh, m_mix[k0:k1])
+                            _ev, vec = batched_cpu_linalg(
+                                torch.linalg.eigh, m_mix[k0:k1]
+                            )
                             y_new[k0:k1] = vec[..., -r_free:]
                         d_proj = _rms_projector_displacement(y_new, y_cur, chunk_val)
                         m_feas_new, omega_new, grad_norm_new = _eval_m_tot_and_omega(
@@ -1275,7 +1308,8 @@ def _disentangle_subspace_core(
                     del m_feas_new
 
                 if not math.isfinite(omega_cur) or omega_cur > (
-                    omega_internal_init + _ROLLBACK_REL_TOL * max(abs(omega_internal_init), 1.0)
+                    omega_internal_init
+                    + _ROLLBACK_REL_TOL * max(abs(omega_internal_init), 1.0)
                 ):
                     rolled_back = True
                     converged = False
@@ -1359,7 +1393,9 @@ def _disentangle_subspace_core(
             eps_out = float(torch.finfo(out_dtype).eps)
             omega_scale = max(abs(omega_i_before), w_abs * float(total_rank), 1.0)
             output_omega_tol = max(_ROLLBACK_REL_TOL, 64.0 * eps_out) * omega_scale
-            output_orth_tol = max(orth_tol_val, 32.0 * eps_out * math.sqrt(float(total_rank)))
+            output_orth_tol = max(
+                orth_tol_val, 32.0 * eps_out * math.sqrt(float(total_rank))
+            )
             output_constraint_tol = max(
                 orth_tol_val,
                 32.0 * eps_out * math.sqrt(float(max(total_rank, n_frozen))),

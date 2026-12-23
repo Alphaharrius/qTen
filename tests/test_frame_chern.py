@@ -38,7 +38,9 @@ def _qwxz_2d(
         unit_cell={"r": ImmutableDenseMatrix([0, 0])},
     )
     k_space = brillouin_zone(lattice.dual)
-    orb = HilbertSpace.new(U1Basis(coef=sy.Integer(1), base=(("b", i),)) for i in range(2))
+    orb = HilbertSpace.new(
+        U1Basis(coef=sy.Integer(1), base=(("b", i),)) for i in range(2)
+    )
     coords = torch.tensor(np.asarray(k_space.fractional_coords(), dtype=np.float64))
     kx = 2.0 * math.pi * coords[:, 0]
     ky = 2.0 * math.pi * coords[:, 1]
@@ -147,7 +149,9 @@ def test_frame_chern_parity_shuffle_sheared_gauge_and_errors(
         assert got["nearest_integer"] == expected_c
         assert got["nearest_integer"] == ref["nearest_integer"]
         assert got["chern"] == pytest.approx(ref["chern"], rel=1e-13, abs=1e-13)
-        assert torch.allclose(got["berry_flux"].data, ref["berry_flux"].data, atol=1e-13)
+        assert torch.allclose(
+            got["berry_flux"].data, ref["berry_flux"].data, atol=1e-13
+        )
         assert got["min_link_singular_value"] > 0.1
         assert math.isfinite(got["min_link_logabsdet"])
 
@@ -156,18 +160,23 @@ def test_frame_chern_parity_shuffle_sheared_gauge_and_errors(
     _ev, vec = eigh(ham)
     u0 = vec.data[:, :, :1]
     rng = np.random.default_rng(123)
-    phases = torch.exp(1j * torch.tensor(rng.uniform(-math.pi, math.pi, size=(ham.dims[0].dim, 1, 1))))
+    phases = torch.exp(
+        1j * torch.tensor(rng.uniform(-math.pi, math.pi, size=(ham.dims[0].dim, 1, 1)))
+    )
     frame_rot = Tensor(data=u0 * phases, dims=(ham.dims[0], ham.dims[1], band1))
     res_0 = frame_chern_number(Tensor(data=u0, dims=(ham.dims[0], ham.dims[1], band1)))
     res_rot = frame_chern_number(frame_rot)
     assert res_rot["nearest_integer"] == res_0["nearest_integer"]
-    assert torch.allclose(res_rot["berry_flux"].data, res_0["berry_flux"].data, atol=1e-13)
+    assert torch.allclose(
+        res_rot["berry_flux"].data, res_0["berry_flux"].data, atol=1e-13
+    )
 
     # Shuffled MomentumSpace and sheared 2D boundary cell both preserve pointwise berry_flux
     ham_shuf_src = _qwxz_2d(ImmutableDenseMatrix.diag(6, 4), mass=-1.0)
     _ev_s, vec_s = eigh(ham_shuf_src)
     frame_ref = Tensor(
-        data=vec_s.data[:, :, :1], dims=(ham_shuf_src.dims[0], ham_shuf_src.dims[1], band1)
+        data=vec_s.data[:, :, :1],
+        dims=(ham_shuf_src.dims[0], ham_shuf_src.dims[1], band1),
     )
     res_ref = frame_chern_number(frame_ref)
 
@@ -175,12 +184,15 @@ def test_frame_chern_parity_shuffle_sheared_gauge_and_errors(
     try:
         k_elems = list(ham_shuf_src.dims[0].elements())
         perm = rng.permutation(len(k_elems))
-        k_shuf = MomentumSpace(OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm)))
+        k_shuf = MomentumSpace(
+            OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm))
+        )
         ham_shear = _qwxz_2d(ImmutableDenseMatrix([[6, 2], [0, 6]]), mass=-1.0)
         _ev_sh, vec_sh = eigh(ham_shear)
         ref_shear = chern_number(ham_shear, n_occupied=1, method="fhs")
         frame_shear = Tensor(
-            data=vec_sh.data[:, :, :1], dims=(ham_shear.dims[0], ham_shear.dims[1], band1)
+            data=vec_sh.data[:, :, :1],
+            dims=(ham_shear.dims[0], ham_shear.dims[1], band1),
         )
         got_shear = frame_chern_number(frame_shear)
         assert got_shear["nearest_integer"] == ref_shear["nearest_integer"]
@@ -190,7 +202,9 @@ def test_frame_chern_parity_shuffle_sheared_gauge_and_errors(
     finally:
         os.environ["QTEN_FORBID_MOMENTUM_MATERIALIZE"] = "1"
 
-    frame_shuf = Tensor(data=vec_s.data[perm, :, :1], dims=(k_shuf, ham_shuf_src.dims[1], band1))
+    frame_shuf = Tensor(
+        data=vec_s.data[perm, :, :1], dims=(k_shuf, ham_shuf_src.dims[1], band1)
+    )
     res_shuf = frame_chern_number(frame_shuf)
     assert res_shuf["nearest_integer"] == res_ref["nearest_integer"]
     assert torch.allclose(
@@ -252,17 +266,25 @@ def test_high_rank_slogdet_vs_sigma_min_singularity_counterexamples(
             u_grid[k_i, :60, :] = torch.eye(60, dtype=torch.complex128)
         else:
             u_grid[k_i, :60, :] = 0.5 * torch.eye(60, dtype=torch.complex128)
-            u_grid[k_i, 60:, :] = (math.sqrt(3.0) / 2.0) * torch.eye(60, dtype=torch.complex128)
+            u_grid[k_i, 60:, :] = (math.sqrt(3.0) / 2.0) * torch.eye(
+                60, dtype=torch.complex128
+            )
 
     res_60 = frame_chern_number(Tensor(data=u_grid, dims=(k_space, orb120, band60)))
     assert res_60["has_singular_links"] is False
     assert res_60["nearest_integer"] == 0
     assert res_60["min_link_singular_value"] == pytest.approx(0.5, rel=1e-12)
-    assert res_60["min_link_logabsdet"] == pytest.approx(60.0 * math.log(0.5), rel=1e-12)
+    assert res_60["min_link_logabsdet"] == pytest.approx(
+        60.0 * math.log(0.5), rel=1e-12
+    )
 
     # 4. True rank-1 singular overlap (sigma_min = 0) raises or returns NaN/None appropriately
     u_sing = u_grid.clone()
-    row_x1 = next(i for i in range(4) if int(round(coords[i, 0] * 2)) == 1 and int(round(coords[i, 1] * 2)) == 0)
+    row_x1 = next(
+        i
+        for i in range(4)
+        if int(round(coords[i, 0] * 2)) == 1 and int(round(coords[i, 1] * 2)) == 0
+    )
     # Replace column 0 at (1/2, 0) with orthogonal vector e_60 -> M[:, 0] == 0 so sigma_min == 0
     u_sing[row_x1, :, 0] = 0.0
     u_sing[row_x1, 60, 0] = 1.0
@@ -291,15 +313,29 @@ def test_slice_chern_numbers_jumps_orientation_shuffle_and_singularity(
     assert res_s["plane_axes"] == (0, 1)
     assert res_s["grid_shape"] == (8, 8, 8)
     assert not bool(np.any(res_s["singular_slices"]))
-    c_single_gapped = [int(round(float(res_s["cherns"][z]))) for z in range(8) if g_s[z]]
+    c_single_gapped = [
+        int(round(float(res_s["cherns"][z]))) for z in range(8) if g_s[z]
+    ]
     assert set(c_single_gapped) == {-1, 0} or set(c_single_gapped) == {1, 0}
     # Step across gap closure kz = 1/3 (between z=2 (kz=0.25) and z=3 (kz=0.375)) has |dC| = 1
-    assert abs(int(res_s["nearest_integers"][2] or 0) - int(res_s["nearest_integers"][3] or 0)) == 1
+    assert (
+        abs(
+            int(res_s["nearest_integers"][2] or 0)
+            - int(res_s["nearest_integers"][3] or 0)
+        )
+        == 1
+    )
 
     # 2. Double Chern jump |dC| = 2
     frame_d, _k_d, gaps_d = _layered_3d_frame((8, 8, 8), mode="double")
     res_d = slice_chern_numbers(frame_d, axis=2)
-    assert abs(int(res_d["nearest_integers"][2] or 0) - int(res_d["nearest_integers"][3] or 0)) == 2
+    assert (
+        abs(
+            int(res_d["nearest_integers"][2] or 0)
+            - int(res_d["nearest_integers"][3] or 0)
+        )
+        == 2
+    )
     assert gaps_d.min() >= 0.0
 
     # 3. Opposite Chern jumps inside a slab (z=1..7 -> z=2 vs z=6) give net dC = 0
@@ -313,7 +349,9 @@ def test_slice_chern_numbers_jumps_orientation_shuffle_and_singularity(
     assert res_z["nearest_integers"][1] != res_z["nearest_integers"][4]
 
     # 4. In-plane orientation reversal flips Chern sign identically
-    frame_flip, _kf, _gf = _layered_3d_frame((8, 8, 8), mode="single", flip_orientation=True)
+    frame_flip, _kf, _gf = _layered_3d_frame(
+        (8, 8, 8), mode="single", flip_orientation=True
+    )
     res_flip = slice_chern_numbers(frame_flip, axis=2)
     assert np.allclose(res_flip["cherns"], -res_s["cherns"], atol=1e-13)
 
@@ -323,18 +361,24 @@ def test_slice_chern_numbers_jumps_orientation_shuffle_and_singularity(
     os.environ.pop("QTEN_FORBID_MOMENTUM_MATERIALIZE", None)
     try:
         k_elems = list(k_s.elements())
-        k_shuf = MomentumSpace(OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm)))
+        k_shuf = MomentumSpace(
+            OrderedDict((k_elems[int(i)], p) for p, i in enumerate(perm))
+        )
     finally:
         os.environ["QTEN_FORBID_MOMENTUM_MATERIALIZE"] = "1"
     frame_shuf = Tensor(data=frame_s.data[perm], dims=frame_s.dims)
-    frame_shuf = Tensor(data=frame_shuf.data, dims=(k_shuf, frame_s.dims[1], frame_s.dims[2]))
+    frame_shuf = Tensor(
+        data=frame_shuf.data, dims=(k_shuf, frame_s.dims[1], frame_s.dims[2])
+    )
     res_shuf = slice_chern_numbers(frame_shuf, axis=2)
     assert np.allclose(res_shuf["cherns"], res_s["cherns"], atol=1e-13)
     flux_canon = (
         res_s["berry_flux"].data.numpy()[res_s["canonical_order"]].reshape(8, 8, 8)
     )
     flux_shuf_canon = (
-        res_shuf["berry_flux"].data.numpy()[res_shuf["canonical_order"]].reshape(8, 8, 8)
+        res_shuf["berry_flux"]
+        .data.numpy()[res_shuf["canonical_order"]]
+        .reshape(8, 8, 8)
     )
     assert np.allclose(flux_shuf_canon, flux_canon, atol=1e-13)
 
@@ -348,7 +392,9 @@ def test_slice_chern_numbers_jumps_orientation_shuffle_and_singularity(
     u_bad_flat[res_s["canonical_order"]] = u_bad.reshape(-1, 2, 1)
     frame_bad = Tensor(data=u_bad_flat, dims=frame_s.dims)
 
-    with pytest.raises(RuntimeError, match="Slice 1 along axis 2 has a singular overlap"):
+    with pytest.raises(
+        RuntimeError, match="Slice 1 along axis 2 has a singular overlap"
+    ):
         slice_chern_numbers(frame_bad, axis=2, on_singular="raise")
     res_bad_nan = slice_chern_numbers(frame_bad, axis=2, on_singular="nan")
     assert res_bad_nan["singular_slices"].tolist() == [
@@ -398,8 +444,10 @@ def test_frame_and_slice_chern_dtypes_and_bool_rejection(
     # Non-trivial smooth float16 real frame (cosine/sine rotation over 2D BZ)
     coords2 = np.asarray(ham2.dims[0].fractional_coords(), dtype=np.float64)
     kx2 = torch.tensor(2.0 * math.pi * coords2[:, 0], dtype=torch.float64)
-    f16_rot = torch.stack((torch.cos(kx2), torch.sin(kx2)), dim=-1).unsqueeze(-1).to(
-        torch.float16
+    f16_rot = (
+        torch.stack((torch.cos(kx2), torch.sin(kx2)), dim=-1)
+        .unsqueeze(-1)
+        .to(torch.float16)
     )
     res_f16_rot = frame_chern_number(
         Tensor(data=f16_rot, dims=dims2), orthonormality_tol=1e-2
@@ -440,7 +488,9 @@ def test_slice_chern_numbers_chunk_slices_parity_and_validation(
         got = slice_chern_numbers(frame_s, axis=2, chunk_slices=chunk)
         assert np.allclose(got["cherns"], ref["cherns"], atol=1e-14)
         assert got["nearest_integers"] == ref["nearest_integers"]
-        assert torch.allclose(got["berry_flux"].data, ref["berry_flux"].data, atol=1e-14)
+        assert torch.allclose(
+            got["berry_flux"].data, ref["berry_flux"].data, atol=1e-14
+        )
         assert np.allclose(
             got["min_link_singular_value"], ref["min_link_singular_value"], atol=1e-14
         )
@@ -472,8 +522,12 @@ def test_slice_chern_numbers_chunk_slices_parity_and_validation(
             atol=1e-14,
             equal_nan=True,
         )
-        with pytest.raises(RuntimeError, match="Slice 1 along axis 2 has a singular overlap"):
-            slice_chern_numbers(frame_bad, axis=2, on_singular="raise", chunk_slices=chunk)
+        with pytest.raises(
+            RuntimeError, match="Slice 1 along axis 2 has a singular overlap"
+        ):
+            slice_chern_numbers(
+                frame_bad, axis=2, on_singular="raise", chunk_slices=chunk
+            )
 
     for bad_chunk in (0, -2, True):
         with pytest.raises(ValueError, match="chunk_slices"):

@@ -64,15 +64,18 @@ def test_filter_spec_contracts_immutability_and_factory() -> None:
         assert spec.regularity == reg
         assert spec.zero_order == order
         assert spec.is_one_sided is is_one_sided
-        assert filter_spec(
-            name,
-            delta=spec.delta,
-            **(
-                {"shift": spec.shift, "sigma": spec.sigma}
-                if isinstance(spec, ErfcShiftFilter)
-                else {}
-            ),
-        ) == spec
+        assert (
+            filter_spec(
+                name,
+                delta=spec.delta,
+                **(
+                    {"shift": spec.shift, "sigma": spec.sigma}
+                    if isinstance(spec, ErfcShiftFilter)
+                    else {}
+                ),
+            )
+            == spec
+        )
         assert hash(spec) == hash(spec.rescaled(1.0))
         with pytest.raises(dataclasses.FrozenInstanceError):
             spec.delta = 1.0  # type: ignore[misc]
@@ -90,9 +93,7 @@ def test_filter_spec_contracts_immutability_and_factory() -> None:
     # erfc_shift defaults sigma = delta and shift = 0.0
     es_default = erfc_shift(0.4)
     assert es_default == ErfcShiftFilter(delta=0.4, sigma=0.4, shift=0.0)
-    assert es_default.rescaled(0.25) == ErfcShiftFilter(
-        delta=0.1, sigma=0.1, shift=0.0
-    )
+    assert es_default.rescaled(0.25) == ErfcShiftFilter(delta=0.1, sigma=0.1, shift=0.0)
 
 
 def test_filter_validation_errors() -> None:
@@ -159,7 +160,10 @@ def test_filter_validation_errors() -> None:
 
     orb = _band_space("v", 2)
     op = Tensor(
-        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(2, -1, -1).clone(),
+        data=torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(2, -1, -1)
+        .clone(),
         dims=(idx_k, orb, orb),
     )
     with pytest.raises(ValueError):
@@ -218,7 +222,11 @@ def test_filter_mathematical_properties_and_gevrey_continuity(
     assert float(g_gev[s == 1e-9].item()) == 0.0
     x_small = s_small / delta  # x = 0.05 -> x^2 - 1/x^2 = -399.9975
     expected_small = float(
-        torch.sigmoid(torch.tensor(x_small * x_small - 1.0 / (x_small * x_small), dtype=torch.float64))
+        torch.sigmoid(
+            torch.tensor(
+                x_small * x_small - 1.0 / (x_small * x_small), dtype=torch.float64
+            )
+        )
     )
     assert expected_small < 1e-100
     assert float(g_gev[s == s_small].item()) == pytest.approx(
@@ -248,7 +256,9 @@ def test_filter_regularity_orders_via_autograd(
     (dy_g,) = torch.autograd.grad(y_g, s_probe, create_graph=True)
     (d2y_g,) = torch.autograd.grad(dy_g, s_probe)
     assert float(y_g.detach().item()) == pytest.approx((1e-3 / delta) ** 2, rel=1e-4)
-    assert float(dy_g.detach().item()) == pytest.approx(2.0 * 1e-3 / (delta**2), rel=1e-4)
+    assert float(dy_g.detach().item()) == pytest.approx(
+        2.0 * 1e-3 / (delta**2), rel=1e-4
+    )
     assert float(d2y_g.detach().item()) == pytest.approx(2.0 / (delta**2), rel=1e-4)
 
     s_p4 = torch.tensor(1e-2, dtype=torch.float64, requires_grad=True)
@@ -258,7 +268,9 @@ def test_filter_regularity_orders_via_autograd(
     (d3,) = torch.autograd.grad(d2, s_p4, create_graph=True)
     (d4,) = torch.autograd.grad(d3, s_p4)
     assert float(y_4.detach().item()) == pytest.approx((1e-2 / delta) ** 4, rel=1e-4)
-    assert float(d2.detach().item()) == pytest.approx(12.0 * (1e-2**2) / (delta**4), rel=1e-3)
+    assert float(d2.detach().item()) == pytest.approx(
+        12.0 * (1e-2**2) / (delta**4), rel=1e-3
+    )
     assert float(d4.detach().item()) == pytest.approx(24.0 / (delta**4), rel=1e-2)
 
     s_gev = torch.tensor(0.1 * delta, dtype=torch.float64, requires_grad=True)
@@ -275,7 +287,9 @@ def test_filter_regularity_orders_via_autograd(
     expected_d2 = (2.0 / (delta**2)) * 0.5 * math.erfc(shift / (math.sqrt(2.0) * sigma))
     assert float(y_e.detach().item()) == 0.0
     assert float(dy_e.detach().item()) == pytest.approx(0.0, abs=1e-15)
-    assert float(d2y_e.detach().item()) == pytest.approx(expected_d2, rel=1e-12, abs=1e-12)
+    assert float(d2y_e.detach().item()) == pytest.approx(
+        expected_d2, rel=1e-12, abs=1e-12
+    )
 
 
 def test_filter_scale_invariance_extremes_and_dtypes() -> None:
@@ -340,7 +354,9 @@ def test_filter_scale_invariance_extremes_and_dtypes() -> None:
         data=torch.tensor([[-1.0, 0.0, 1.0]], dtype=torch.float32),
         dims=(IndexSpace.linear(1), IndexSpace.linear(3)),
     )
-    w_large_mu = spectral_weights(e_f32, one_sided_gaussian(0.5), side="occupied", mu=1e40)
+    w_large_mu = spectral_weights(
+        e_f32, one_sided_gaussian(0.5), side="occupied", mu=1e40
+    )
     assert w_large_mu.data.dtype == torch.float32
     assert torch.isfinite(w_large_mu.data).all()
     assert torch.all(w_large_mu.data == 1.0)
@@ -370,8 +386,12 @@ def test_filter_gradcheck_and_spectral_tensor_autograd() -> None:
     pts_smooth = torch.tensor([-0.7, 0.2, 0.7], dtype=torch.float64, requires_grad=True)
     for spec in specs:
         assert torch.autograd.gradgradcheck(spec.evaluate_signed, (pts_smooth,))
-    pts_with_zero = torch.tensor([-0.4, 0.0, 0.4], dtype=torch.float64, requires_grad=True)
-    assert torch.autograd.gradgradcheck(one_sided_p4(0.5).evaluate_signed, (pts_with_zero,))
+    pts_with_zero = torch.tensor(
+        [-0.4, 0.0, 0.4], dtype=torch.float64, requires_grad=True
+    )
+    assert torch.autograd.gradgradcheck(
+        one_sided_p4(0.5).evaluate_signed, (pts_with_zero,)
+    )
     assert torch.autograd.gradgradcheck(
         erfc_shift(0.40, shift=0.10, sigma=0.20).evaluate_signed, (pts_with_zero,)
     )
@@ -379,7 +399,11 @@ def test_filter_gradcheck_and_spectral_tensor_autograd() -> None:
     # spectral_weights autograd wrt both energies and Tensor mu
     k_idx = IndexSpace.linear(3)
     b_idx = IndexSpace.linear(4)
-    e_raw = torch.linspace(-1.0, 1.0, 12, dtype=torch.float64).reshape(3, 4).requires_grad_(True)
+    e_raw = (
+        torch.linspace(-1.0, 1.0, 12, dtype=torch.float64)
+        .reshape(3, 4)
+        .requires_grad_(True)
+    )
     mu_raw = torch.tensor([0.1, -0.2, 0.05], dtype=torch.float64, requires_grad=True)
     e_t = Tensor(data=e_raw, dims=(k_idx, b_idx))
     mu_t = Tensor(data=mu_raw, dims=(k_idx,))
@@ -442,7 +466,9 @@ def test_spectral_filter_symbolic_dims_and_no_k_materialize(
         one_sided_p4(0.5),
         gevrey2(0.5),
     ):
-        fm = spectral_filter(h_op, one_spec, side="occupied", eigensystem=(evals, evecs))
+        fm = spectral_filter(
+            h_op, one_spec, side="occupied", eigensystem=(evals, evecs)
+        )
         fp = spectral_filter(h_op, one_spec, side="empty", eigensystem=(evals, evecs))
         cross = torch.matmul(fm.data, fp.data)
         assert float(cross.abs().amax().item()) < 1e-14
@@ -451,19 +477,30 @@ def test_spectral_filter_symbolic_dims_and_no_k_materialize(
     mu_1d = Tensor(
         data=torch.linspace(-0.2, 0.2, k_n, dtype=torch.float64), dims=(kspace,)
     )
-    mu_2d = Tensor(
-        data=mu_1d.data.unsqueeze(-1), dims=(kspace, IndexSpace.linear(1))
+    mu_2d = Tensor(data=mu_1d.data.unsqueeze(-1), dims=(kspace, IndexSpace.linear(1)))
+    w1 = spectral_weights(
+        evals, erfc_shift(0.40, shift=0.10, sigma=0.20), side="occupied", mu=mu_1d
     )
-    w1 = spectral_weights(evals, erfc_shift(0.40, shift=0.10, sigma=0.20), side="occupied", mu=mu_1d)
-    w2 = spectral_weights(evals, erfc_shift(0.40, shift=0.10, sigma=0.20), side="occupied", mu=mu_2d)
+    w2 = spectral_weights(
+        evals, erfc_shift(0.40, shift=0.10, sigma=0.20), side="occupied", mu=mu_2d
+    )
     assert w1.dims == evals.dims
     assert torch.allclose(w1.data, w2.data, atol=1e-15, rtol=1e-15)
 
     # Reversed band dim in mu gets aligned to evals.dims[-1]
-    rev_spec = HilbertSpace.new(reversed(list(evals.dims[-1].elements())) if isinstance(evals.dims[-1], HilbertSpace) else [U1Basis(coef=sy.Integer(1), base=(("s", i),)) for i in range(4)])
+    rev_spec = HilbertSpace.new(
+        reversed(list(evals.dims[-1].elements()))
+        if isinstance(evals.dims[-1], HilbertSpace)
+        else [U1Basis(coef=sy.Integer(1), base=(("s", i),)) for i in range(4)]
+    )
     evals_h = Tensor(data=evals.data, dims=(kspace, rev_spec))
     target_rev = HilbertSpace.new(reversed(list(rev_spec.elements())))
-    mu_perm_data = torch.linspace(-0.1, 0.1, 4, dtype=torch.float64).unsqueeze(0).expand(k_n, -1).clone()
+    mu_perm_data = (
+        torch.linspace(-0.1, 0.1, 4, dtype=torch.float64)
+        .unsqueeze(0)
+        .expand(k_n, -1)
+        .clone()
+    )
     mu_perm = Tensor(data=mu_perm_data, dims=(kspace, target_rev))
     w_rev = spectral_weights(evals_h, one_sided_gaussian(0.5), side="empty", mu=mu_perm)
     expected_w = one_sided_gaussian(0.5).evaluate_signed(
@@ -477,7 +514,12 @@ def test_spectral_filter_symbolic_dims_and_no_k_materialize(
     w_scalar = spectral_weights(evals, spec_gauss, side="occupied", mu=0.20)
     assert torch.allclose(w_0d.data, w_scalar.data, atol=1e-15, rtol=1e-15)
 
-    int_h_mat = torch.diag(torch.tensor([-2, 0, 1, 3], dtype=torch.int64)).unsqueeze(0).expand(k_n, -1, -1).clone()
+    int_h_mat = (
+        torch.diag(torch.tensor([-2, 0, 1, 3], dtype=torch.int64))
+        .unsqueeze(0)
+        .expand(k_n, -1, -1)
+        .clone()
+    )
     h_int = Tensor(data=int_h_mat, dims=(kspace, orb, orb))
     f_int = spectral_filter(h_int, one_sided_gaussian(1.0), side="occupied")
     assert f_int.dims == (kspace, orb, orb)
@@ -509,7 +551,9 @@ def test_spectral_weights_early_promotion_and_integer_subtraction() -> None:
     # bfloat16 & float32 out-of-range early promotion
     e_bf16 = Tensor(data=torch.tensor([[1.0e20]], dtype=torch.bfloat16), dims=(k1, b1))
     mu_bf16 = Tensor(data=torch.tensor([-1.0e20], dtype=torch.bfloat16), dims=(k1,))
-    w_bf16 = spectral_weights(e_bf16, one_sided_gaussian(2.0e20), side="empty", mu=mu_bf16)
+    w_bf16 = spectral_weights(
+        e_bf16, one_sided_gaussian(2.0e20), side="empty", mu=mu_bf16
+    )
     assert w_bf16.data.dtype == torch.bfloat16
     assert abs(float(w_bf16.data.to(torch.float64).item()) - expected) < 1e-2
 
@@ -520,9 +564,7 @@ def test_spectral_weights_early_promotion_and_integer_subtraction() -> None:
     assert abs(float(w_f32.data.item()) - expected) < 1e-6
 
     # 2. Int64 same-sign cancellation edge case: (2**53 + 1) - 2**53 == 1.
-    e_int = Tensor(
-        data=torch.tensor([[2**53 + 1]], dtype=torch.int64), dims=(k1, b1)
-    )
+    e_int = Tensor(data=torch.tensor([[2**53 + 1]], dtype=torch.int64), dims=(k1, b1))
     mu_int = Tensor(data=torch.tensor([2**53], dtype=torch.int64), dims=(k1,))
     w_int_t = spectral_weights(e_int, one_sided_gaussian(1.0), side="empty", mu=mu_int)
     w_int_s = spectral_weights(e_int, one_sided_gaussian(1.0), side="empty", mu=2**53)
@@ -562,8 +604,8 @@ def test_erfc_shift_extreme_scale_counterexamples() -> None:
     spec2 = erfc_shift(1e308, shift=-4e307, sigma=6e307)
     s2 = torch.tensor([1.7e308], dtype=torch.float64, requires_grad=True)
     y2 = spec2.evaluate_signed(s2)
-    expected2 = (1.0 - math.exp(-(1.7**2))) * 0.5 * math.erfc(
-        -2.1 / (math.sqrt(2.0) * 0.6)
+    expected2 = (
+        (1.0 - math.exp(-(1.7**2))) * 0.5 * math.erfc(-2.1 / (math.sqrt(2.0) * 0.6))
     )
     assert float(y2.detach().item()) == pytest.approx(expected2, rel=1e-13, abs=1e-13)
     (dy2,) = torch.autograd.grad(y2.sum(), s2)
@@ -679,11 +721,18 @@ def test_spectral_filter_gauge_contract_partial_eigensystem_and_covariances(
         spectral_filter(h_op, spec, eigensystem=(evals_sub, evecs_sub))
     with pytest.raises(TypeError):
         spectral_filter(
-            h_op, spec, eigensystem=(evals_sub, evecs_sub), allow_partial=1  # type: ignore[arg-type]
+            h_op,
+            spec,
+            eigensystem=(evals_sub, evecs_sub),
+            allow_partial=1,  # type: ignore[arg-type]
         )
 
     f_part = spectral_filter(
-        h_op, spec, side="occupied", eigensystem=(evals_sub, evecs_sub), allow_partial=True
+        h_op,
+        spec,
+        side="occupied",
+        eigensystem=(evals_sub, evecs_sub),
+        allow_partial=True,
     )
     w_sub = spec.evaluate_signed(-evals_sub.data).to(dtype=torch.complex128)
     expected_sub = (evecs_sub.data * w_sub.unsqueeze(-2)) @ evecs_sub.data.mH
@@ -696,8 +745,13 @@ def test_spectral_filter_gauge_contract_partial_eigensystem_and_covariances(
             h_op,
             spec,
             eigensystem=(
-                Tensor(data=torch.zeros(k_n, 5, dtype=torch.float64), dims=(kspace, sp5)),
-                Tensor(data=torch.zeros(k_n, 4, 5, dtype=torch.complex128), dims=(kspace, orb, sp5)),
+                Tensor(
+                    data=torch.zeros(k_n, 5, dtype=torch.float64), dims=(kspace, sp5)
+                ),
+                Tensor(
+                    data=torch.zeros(k_n, 4, 5, dtype=torch.complex128),
+                    dims=(kspace, orb, sp5),
+                ),
             ),
             allow_partial=True,
         )
@@ -739,9 +793,7 @@ def test_spectral_filter_gauge_contract_partial_eigensystem_and_covariances(
             assert torch.allclose(f_tr.data, f_base.data, atol=1e-13, rtol=1e-13)
 
             w_base = spectral_weights(evals, test_spec, side=side, mu=0.1)
-            evals_sh = Tensor(
-                data=evals.data + c_shift.data[:, None], dims=evals.dims
-            )
+            evals_sh = Tensor(data=evals.data + c_shift.data[:, None], dims=evals.dims)
             w_tr = spectral_weights(evals_sh, test_spec, side=side, mu=mu_shifted)
             assert torch.allclose(w_tr.data, w_base.data, atol=1e-14, rtol=1e-14)
 
@@ -766,9 +818,9 @@ def test_float64_overflow_uint64_rejection_and_float32_scalar_mu_cancellation() 
 
     # Also through spectral_filter with trainable H & mu at ±1e308 scale
     orb2 = _band_space("ovf", 2)
-    h_ovf_raw = torch.diag(torch.tensor([-1e308, 1e308], dtype=torch.float64)).requires_grad_(
-        True
-    )
+    h_ovf_raw = torch.diag(
+        torch.tensor([-1e308, 1e308], dtype=torch.float64)
+    ).requires_grad_(True)
     mu_ovf_raw = torch.tensor(-1e308, dtype=torch.float64, requires_grad=True)
     f_ovf = spectral_filter(
         Tensor(data=h_ovf_raw, dims=(orb2, orb2)),
@@ -892,7 +944,9 @@ def test_filter_spec_derivative_and_divided_difference() -> None:
         vals = spec.evaluate_signed(grid)
         diff = grid[:, None] - grid[None, :]
         sep = diff.abs() > 1e-3
-        secant = torch.where(sep, (vals[:, None] - vals[None, :]) / torch.where(sep, diff, 1.0), 0.0)
+        secant = torch.where(
+            sep, (vals[:, None] - vals[None, :]) / torch.where(sep, diff, 1.0), 0.0
+        )
         # On negative erfc tails (e.g. -5.5, -6.0) secant of 0.5*erfc suffers catastrophic
         # subtraction near 1.0, whereas divided_difference_signed flips erfc(-v).
         compare_mask = sep & ~((grid[:, None] < -4.0) & (grid[None, :] < -4.0))
@@ -904,7 +958,9 @@ def test_filter_spec_derivative_and_divided_difference() -> None:
         )
 
         # NaN and identical-infinity safety
-        ext = torch.tensor([float("-inf"), float("inf"), float("nan")], dtype=torch.float64)
+        ext = torch.tensor(
+            [float("-inf"), float("inf"), float("nan")], dtype=torch.float64
+        )
         dd_ext = spec.divided_difference_signed(ext[:, None], ext[None, :])
         assert float(dd_ext[0, 0].item()) == 0.0
         assert float(dd_ext[1, 1].item()) == 0.0
@@ -932,7 +988,9 @@ def test_filter_spec_derivative_and_divided_difference() -> None:
         torch.tensor([10.0], dtype=torch.float64),
         torch.tensor([10.5], dtype=torch.float64),
     )
-    exact_tail = (0.5 * math.erfc(10.5 / math.sqrt(2.0)) - 0.5 * math.erfc(10.0 / math.sqrt(2.0))) / (-0.5)
+    exact_tail = (
+        0.5 * math.erfc(10.5 / math.sqrt(2.0)) - 0.5 * math.erfc(10.0 / math.sqrt(2.0))
+    ) / (-0.5)
     assert float(dd_pos_tail.item()) == pytest.approx(exact_tail, rel=1e-13)
     assert float(dd_tail.item()) == pytest.approx(
         e_tail.evaluate_signed(torch.tensor([-20.0], dtype=torch.float64)).item() / 0.5,
@@ -1004,7 +1062,9 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
     rng = torch.Generator().manual_seed(31)
     q4, _ = torch.linalg.qr(torch.randn(4, 4, dtype=torch.complex128, generator=rng))
     diag4 = torch.diag(torch.tensor([0.0, 0.0, 1.0, 2.0], dtype=torch.complex128))
-    h_part_mat = (0.5 * (q4 @ diag4 @ q4.mH + (q4 @ diag4 @ q4.mH).mH)).requires_grad_(True)
+    h_part_mat = (0.5 * (q4 @ diag4 @ q4.mH + (q4 @ diag4 @ q4.mH).mH)).requires_grad_(
+        True
+    )
     for spec in (
         one_sided_gaussian(0.5),
         one_sided_p4(0.5),
@@ -1024,12 +1084,18 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
     # 4. Near-degeneracy diag(1, 1 + 1e-12) rotated by complex U(2): finite & exact
     q2, _ = torch.linalg.qr(torch.randn(2, 2, dtype=torch.complex128, generator=rng))
     d_near = torch.diag(torch.tensor([1.0, 1.0 + 1e-12], dtype=torch.complex128))
-    h_near = (0.5 * (q2 @ d_near @ q2.mH + (q2 @ d_near @ q2.mH).mH)).requires_grad_(True)
-    c_probe = torch.tensor([[1.0, 0.3 - 0.4j], [0.3 + 0.4j, -0.5]], dtype=torch.complex128)
+    h_near = (0.5 * (q2 @ d_near @ q2.mH + (q2 @ d_near @ q2.mH).mH)).requires_grad_(
+        True
+    )
+    c_probe = torch.tensor(
+        [[1.0, 0.3 - 0.4j], [0.3 + 0.4j, -0.5]], dtype=torch.complex128
+    )
     f_near = spectral_filter(
         Tensor(data=h_near, dims=(orb2, orb2)), one_sided_gaussian(1.0), side="empty"
     )
-    (grad_near,) = torch.autograd.grad((c_probe.conj() * f_near.data).real.sum(), h_near)
+    (grad_near,) = torch.autograd.grad(
+        (c_probe.conj() * f_near.data).real.sum(), h_near
+    )
     assert torch.isfinite(grad_near).all()
     assert torch.allclose(
         grad_near,
@@ -1040,9 +1106,13 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
 
     # 5. Scale-aware gap (0, delta=1e-12): off-diagonal Loewner uses exact divided difference
     delta_tiny = 1e-12
-    h_gap = torch.diag(torch.tensor([0.0, delta_tiny], dtype=torch.float64)).requires_grad_(True)
+    h_gap = torch.diag(
+        torch.tensor([0.0, delta_tiny], dtype=torch.float64)
+    ).requires_grad_(True)
     f_gap = spectral_filter(
-        Tensor(data=h_gap, dims=(orb2, orb2)), one_sided_gaussian(delta_tiny), side="empty"
+        Tensor(data=h_gap, dims=(orb2, orb2)),
+        one_sided_gaussian(delta_tiny),
+        side="empty",
     )
     # Differentiate F[0, 1] wrt H[0, 1] -> exact divided difference (1 - exp(-1)) / delta
     # Because H_sym = 0.5*(H + H.T), df/dH_01 + df/dH_10 equals exact Loewner divided difference.
@@ -1077,7 +1147,9 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
         for mu_data, mu_dims in (
             (torch.tensor(0.20, dtype=torch.float64, requires_grad=True), ()),
             (
-                torch.linspace(-0.1, 0.2, k_n, dtype=torch.float64).requires_grad_(True),
+                torch.linspace(-0.1, 0.2, k_n, dtype=torch.float64).requires_grad_(
+                    True
+                ),
                 (kspace,),
             ),
             (
@@ -1130,7 +1202,9 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
     )
 
     # 9. Double backward raises NotImplementedError explicitly (for H and for mu)
-    h_dbl = torch.diag(torch.tensor([-0.5, 0.7], dtype=torch.float64)).requires_grad_(True)
+    h_dbl = torch.diag(torch.tensor([-0.5, 0.7], dtype=torch.float64)).requires_grad_(
+        True
+    )
     mu_dbl = torch.tensor(0.1, dtype=torch.float64, requires_grad=True)
     f_dbl = spectral_filter(
         Tensor(data=h_dbl, dims=(orb2, orb2)),
@@ -1173,7 +1247,9 @@ def test_spectral_filter_degeneracy_safe_backward_acceptance(
     assert mu_pre.grad is not None and torch.isfinite(mu_pre.grad).all()
 
 
-def test_erfc_product_cancellation_power1_overflow_and_half_precision_operators() -> None:
+def test_erfc_product_cancellation_power1_overflow_and_half_precision_operators() -> (
+    None
+):
     orb2 = _band_space("a1c3", 2)
 
     # 1. ErfcShiftFilter product-rule cancellation edge cases (float64 and float32)
@@ -1273,8 +1349,12 @@ def test_erfc_product_cancellation_power1_overflow_and_half_precision_operators(
         Tensor(data=h_p1_mix, dims=(orb2, orb2)), p1_huge, side="empty", mu=-1e308
     )
     (g_p1_mix,) = torch.autograd.grad(torch.diagonal(f_p1_mix.data).sum(), h_p1_mix)
-    assert float(g_p1_mix[0, 0].item()) == pytest.approx(math.exp(-0.5) / 1e308, rel=1e-12)
-    assert float(g_p1_mix[1, 1].item()) == pytest.approx(math.exp(-2.0) / 1e308, rel=1e-12)
+    assert float(g_p1_mix[0, 0].item()) == pytest.approx(
+        math.exp(-0.5) / 1e308, rel=1e-12
+    )
+    assert float(g_p1_mix[1, 1].item()) == pytest.approx(
+        math.exp(-2.0) / 1e308, rel=1e-12
+    )
 
     # Genuine cutoff mixed with overflowing entry still raises ValueError on backward
     h_p1_cut = torch.diag(
@@ -1298,7 +1378,9 @@ def test_erfc_product_cancellation_power1_overflow_and_half_precision_operators(
             Tensor(data=h_half, dims=(orb2, orb2)), spec_half, side="occupied", mu=0.1
         )
         assert out_half.data.dtype == half_dtype
-        assert torch.allclose(out_half.data.to(torch.float64), ref_out, atol=1e-2, rtol=1e-2)
+        assert torch.allclose(
+            out_half.data.to(torch.float64), ref_out, atol=1e-2, rtol=1e-2
+        )
         (g_half,) = torch.autograd.grad(out_half.data.sum(), h_half)
         assert g_half.dtype == half_dtype
         assert torch.isfinite(g_half).all()
@@ -1314,6 +1396,3 @@ def test_erfc_product_cancellation_power1_overflow_and_half_precision_operators(
         assert out_prom.data.dtype == torch.float64
         (g_mu_prom,) = torch.autograd.grad(out_prom.data.sum(), mu_f64)
         assert torch.isfinite(g_mu_prom).all()
-
-
-

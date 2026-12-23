@@ -1732,12 +1732,17 @@ def test_svd_projection_symbolic_covariance_scaling_and_mixed_precision(
     q_rev = np.array([[3], [2], [1], [0]], dtype=np.int32)
     k_rev = MomentumSpace.from_rational_grid(lattice.dual, q_rev, (4,))
     orb = HilbertSpace.new([U1Basis.new(lattice.at("A")), U1Basis.new(lattice.at("B"))])
-    orb_rev = HilbertSpace.new([U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))])
+    orb_rev = HilbertSpace.new(
+        [U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))]
+    )
     seed_col = HilbertSpace.new([U1Basis.new(lattice.at("A"))])
 
     n_k = k_space.dim
     target = Tensor(
-        data=torch.eye(2, dtype=torch.complex128).unsqueeze(0).expand(n_k, -1, -1).clone(),
+        data=torch.eye(2, dtype=torch.complex128)
+        .unsqueeze(0)
+        .expand(n_k, -1, -1)
+        .clone(),
         dims=(k_space, orb, IndexSpace.linear(2)),
     )
     source = Tensor(
@@ -1756,7 +1761,10 @@ def test_svd_projection_symbolic_covariance_scaling_and_mixed_precision(
 
     ref_inf = svd_projection(target, source, infer_lattice=True)
     got_inf = svd_projection(target, source_orb_perm, infer_lattice=True)
-    assert float(torch.linalg.matrix_norm(ref_inf.data - got_inf.data).amax().item()) < 1e-13
+    assert (
+        float(torch.linalg.matrix_norm(ref_inf.data - got_inf.data).amax().item())
+        < 1e-13
+    )
 
     # 2. Small source scaling (1e-5) must not drop genuine columns as zero padding
     source_tiny = Tensor(data=source.data * 1e-5, dims=source.dims)
@@ -1783,7 +1791,9 @@ def test_svd_projection_symbolic_covariance_scaling_and_mixed_precision(
 
     p_ref = svd_projection(t_var, s_pad, svd_threshold=0.0, infer_lattice=False)
     p_perm = svd_projection(t_var, s_pad_perm, svd_threshold=0.0, infer_lattice=False)
-    p_scaled = svd_projection(t_var, s_pad_scaled, svd_threshold=0.0, infer_lattice=False)
+    p_scaled = svd_projection(
+        t_var, s_pad_scaled, svd_threshold=0.0, infer_lattice=False
+    )
     assert p_ref.data.dtype == torch.complex128
     assert float((p_ref.data[:, :, 1]).abs().max().item()) == 0.0
     assert float((p_perm.data - p_ref.data).abs().max().item()) < 1e-13
@@ -1797,7 +1807,9 @@ def test_svd_projection_symbolic_covariance_scaling_and_mixed_precision(
         ]
     )
     with pytest.raises(ValueError, match="same rays"):
-        svd_projection(target, Tensor(data=source.data, dims=(k_space, other_orb, seed_col)))
+        svd_projection(
+            target, Tensor(data=source.data, dims=(k_space, other_orb, seed_col))
+        )
     for bad_thr in (float("nan"), float("inf"), -0.1, True):
         with pytest.raises(ValueError, match="svd_threshold"):
             svd_projection(target, source, svd_threshold=bad_thr)
@@ -1820,7 +1832,9 @@ def test_bandfillings_scale_covariance_and_nearest_bands_alignment():
     )
     k_space = brillouin_zone(lattice.dual)
     orb = HilbertSpace.new([U1Basis.new(lattice.at("A")), U1Basis.new(lattice.at("B"))])
-    orb_rev = HilbertSpace.new([U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))])
+    orb_rev = HilbertSpace.new(
+        [U1Basis.new(lattice.at("B")), U1Basis.new(lattice.at("A"))]
+    )
     n_k = k_space.dim
 
     # 1. bandfillings at tiny float32 scale (1e-7) must still fill 1 of 2 bands at f=0.5
@@ -1835,7 +1849,10 @@ def test_bandfillings_scale_covariance_and_nearest_bands_alignment():
 
     # Large constant energy shift should still distinguish non-degenerate bands in float64
     h_shift = Tensor(
-        data=(1e5 * torch.eye(2, dtype=torch.float64) + torch.diag(torch.tensor([1.0, -1.0], dtype=torch.float64)))
+        data=(
+            1e5 * torch.eye(2, dtype=torch.float64)
+            + torch.diag(torch.tensor([1.0, -1.0], dtype=torch.float64))
+        )
         .unsqueeze(0)
         .expand(n_k, -1, -1)
         .clone(),

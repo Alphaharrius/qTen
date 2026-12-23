@@ -1565,9 +1565,7 @@ class Tensor(
     def mH(self) -> Self:
         """Hermitian conjugate transpose of the final two axes with metadata swap."""
         if self.rank() < 2:
-            raise ValueError(
-                f"Tensor.mH requires rank >= 2, got rank {self.rank()}."
-            )
+            raise ValueError(f"Tensor.mH requires rank >= 2, got rank {self.rank()}.")
         return self.h(-2, -1)
 
     def to_numpy(self, *, copy: bool = True) -> np.ndarray:
@@ -1626,12 +1624,20 @@ class Tensor(
         or conjugate/neg views, GPU tensors, and ``inference_mode`` tensors,
         and detects mutations made through shared-memory NumPy aliases.
         """
-        if isinstance(chunk_bytes, bool) or not isinstance(chunk_bytes, int) or chunk_bytes <= 0:
-            raise ValueError(f"chunk_bytes must be a positive int, got {chunk_bytes!r}.")
+        if (
+            isinstance(chunk_bytes, bool)
+            or not isinstance(chunk_bytes, int)
+            or chunk_bytes <= 0
+        ):
+            raise ValueError(
+                f"chunk_bytes must be a positive int, got {chunk_bytes!r}."
+            )
 
         raw = self.data.detach()
         hasher = hashlib.sha256()
-        header = f"qten.tensor|dtype={raw.dtype}|shape={tuple(int(s) for s in raw.shape)}|"
+        header = (
+            f"qten.tensor|dtype={raw.dtype}|shape={tuple(int(s) for s in raw.shape)}|"
+        )
         hasher.update(header.encode("utf-8"))
 
         n_elems = int(raw.numel())
@@ -3670,7 +3676,9 @@ def _symbolic_identity_2d(
             # I_{row_i, col_j} = <row_i | col_j> = conj(<col_j | row_i>)
             vals = [ov.conjugate() for ov in bra_col_ket_row]
             if mat.is_complex():
-                mat[row_idx, col_idx] = torch.tensor(vals, dtype=mat.dtype, device=device)
+                mat[row_idx, col_idx] = torch.tensor(
+                    vals, dtype=mat.dtype, device=device
+                )
             else:
                 mat[row_idx, col_idx] = torch.tensor(
                     [v.real for v in vals], dtype=mat.dtype, device=device

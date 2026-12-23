@@ -76,7 +76,9 @@ def _validate_real_scalar(
     return fval
 
 
-def _transport_intrinsic_dtype(transport: GeometryTransport | None) -> torch.dtype | None:
+def _transport_intrinsic_dtype(
+    transport: GeometryTransport | None,
+) -> torch.dtype | None:
     if isinstance(transport, ProjectedTransport):
         cur = transport.isometry.data.dtype
         parent_dt = _transport_intrinsic_dtype(transport.parent)
@@ -264,7 +266,11 @@ def _resolve_stencil_and_transport(
     for axis, target in ((0, orig_k_dim), (1, orig_orb_dim)):
         if init_al.dims[axis] is not target and init_al.dims[axis] != target:
             init_al = init_al.align(axis, target)
-        if frz_al is not None and frz_al.dims[axis] is not target and frz_al.dims[axis] != target:
+        if (
+            frz_al is not None
+            and frz_al.dims[axis] is not target
+            and frz_al.dims[axis] != target
+        ):
             frz_al = frz_al.align(axis, target)
 
     if stencil is None:
@@ -490,7 +496,9 @@ def _validate_frame_inclusions(
                 f"frozen_frame is not contained in initial_frame "
                 f"(max leakage = {leak_frz_init:.3e} > tol={orth_tol:.3e})."
             )
-        leak_frz_outer = _max_containment_leakage(frz_raw, outer_raw, work_dtype, chunk_k)
+        leak_frz_outer = _max_containment_leakage(
+            frz_raw, outer_raw, work_dtype, chunk_k
+        )
         if leak_frz_outer > orth_tol:
             raise ValueError(
                 f"frozen_frame is not contained in outer_frame "
