@@ -17,8 +17,10 @@ from __future__ import annotations
 import atexit
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from contextlib import contextmanager
+import ctypes
 import math
 import os
+from pathlib import Path
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -45,6 +47,92 @@ _WORKER_STATE = threading.local()
 
 
 _THREAD_LOCAL_OMP_PREFIXES = ("libgomp", "libiomp", "libomp")
+
+
+class _TorchStaticMKLController:
+    """Thread-local MKL controller for PyTorch builds that link MKL into ``libtorch_cpu``.
+
+    ``threadpoolctl`` matches standalone ``libmkl_rt`` filenames and does not
+    discover MKL statically linked inside ``libtorch_cpu.so``. When
+    ``MKL_Set_Num_Threads_Local`` is exported by ``libtorch_cpu``, workers must
+    pin it to 1 or MKL spawns a full OpenMP team per worker when
+    ``MKL_NUM_THREADS > 1`` is set in the environment.
+    """
+
+    user_api = "blas"
+    internal_api = "mkl"
+    prefix = "libtorch_cpu"
+    threading_layer = None
+    check_symbols = ("MKL_Set_Num_Threads_Local",)
+
+    def __init__(self, filepath: str, dynlib: ctypes.CDLL) -> None:
+        self.filepath = filepath
+        self.dynlib = dynlib
+        # Only bind the C API symbol (by-value int); lowercase mkl_* symbols use Fortran pointer ABI.
+        set_fn = getattr(dynlib, "MKL_Set_Num_Threads_Local", None)
+        if set_fn is None:
+            raise AttributeError("MKL_Set_Num_Threads_Local not found")
+        set_fn.argtypes = [ctypes.c_int]
+        set_fn.restype = ctypes.c_int
+        self._set_local = set_fn
+
+        get_fn = getattr(dynlib, "MKL_Get_Max_Threads", None)
+        if get_fn is not None:
+            get_fn.argtypes = []
+            get_fn.restype = ctypes.c_int
+        self._get_max = get_fn
+
+    def get_num_threads(self) -> int | None:
+        if self._get_max is None:
+            return None
+        return int(self._get_max())
+
+    def set_num_threads(self, num_threads: int) -> None:
+        self._set_local(int(num_threads))
+
+
+def _discover_torch_static_mkl_controllers(
+    existing_libs: tuple[Any, ...],
+) -> tuple[Any, ...]:
+    """Return a controller for static MKL inside ``libtorch_cpu`` if present and uncovered."""
+    torch_file = getattr(torch, "__file__", None)
+    if not torch_file:
+        return ()
+    lib_dir = Path(torch_file).resolve().parent / "lib"
+    if not lib_dir.is_dir():
+        return ()
+    existing_paths: set[str] = set()
+    for lib in existing_libs:
+        fp = getattr(lib, "filepath", None)
+        if fp:
+            try:
+                existing_paths.add(os.path.realpath(str(fp)))
+            except OSError:
+                existing_paths.add(str(fp))
+
+    candidates = (
+        lib_dir / "libtorch_cpu.so",
+        lib_dir / "libtorch_cpu.dylib",
+        lib_dir / "torch_cpu.dll",
+    )
+    found: list[Any] = []
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        real = os.path.realpath(str(cand))
+        if real in existing_paths:
+            continue
+        try:
+            dynlib = ctypes.CDLL(real)
+        except OSError:
+            continue
+        if hasattr(dynlib, "MKL_Set_Num_Threads_Local"):
+            try:
+                found.append(_TorchStaticMKLController(real, dynlib))
+                existing_paths.add(real)
+            except AttributeError:
+                continue
+    return tuple(found)
 
 
 def _method_uses_symbol(obj: Any, method_name: str, symbol: str) -> bool:
@@ -187,7 +275,8 @@ def _scan_controllers_locked() -> tuple[tuple[Any, ...], tuple[Any, ...], int]:
     global _CONTROLLER_LIB_KEYS, _CONTROLLER_GEN, _CONTROLLER_MODULE_COUNT
 
     controller = ThreadpoolController()
-    libs = tuple(getattr(controller, "lib_controllers", ()))
+    base_libs = tuple(getattr(controller, "lib_controllers", ()))
+    libs = base_libs + _discover_torch_static_mkl_controllers(base_libs)
     local_libs: list[Any] = []
     global_libs: list[Any] = []
     for lib in libs:

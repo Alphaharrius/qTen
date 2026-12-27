@@ -833,3 +833,75 @@ def test_scan_probes_each_controller_once_and_restores_on_probe_getter_error(
         assert flaky_lib in pw and flaky_lib not in tl
     finally:
         _reset_parallel_state()
+
+
+def test_torch_static_mkl_controller_pins_workers_without_disturbing_main_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Statically linked MKL inside libtorch_cpu is detected, classified thread-local, and pinned on workers."""
+    prev_threads = torch.get_num_threads()
+    _reset_parallel_state()
+    monkeypatch.setenv("QTEN_BATCHED_LINALG", "1")
+
+    class _FakeStaticMKLCDLL:
+        def __init__(self, initial: int = 24) -> None:
+            self._initial = initial
+            self._per_thread: dict[int, int] = {}
+            self._lock = threading.Lock()
+
+            def _set_local(n: int) -> int:
+                tid = threading.get_ident()
+                with self._lock:
+                    prev = self._per_thread.get(tid, 0)
+                    self._per_thread[tid] = int(n)
+                    return prev
+
+            def _get_max() -> int:
+                tid = threading.get_ident()
+                with self._lock:
+                    val = self._per_thread.get(tid, 0)
+                    return self._initial if val == 0 else val
+
+            self.MKL_Set_Num_Threads_Local = _set_local
+            self.MKL_Get_Max_Threads = _get_max
+
+    fake_cdll = _FakeStaticMKLCDLL(initial=24)
+    static_ctrl = _parallel._TorchStaticMKLController(
+        "/fake/libtorch_cpu.so", fake_cdll
+    )  # type: ignore[arg-type]
+
+    class _FakeController:
+        def __init__(self) -> None:
+            self.lib_controllers: list[Any] = []
+
+    monkeypatch.setattr(_parallel, "ThreadpoolController", _FakeController)
+    monkeypatch.setattr(
+        _parallel,
+        "_discover_torch_static_mkl_controllers",
+        lambda existing: (static_ctrl,),
+    )
+    try:
+        torch.set_num_threads(4)
+        tl, pw, _gen = _parallel._controller_snapshot()
+        assert static_ctrl in tl
+        assert static_ctrl not in pw
+        assert static_ctrl.get_num_threads() == 24
+
+        worker_mkl_seen: list[int | None] = []
+        seen_lock = threading.Lock()
+
+        def _probe(chunk: torch.Tensor) -> torch.Tensor:
+            with seen_lock:
+                worker_mkl_seen.append(static_ctrl.get_num_threads())
+            return torch.linalg.eigvalsh(chunk)
+
+        data = _hermitian_batch(8, 128, seed=53)
+        _parallel.batched_cpu_linalg(_probe, data)
+
+        assert worker_mkl_seen and all(val == 1 for val in worker_mkl_seen)
+        # Main thread's MKL must remain at 24 untouched.
+        assert static_ctrl.get_num_threads() == 24
+        assert torch.get_num_threads() == 4
+    finally:
+        torch.set_num_threads(prev_threads)
+        _reset_parallel_state()
