@@ -116,7 +116,10 @@ def test_controller_scope_classification() -> None:
     )
     assert _parallel._is_thread_local_controller(
         _FakeThreadLocalLib(
-            user_api="blas", internal_api="mkl", prefix="libmkl_rt", threading_layer="gnu"
+            user_api="blas",
+            internal_api="mkl",
+            prefix="libmkl_rt",
+            threading_layer="gnu",
         )
     )
     assert _parallel._is_thread_local_controller(
@@ -739,7 +742,10 @@ def test_legacy_global_mkl_and_unknown_backends_stay_process_wide(
         def _probe(chunk: torch.Tensor) -> torch.Tensor:
             with seen_lock:
                 seen.append(
-                    (legacy_global_mkl.get_num_threads(), unknown_blas.get_num_threads())
+                    (
+                        legacy_global_mkl.get_num_threads(),
+                        unknown_blas.get_num_threads(),
+                    )
                 )
             return torch.linalg.eigvalsh(chunk)
 
