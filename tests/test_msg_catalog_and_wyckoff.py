@@ -566,4 +566,3 @@ def test_compute_k_permutations_handles_quantization_collision() -> None:
     )
     _q, perms = _compute_k_permutations_for_group(fake_group, fake_k)  # type: ignore[arg-type]
     assert np.array_equal(perms[0], np.array([0, 1, 2], dtype=np.int64))
-

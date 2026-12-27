@@ -803,4 +803,3 @@ def test_match_momentum_indices_rejects_duplicate_wrapped_targets(
     monkeypatch.setattr(tr_mod, "_extract_momentum_mesh", _fake_extract)
     with pytest.raises(ValueError, match="duplicate"):
         tr_mod._match_momentum_indices(k_src, k_dup)
-

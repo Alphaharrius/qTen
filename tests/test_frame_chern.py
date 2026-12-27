@@ -614,4 +614,3 @@ def test_high_rank_singularity_screener_matches_full_svdvals() -> None:
     )
     assert bool(huge_sing.all())
     assert math.isfinite(huge_min)
-

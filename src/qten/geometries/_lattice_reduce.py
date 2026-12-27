@@ -163,9 +163,7 @@ def shortest_nonzero_lattice_length(supercell: np.ndarray) -> float:
     return math.sqrt(max(0.0, best_sq)) * scale
 
 
-def _babai_shifts_batch(
-    r_mat: np.ndarray, targets_q: np.ndarray
-) -> np.ndarray | None:
+def _babai_shifts_batch(r_mat: np.ndarray, targets_q: np.ndarray) -> np.ndarray | None:
     """Compute vectorized Babai integer shifts ``(d, n_pts)``, or ``None`` on int64 risk."""
     d, n_pts = int(targets_q.shape[0]), int(targets_q.shape[1])
     z_babai = np.zeros((d, n_pts), dtype=np.int64)
@@ -580,9 +578,7 @@ def enumerate_lattice_points_within_radius(
     return np.stack(hits, axis=0)
 
 
-def shortest_directional_ws_span(
-    supercell: np.ndarray, unit: np.ndarray
-) -> float:
+def shortest_directional_ws_span(supercell: np.ndarray, unit: np.ndarray) -> float:
     """Streaming O(1)-memory exact ``min_{G != 0} |G|^2 / |u · G|`` via half-ball Fincke--Pohst."""
     sc = np.asarray(supercell, dtype=np.float64)
     if sc.ndim != 2 or sc.shape[0] != sc.shape[1]:

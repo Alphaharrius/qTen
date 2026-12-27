@@ -1041,7 +1041,11 @@ def test_schur_complement_auto_chunked_parity():
     raw_d = torch.randn((n_b, p, p), generator=rng, dtype=torch.complex128)
     d_d = 0.5 * (raw_d + raw_d.mH) + 25.0 * eye_p
 
-    b_sp, m_sp, p_sp = IndexSpace.linear(n_b), IndexSpace.linear(m), IndexSpace.linear(p)
+    b_sp, m_sp, p_sp = (
+        IndexSpace.linear(n_b),
+        IndexSpace.linear(m),
+        IndexSpace.linear(p),
+    )
     ta = qten.Tensor(data=a_d, dims=(b_sp, m_sp, m_sp))
     tb = qten.Tensor(data=b_d, dims=(b_sp, m_sp, p_sp))
     tc = qten.Tensor(data=c_d, dims=(b_sp, p_sp, m_sp))
@@ -1053,9 +1057,7 @@ def test_schur_complement_auto_chunked_parity():
     res_full = L.schur_complement(
         ta, tb, tc, td, hermitian_d=True, chunk_size=n_b, stats=st_full
     )
-    res_one = L.schur_complement(
-        ta, tb, tc, td, hermitian_d=True, chunk_size=257
-    )
+    res_one = L.schur_complement(ta, tb, tc, td, hermitian_d=True, chunk_size=257)
     assert torch.allclose(res_auto.data, res_full.data, rtol=1e-13, atol=1e-13)
     assert torch.allclose(res_auto.data, res_one.data, rtol=1e-13, atol=1e-13)
     assert math.isclose(

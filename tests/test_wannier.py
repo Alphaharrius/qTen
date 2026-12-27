@@ -1051,5 +1051,6 @@ def test_optimize_magnetic_gauge_aligns_permuted_coarse_hamiltonian() -> None:
         gauge, action, coarse_hamiltonian=h_perm, h4_weight=0.1, max_iter=5
     )
     assert torch.allclose(out_perm.data, out_ref.data, atol=1e-12)
-    assert stats_perm["omega_after"] == pytest.approx(stats_ref["omega_after"], abs=1e-12)
-
+    assert stats_perm["omega_after"] == pytest.approx(
+        stats_ref["omega_after"], abs=1e-12
+    )

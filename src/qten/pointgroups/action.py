@@ -139,7 +139,9 @@ def _match_momentum_perm_and_wrap(
             np.empty((0, _dim), dtype=np.int64),
         )
     if ref_index is None:
-        ref_index = _RowIndex(_quantize_wrapped_frac(q_mesh, tol=tol, scale=scale), scale)
+        ref_index = _RowIndex(
+            _quantize_wrapped_frac(q_mesh, tol=tol, scale=scale), scale
+        )
     if not ref_index.unique:
         raise ValueError("Momentum space contains duplicate wrapped momentum points.")
 

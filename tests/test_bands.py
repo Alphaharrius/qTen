@@ -1925,4 +1925,3 @@ def test_compact_wigner_seitz_plan_matches_dense_scatter_with_duplicate_offsets(
         got = _scatter_realspace(coeff, compact, target_indices, enlarged)
         ref = _scatter_realspace(coeff, dense, target_indices, enlarged)
         assert torch.allclose(got, ref, atol=0.0, rtol=0.0)
-

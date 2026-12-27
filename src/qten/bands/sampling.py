@@ -360,7 +360,9 @@ def _compute_compact_wigner_seitz_plan(
         neg_u = np.empty(int(unique_shifts.shape[0]), dtype=np.int32)
         if unique_shifts.shape[0] > 0:
             neg_u[pair_to_u] = pair_to_u.T
-            if not np.allclose(unique_shifts[neg_u], -unique_shifts, atol=1e-15, rtol=0.0):
+            if not np.allclose(
+                unique_shifts[neg_u], -unique_shifts, atol=1e-15, rtol=0.0
+            ):
                 raise RuntimeError(
                     "Internal error: orbital displacement table is not inversion-closed."
                 )
@@ -502,9 +504,7 @@ def _assert_mask_pairing(
                 if right_index.locate(m_row[None, :]) is None:
                     slot = int(active[int(np.flatnonzero(inv_m == u_pos)[0])])
                     pair = (
-                        _first_pair_for_u(
-                            pair_to_u, int(np.flatnonzero(mk[slot])[0])
-                        )
+                        _first_pair_for_u(pair_to_u, int(np.flatnonzero(mk[slot])[0]))
                         if has_u
                         else (0, 0)
                     )

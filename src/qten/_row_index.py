@@ -99,7 +99,11 @@ class _RowIndex:
             )
         indices = np.zeros(n_query, dtype=np.int64)
         matched = np.zeros(n_query, dtype=bool)
-        if table.ndim != 2 or int(table.shape[1]) != self._dim or self._sorted.size == 0:
+        if (
+            table.ndim != 2
+            or int(table.shape[1]) != self._dim
+            or self._sorted.size == 0
+        ):
             return indices, matched
         if self._packed:
             assert self._radix is not None

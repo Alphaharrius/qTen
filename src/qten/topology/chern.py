@@ -370,7 +370,9 @@ def _singularity_and_min_sv_from_overlaps(
                 finite, log_flat, torch.full_like(log_flat, float("inf"))
             )
             worst_idx = int(torch.argmin(safe_log).item())
-            worst_t = torch.tensor([worst_idx], device=mat_flat.device, dtype=torch.long)
+            worst_t = torch.tensor(
+                [worst_idx], device=mat_flat.device, dtype=torch.long
+            )
             _eval_svd_indices(worst_t)
             s0_finite = s_best if math.isfinite(s_best) else 0.0
             cutoff = math.log(max(max(s0_finite, singular_tol), 1e-300)) + ortho_slack
@@ -388,9 +390,7 @@ def _singularity_and_min_sv_from_overlaps(
         if n_cand <= 64 or n_band <= 8:
             _eval_svd_indices(cand_indices)
         else:
-            work_dtype = (
-                torch.complex128 if mat_flat.is_complex() else torch.float64
-            )
+            work_dtype = torch.complex128 if mat_flat.is_complex() else torch.float64
             eye = torch.eye(n_band, dtype=work_dtype, device=mat_flat.device)
             eps_f64 = float(torch.finfo(torch.float64).eps)
             for st in range(0, n_cand, chunk):
@@ -418,9 +418,7 @@ def _singularity_and_min_sv_from_overlaps(
                     tau = max(s_best if math.isfinite(s_best) else 0.0, singular_tol)
                     if not math.isfinite(tau) or tau > 1e100:
                         rem_idx = safe_idx[
-                            torch.arange(
-                                int(safe_idx.numel()), device=safe_idx.device
-                            )
+                            torch.arange(int(safe_idx.numel()), device=safe_idx.device)
                             != w_local
                         ]
                         if int(rem_idx.numel()) > 0:
