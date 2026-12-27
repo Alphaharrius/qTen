@@ -17,6 +17,7 @@ import numpy as np
 import sympy as sy
 import torch
 
+from .._row_index import _RowIndex, quantize_wrapped_frac
 from ..geometries.boundary import PeriodicBoundary
 from ..geometries.spatials import AffineSpace, Lattice, Offset
 from ..linalg._numerics import require_finite_tensor, validate_nonneg_finite
@@ -1838,14 +1839,18 @@ def _compute_k_permutations_for_group(
         raise ValueError(
             f"Momentum space dimension {dim} != MagneticSpaceGroup dimension {group.dim}."
         )
-    # Build fast wrapped k-point lookup via rounded fractional coordinates.
+    # Build fast wrapped k-point lookup via vectorized quantized integer keys.
     q_wrapped = np.mod(q_mesh, 1.0)
     q_wrapped[np.abs(q_wrapped - 1.0) < 1e-10] = 0.0
     scale = 10**9
-    key_map: dict[tuple[int, ...], int] = {}
-    for idx in range(n_k):
-        key = tuple(int(round(float(v) * scale)) % scale for v in q_wrapped[idx])
-        key_map[key] = idx
+    q_keys = quantize_wrapped_frac(q_wrapped, tol=1e-10, scale=scale)
+    index = _RowIndex(q_keys, scale)
+    fallback_map: dict[tuple[int, ...], int] | None = None
+    if not index.unique:
+        fallback_map = {}
+        for idx, row in enumerate(q_keys):
+            key = tuple(int(v) for v in row)
+            fallback_map[key] = -1 if key in fallback_map else idx
 
     perms: list[np.ndarray] = []
     for g in range(group.order):
@@ -1855,21 +1860,30 @@ def _compute_k_permutations_for_group(
             m_k = -m_k
         q_img = np.mod(q_wrapped @ m_k.T, 1.0)
         q_img[np.abs(q_img - 1.0) < 1e-10] = 0.0
-        perm = np.empty((n_k,), dtype=np.int64)
-        for idx in range(n_k):
-            key = tuple(int(round(float(v) * scale)) % scale for v in q_img[idx])
-            dst = key_map.get(key)
-            if dst is None:
-                # Fallback brute-force tolerance check for irrational meshes.
-                diffs = np.mod(q_wrapped - q_img[idx] + 0.5, 1.0) - 0.5
-                dists = np.max(np.abs(diffs), axis=1)
-                best = int(np.argmin(dists))
-                if float(dists[best]) > 1e-8:
-                    raise ValueError(
-                        f"Momentum mesh is not closed under operation #{g} at k_index={idx}."
-                    )
-                dst = best
-            perm[idx] = dst
+        q_img_keys = quantize_wrapped_frac(q_img, tol=1e-10, scale=scale)
+        if fallback_map is None:
+            perm, matched = index.locate_with_mask(q_img_keys)
+            miss_indices = np.flatnonzero(~matched)
+        else:
+            perm = np.empty((n_k,), dtype=np.int64)
+            miss_list: list[int] = []
+            for idx, row in enumerate(q_img_keys):
+                dst = fallback_map.get(tuple(int(v) for v in row))
+                if dst is None or dst < 0:
+                    miss_list.append(idx)
+                else:
+                    perm[idx] = dst
+            miss_indices = np.asarray(miss_list, dtype=np.int64)
+        for idx in miss_indices.tolist():
+            # Fallback brute-force tolerance check for irrational meshes.
+            diffs = np.mod(q_wrapped - q_img[idx] + 0.5, 1.0) - 0.5
+            dists = np.max(np.abs(diffs), axis=1)
+            best = int(np.argmin(dists))
+            if float(dists[best]) > 1e-8:
+                raise ValueError(
+                    f"Momentum mesh is not closed under operation #{g} at k_index={idx}."
+                )
+            perm[idx] = best
         perm.setflags(write=False)
         perms.append(perm)
     q_mesh.setflags(write=False)

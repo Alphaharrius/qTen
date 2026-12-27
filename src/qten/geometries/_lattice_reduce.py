@@ -163,6 +163,89 @@ def shortest_nonzero_lattice_length(supercell: np.ndarray) -> float:
     return math.sqrt(max(0.0, best_sq)) * scale
 
 
+def _babai_shifts_batch(
+    r_mat: np.ndarray, targets_q: np.ndarray
+) -> np.ndarray | None:
+    """Compute vectorized Babai integer shifts ``(d, n_pts)``, or ``None`` on int64 risk."""
+    d, n_pts = int(targets_q.shape[0]), int(targets_q.shape[1])
+    z_babai = np.zeros((d, n_pts), dtype=np.int64)
+    limit = 1e12
+    for i in range(d - 1, -1, -1):
+        acc = targets_q[i].copy()
+        if i + 1 < d:
+            acc = acc + r_mat[i, i + 1 :] @ z_babai[i + 1 :].astype(np.float64)
+        raw = -acc / float(r_mat[i, i])
+        if not np.all(np.isfinite(raw)) or (
+            raw.size > 0 and float(np.max(np.abs(raw))) > limit
+        ):
+            return None
+        z_babai[i] = np.rint(raw).astype(np.int64)
+    return z_babai
+
+
+def _enumerate_sphere_offsets(
+    r_mat: np.ndarray,
+    radius: float,
+    *,
+    max_points: int = 512,
+) -> np.ndarray | None:
+    """Enumerate all ``dz in Z^d`` with ``||r_mat @ dz||_2 <= radius``, capped at ``max_points``."""
+    d = int(r_mat.shape[0])
+    if not math.isfinite(radius) or radius < 0.0:
+        return None
+    bound_sq = radius * radius
+    if not math.isfinite(bound_sq):
+        return None
+    z_work = np.zeros(d, dtype=np.int64)
+    hits: list[np.ndarray] = []
+    aborted = False
+
+    def _enum(level: int, partial_sq: float) -> None:
+        nonlocal aborted
+        if aborted:
+            return
+        rem = bound_sq - partial_sq
+        if rem < -1e-15:
+            return
+        rhs = 0.0
+        for k in range(level + 1, d):
+            rhs += float(r_mat[level, k]) * float(z_work[k])
+        r_ii = float(r_mat[level, level])
+        center = -rhs / r_ii
+        span = math.sqrt(max(0.0, rem)) / r_ii + 1e-12
+        lo_f = center - span
+        hi_f = center + span
+        if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
+            aborted = True
+            return
+        if hi_f - lo_f > float(max_points) + 16.0:
+            aborted = True
+            return
+        lo = int(math.ceil(lo_f))
+        hi = int(math.floor(hi_f))
+        for zi in range(lo, hi + 1):
+            if aborted:
+                return
+            z_work[level] = zi
+            coord = r_ii * float(zi) + rhs
+            next_sq = partial_sq + coord * coord
+            if next_sq > bound_sq * (1.0 + 1e-12) + 1e-18:
+                continue
+            if level == 0:
+                hits.append(z_work.copy())
+                if len(hits) > max_points:
+                    aborted = True
+                    return
+            else:
+                _enum(level - 1, next_sq)
+        z_work[level] = 0
+
+    _enum(d - 1, 0.0)
+    if aborted or not hits:
+        return None
+    return np.stack(hits, axis=0)
+
+
 def closest_lattice_shifts(
     supercell: np.ndarray,
     targets_cart: np.ndarray,
@@ -203,8 +286,38 @@ def closest_lattice_shifts(
 
     targets_q = q_mat.T @ targets_norm
     shifts_out = np.empty((d, n_pts), dtype=np.int64)
-    z_work = np.zeros(d, dtype=np.int64)
 
+    # Fast exact batched path: by triangle inequality, any shift improving on the
+    # Babai point satisfies ||L_red (z - z_babai)||_2 <= 2 * max_j ||res_babai_j||_2.
+    z_babai_all = _babai_shifts_batch(r_mat, targets_q)
+    if z_babai_all is not None:
+        res_babai = targets_norm + l_red @ z_babai_all.astype(np.float64)
+        res_sq_max = float(np.max(np.sum(res_babai * res_babai, axis=0)))
+        r_babai = math.sqrt(max(0.0, res_sq_max))
+        r_sphere = 2.0 * r_babai * (1.0 + 1e-12) + 1e-9
+        dz_arr = _enumerate_sphere_offsets(r_mat, r_sphere, max_points=512)
+        if dz_arr is not None:
+            dz_cart = l_red @ dz_arr.T.astype(np.float64)  # (d, M)
+            m_cnt = int(dz_arr.shape[0])
+            chunk = max(64, min(n_pts, (4 * 1024 * 1024) // max(1, d * m_cnt)))
+            for st in range(0, n_pts, chunk):
+                en = min(n_pts, st + chunk)
+                res_c = res_babai[:, st:en]
+                zb_c = z_babai_all[:, st:en]
+                cand = res_c[:, :, None] + dz_cart[:, None, :]
+                sq = np.einsum("dbm,dbm->bm", cand, cand)
+                best_m = np.argmin(sq, axis=1)
+                best_sq = sq[np.arange(en - st), best_m]
+                z_best = zb_c + dz_arr[best_m].T
+                if prefer_zero_tie:
+                    v0_sq = np.sum(targets_norm[:, st:en] ** 2, axis=0)
+                    zero_mask = v0_sq <= best_sq + 1e-18
+                    if np.any(zero_mask):
+                        z_best[:, zero_mask] = 0
+                shifts_out[:, st:en] = u_mat @ z_best
+            return shifts_out
+
+    z_work = np.zeros(d, dtype=np.int64)
     for col in range(n_pts):
         v = targets_norm[:, col]
         y = targets_q[:, col]
@@ -317,8 +430,35 @@ def wigner_seitz_candidate_shifts(
     if not np.all(np.isfinite(targets_norm)) or not math.isfinite(pad):
         raise ValueError("Scaled target coordinates or extra_radius are non-finite.")
     targets_q = q_mat.T @ targets_norm
-    z_work = np.zeros(d, dtype=np.int64)
 
+    z_babai_all = _babai_shifts_batch(r_mat, targets_q)
+    if z_babai_all is not None:
+        res_babai = targets_norm + l_red @ z_babai_all.astype(np.float64)
+        r_j = np.sqrt(np.maximum(0.0, np.sum(res_babai * res_babai, axis=0)))
+        r_bound_j = r_j + 2.0 * pad + 1e-9
+        r_sphere = (2.0 * float(np.max(r_j)) + 2.0 * pad + 1e-9) * (1.0 + 1e-12) + 1e-9
+        dz_arr = _enumerate_sphere_offsets(r_mat, r_sphere, max_points=512)
+        if dz_arr is not None:
+            dz_cart = l_red @ dz_arr.T.astype(np.float64)
+            m_cnt = int(dz_arr.shape[0])
+            chunk = max(64, min(n_pts, (4 * 1024 * 1024) // max(1, d * m_cnt)))
+            for st in range(0, n_pts, chunk):
+                en = min(n_pts, st + chunk)
+                cand = res_babai[:, st:en, None] + dz_cart[:, None, :]
+                sq = np.einsum("dbm,dbm->bm", cand, cand)
+                thresh_sq = (r_bound_j[st:en, None] ** 2) * (1.0 + 1e-12) + 1e-18
+                hit_cols, hit_m = np.nonzero(sq <= thresh_sq)
+                if hit_cols.size > 0:
+                    z_hits = (z_babai_all[:, st + hit_cols] + dz_arr[hit_m].T).T
+                    z_uniq = np.unique(z_hits, axis=0)
+                    m_uniq = z_uniq @ u_mat.T
+                    for row in m_uniq.tolist():
+                        tup = tuple(row)
+                        seen.add(tup)
+                        seen.add(tuple(-x for x in tup))
+            return np.array(sorted(seen), dtype=np.int64)
+
+    z_work = np.zeros(d, dtype=np.int64)
     for col in range(n_pts):
         v = targets_norm[:, col]
         y = targets_q[:, col]
@@ -440,11 +580,99 @@ def enumerate_lattice_points_within_radius(
     return np.stack(hits, axis=0)
 
 
+def shortest_directional_ws_span(
+    supercell: np.ndarray, unit: np.ndarray
+) -> float:
+    """Streaming O(1)-memory exact ``min_{G != 0} |G|^2 / |u · G|`` via half-ball Fincke--Pohst."""
+    sc = np.asarray(supercell, dtype=np.float64)
+    if sc.ndim != 2 or sc.shape[0] != sc.shape[1]:
+        raise ValueError(f"supercell must be square (D, D), got {sc.shape}.")
+    d = int(sc.shape[1])
+    u = np.asarray(unit, dtype=np.float64).reshape(-1)
+    if u.shape != (d,) or not np.all(np.isfinite(u)):
+        raise ValueError(f"unit must be a finite vector of length {d}, got {u.shape}.")
+    sc_norm, scale, _inv = _normalize_basis_scale(sc)
+    if scale == 0.0:
+        raise ValueError("Supercell basis is rank-deficient.")
+    l_red, _ = lll_reduce(sc_norm)
+    q_mat, r_mat = qr_positive_diag(l_red)
+    diag = np.diag(r_mat)
+    if np.any(diag <= 1e-14 * float(np.max(np.abs(l_red)) or 1.0)):
+        raise ValueError("Supercell basis is rank-deficient.")
+
+    best = float("inf")
+    for col in range(d):
+        vec = l_red[:, col]
+        v_norm = float(np.linalg.norm(vec))
+        dot = abs(float(u @ vec))
+        if dot > 1e-14 * v_norm:
+            best = min(best, float(vec @ vec) / dot)
+    if not np.isfinite(best):
+        raise RuntimeError("No supercell vector projects onto the requested axis.")
+
+    # Every strictly improving nonzero lattice vector G (up to sign G <-> -G) with u . G > 0
+    # satisfies ||G - (best / 2) u||_2 < best / 2.
+    z_work = np.zeros(d, dtype=np.int64)
+    while True:
+        start_best = best
+        radius = 0.5 * start_best
+        center_vec = radius * u
+        y = q_mat.T @ (-center_vec)
+        r_eff = radius * (1.0 + 1e-12) + 1e-12
+        bound_sq = r_eff * r_eff
+        restarted = False
+
+        def _enum(level: int, partial_sq: float) -> None:
+            nonlocal best, restarted
+            if restarted:
+                return
+            rem = bound_sq - partial_sq
+            if rem < -1e-15:
+                return
+            rhs = float(y[level])
+            for k in range(level + 1, d):
+                rhs += float(r_mat[level, k]) * float(z_work[k])
+            r_ii = float(r_mat[level, level])
+            center = -rhs / r_ii
+            span = math.sqrt(max(0.0, rem)) / r_ii + 1e-12
+            lo = int(math.ceil(center - span))
+            hi = int(math.floor(center + span))
+            for zi in range(lo, hi + 1):
+                if restarted:
+                    return
+                z_work[level] = zi
+                coord = r_ii * float(zi) + rhs
+                next_sq = partial_sq + coord * coord
+                if next_sq > bound_sq * (1.0 + 1e-12) + 1e-18:
+                    continue
+                if level == 0:
+                    if np.any(z_work != 0):
+                        vec = l_red @ z_work.astype(np.float64)
+                        g_sq = float(np.dot(vec, vec))
+                        dot = float(u @ vec)
+                        if dot > 1e-14 * math.sqrt(g_sq):
+                            cand = g_sq / dot
+                            if cand < best:
+                                best = cand
+                                if best < 0.5 * start_best:
+                                    restarted = True
+                                    return
+                else:
+                    _enum(level - 1, next_sq)
+            z_work[level] = 0
+
+        _enum(d - 1, 0.0)
+        if not restarted:
+            break
+    return float(best * scale)
+
+
 __all__ = [
     "closest_lattice_shifts",
     "enumerate_lattice_points_within_radius",
     "lll_reduce",
     "qr_positive_diag",
+    "shortest_directional_ws_span",
     "shortest_nonzero_lattice_length",
     "wigner_seitz_candidate_shifts",
 ]

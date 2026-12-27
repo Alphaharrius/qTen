@@ -501,7 +501,9 @@ def orthogonal_complement(
         output ``Q^H Q - I_r`` and ``X^H Q`` residuals.
     chunk_size : int or None, optional
         Optional batch chunk size over flattened leading dimensions to bound
-        peak memory.
+        peak memory. When ``None``, chunking is chosen automatically to cap
+        per-chunk working buffers to 64 MiB while keeping smaller batches
+        single-chunk.
     stats : dict[str, Any] or None, optional
         Optional dict populated in place with unified telemetry:
         ``n_items``, ``n_probe_success``, ``n_probe_fallback``,
@@ -852,7 +854,22 @@ def orthogonal_complement(
         n_probe_success = 0
         n_probe_fallback = 0
         min_probe_eig: float | None = None
-        step = n_batch if chunk_size is None else int(chunk_size)
+        sub_dim = n_row if u_raw is None else n_amb
+        if chunk_size is None:
+            elem_bytes = 16 if work_dtype.is_complex else 8
+            mat_bytes = max(
+                1,
+                sub_dim * sub_dim * elem_bytes,
+                n_row * max(n_frame, n_amb, n_probe, 1) * elem_bytes,
+            )
+            target_bytes = 64 * 1024 * 1024
+            step = (
+                n_batch
+                if (n_batch * mat_bytes) <= target_bytes
+                else max(1, target_bytes // mat_bytes)
+            )
+        else:
+            step = int(chunk_size)
 
         def _upd_max(acc: float | None, val: float | None) -> float | None:
             if val is None:
@@ -972,7 +989,6 @@ def orthogonal_complement(
                 )
             return Tensor(data=out_data, dims=out_dims)
 
-        sub_dim = n_row if u_raw is None else n_amb
         eye_sub = torch.eye(sub_dim, dtype=work_dtype, device=target_device)
         eye_frame = torch.eye(n_frame, dtype=work_dtype, device=target_device)
         eye_amb = (

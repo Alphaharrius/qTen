@@ -155,3 +155,62 @@ def test_exponential_fit_rank_deficient_windows_emit_no_warnings(
     assert fit_two["hybrid_beta"] is None
     assert fit_two["hybrid_kappa"] is None
     assert len(recwarn) == 0
+
+
+def test_directional_period_sheared_and_extreme_scales() -> None:
+    # Sheared 2D basis equivalent to diag(1.0, 0.5)
+    sheared_2d = np.array([[1.0, 6.0], [0.0, 0.5]])
+    assert directional_period(sheared_2d, (1, 1), np.array([1.0, 0.0])) == pytest.approx(
+        1.0, rel=1e-12, abs=1e-12
+    )
+    assert directional_period(sheared_2d, (1, 1), np.array([0.0, 1.0])) == pytest.approx(
+        0.5, rel=1e-12, abs=1e-12
+    )
+
+    # Anisotropic 3D cell with unimodular shear and extreme scales
+    base_3d = np.diag([1.2, 0.8, 1.5])
+    u3 = np.array([[1, 2, -1], [0, 1, 3], [0, 0, 1]], dtype=float)
+    sheared_3d = base_3d @ u3
+    assert directional_period(
+        sheared_3d, (1, 1, 1), np.array([0.0, 1.0, 0.0])
+    ) == pytest.approx(
+        directional_period(base_3d, (1, 1, 1), np.array([0.0, 1.0, 0.0])),
+        rel=1e-12,
+    )
+    for scale in (1e-150, 1e150):
+        got = directional_period(
+            scale * base_3d, (2, 3, 4), np.array([1.0, 0.0, 0.0])
+        )
+        assert got == pytest.approx(2.4 * scale, rel=1e-12)
+
+    # Extreme aspect ratio must complete cleanly in O(1) memory without enumerating a huge box.
+    aniso = np.diag([1.0, 1.0, 10000.0])
+    assert directional_period(aniso, (1, 1, 1), np.array([0.0, 0.0, 1.0])) == pytest.approx(
+        10000.0, rel=1e-12
+    )
+
+
+def test_minimum_image_large_batch_matches_single_point_cvp() -> None:
+    from qten.geometries._lattice_reduce import closest_lattice_shifts
+
+    rng = np.random.default_rng(7)
+    half = 0.5
+    fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
+    u3 = np.array([[1, 1, -1], [0, 1, 2], [0, 0, 1]], dtype=float)
+    basis = fcc @ u3
+    shape = (4, 4, 4)
+    delta = rng.uniform(-5.0, 5.0, size=(3, 250))
+    # Include exact ties with the origin shift.
+    delta[:, 0] = np.array([2.0, 0.0, 0.0])
+    delta[:, 1] = np.array([-2.0, 2.0, 0.0])
+
+    got = minimum_image_vectors(basis, delta, shape)
+    supercell = basis @ np.diag(np.asarray(shape, dtype=float))
+    targets = basis @ delta
+    for col in range(delta.shape[1]):
+        ref_shift = closest_lattice_shifts(
+            supercell, targets[:, col : col + 1], prefer_zero_tie=True
+        )
+        ref = delta[:, col] + np.asarray(shape, dtype=float) * ref_shift[:, 0]
+        assert got[:, col] == pytest.approx(ref, abs=1e-12)
+

@@ -776,3 +776,31 @@ def test_slice_chern_noncubic_nested_all_axes(
             atol=1e-13,
             rtol=0.0,
         )
+
+
+def test_match_momentum_indices_rejects_duplicate_wrapped_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import qten.geometries.transport as tr_mod
+
+    lat = Lattice(
+        basis=ImmutableDenseMatrix.eye(2),
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(2, 1)),
+    )
+    recip = lat.dual
+    k_src = MomentumSpace.from_rational_grid(
+        recip, np.array([[0, 0], [1, 0]], dtype=np.int64), (2, 1)
+    )
+    k_dup = MomentumSpace.from_rational_grid(
+        recip, np.array([[1, 0], [0, 0]], dtype=np.int64), (2, 1)
+    )
+
+    def _fake_extract(space: object) -> tuple[np.ndarray, object]:
+        if space is k_dup:
+            return np.array([[0.0, 0.0], [1.0, 0.0]], dtype=np.float64), recip
+        return np.array([[0.0, 0.0], [0.5, 0.0]], dtype=np.float64), recip
+
+    monkeypatch.setattr(tr_mod, "_extract_momentum_mesh", _fake_extract)
+    with pytest.raises(ValueError, match="duplicate"):
+        tr_mod._match_momentum_indices(k_src, k_dup)
+

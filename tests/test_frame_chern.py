@@ -532,3 +532,86 @@ def test_slice_chern_numbers_chunk_slices_parity_and_validation(
     for bad_chunk in (0, -2, True):
         with pytest.raises(ValueError, match="chunk_slices"):
             slice_chern_numbers(frame_s, axis=2, chunk_slices=bad_chunk)
+
+
+def test_high_rank_singularity_screener_matches_full_svdvals() -> None:
+    from qten.topology.chern import _singularity_and_min_sv_from_overlaps
+
+    rng = np.random.default_rng(13)
+    n_links = 128
+    n_band = 32
+    mats = []
+    for i in range(n_links):
+        a = rng.normal(size=(n_band, n_band)) + 1j * rng.normal(size=(n_band, n_band))
+        q, _ = np.linalg.qr(a)
+        sv = np.ones(n_band, dtype=np.float64)
+        if i == 17:
+            sv[-1] = 1e-10
+        elif i == 53:
+            sv[-1] = 1e-15
+        elif i == 91:
+            sv[-1] = 0.0
+        elif i < 20:
+            sv[-1] = 0.4 + 0.02 * i
+        mats.append((q * sv[None, :]) @ q.conj().T)
+    mat_t = torch.tensor(np.stack(mats, axis=0), dtype=torch.complex128)
+    _sign, log_t = torch.linalg.slogdet(mat_t)
+    log_t = log_t.to(dtype=torch.float64)
+
+    for slack in (None, 1e-3, 10.0):
+        # Smooth subset (no zero singular values)
+        smooth_m = mat_t[:40]
+        smooth_l = log_t[:40]
+        ref_sv = torch.linalg.svdvals(smooth_m)[:, -1].real
+        got_sing, got_min = _singularity_and_min_sv_from_overlaps(
+            smooth_m, smooth_l, singular_tol=1e-14, ortho_slack=slack
+        )
+        assert torch.equal(got_sing, ref_sv < 1e-14)
+        assert got_min == pytest.approx(float(ref_sv.min().item()), abs=1e-14)
+
+        # Full batch with near-singular (1e-10, 1e-15) and exact zero link
+        ref_all = torch.linalg.svdvals(mat_t)[:, -1].real
+        got_sing_all, got_min_all = _singularity_and_min_sv_from_overlaps(
+            mat_t, log_t, singular_tol=1e-14, ortho_slack=slack
+        )
+        assert torch.equal(got_sing_all, ref_all < 1e-14)
+        assert got_min_all == pytest.approx(float(ref_all.min().item()), abs=1e-14)
+
+    # Extreme tiny / huge scales and NaN / Inf handling
+    for scale in (1e-150, 1e120):
+        scaled_m = mat_t[:80] * scale
+        _s, scaled_l = torch.linalg.slogdet(scaled_m)
+        ref_sc = torch.linalg.svdvals(scaled_m)[:, -1].real
+        got_sc_sing, got_sc_min = _singularity_and_min_sv_from_overlaps(
+            scaled_m, scaled_l.to(torch.float64), singular_tol=1e-14, ortho_slack=None
+        )
+        assert torch.equal(got_sc_sing, ref_sc < 1e-14)
+        assert got_sc_min == pytest.approx(
+            float(ref_sc.min().item()), rel=1e-12, abs=0.0
+        )
+
+    bad_m = mat_t[:80].clone()
+    bad_m[12, 0, 0] = float("inf")
+    _, bad_l = torch.linalg.slogdet(bad_m)
+    got_inf_sing, got_inf_min = _singularity_and_min_sv_from_overlaps(
+        bad_m, bad_l.to(torch.float64), singular_tol=1e-14, ortho_slack=None
+    )
+    assert bool(got_inf_sing[12])
+    assert got_inf_min == 0.0
+
+    nan_m = mat_t[:80].clone()
+    nan_m[19, 0, 0] = float("nan")
+    _, nan_l = torch.linalg.slogdet(nan_m)
+    got_nan_sing, got_nan_min = _singularity_and_min_sv_from_overlaps(
+        nan_m, nan_l.to(torch.float64), singular_tol=1e-14, ortho_slack=None
+    )
+    assert bool(got_nan_sing[19])
+    assert math.isnan(got_nan_min)
+
+    # Huge singular_tol > 1e100 must skip tau^2 without overflowing to inf/nan.
+    huge_sing, huge_min = _singularity_and_min_sv_from_overlaps(
+        mat_t[:80], log_t[:80], singular_tol=1e160, ortho_slack=None
+    )
+    assert bool(huge_sing.all())
+    assert math.isfinite(huge_min)
+

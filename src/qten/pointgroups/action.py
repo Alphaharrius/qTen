@@ -25,6 +25,7 @@ import numpy as np
 import sympy as sy
 import torch
 
+from .._row_index import _RowIndex, quantize_wrapped_frac
 from ..geometries import AffineSpace, Lattice, Offset
 from ..geometries.transport import _extract_momentum_mesh
 from ..linalg._numerics import (
@@ -109,11 +110,17 @@ def _validate_chunk_k(chunk_k: int | None) -> int | None:
     return int(chunk_k)
 
 
-def _quantize_wrapped_frac(rows: np.ndarray, tol: float = 1e-9) -> np.ndarray:
-    wrapped = np.mod(rows, 1.0)
-    snapped = np.where(wrapped >= 1.0 - tol, 0.0, wrapped)
-    snapped = np.where(snapped <= tol, 0.0, snapped)
-    return np.mod(np.rint(snapped * 1_000_000_000).astype(np.int64), 1_000_000_000)
+def _fast_simplify_matrix(mat: sy.MatrixBase) -> sy.ImmutableDenseMatrix:
+    """Skip expensive symbolic ``sy.simplify`` when every entry is exact rational."""
+    if all(isinstance(v, (sy.Integer, sy.Rational)) for v in mat):
+        return sy.ImmutableDenseMatrix(mat)
+    return sy.ImmutableDenseMatrix(sy.simplify(mat))
+
+
+def _quantize_wrapped_frac(
+    rows: np.ndarray, tol: float = 1e-9, scale: int = 1_000_000_000
+) -> np.ndarray:
+    return quantize_wrapped_frac(rows, tol=tol, scale=scale)
 
 
 def _match_momentum_perm_and_wrap(
@@ -121,6 +128,8 @@ def _match_momentum_perm_and_wrap(
     m_k: np.ndarray,
     *,
     tol: float = 1e-9,
+    scale: int = 1_000_000_000,
+    ref_index: _RowIndex | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return ``(k_perm, g_wrap)`` for ``q_unwrapped = q_mesh @ m_k.T``."""
     n_k, _dim = q_mesh.shape
@@ -129,29 +138,22 @@ def _match_momentum_perm_and_wrap(
             np.empty((0,), dtype=np.int64),
             np.empty((0, _dim), dtype=np.int64),
         )
-    q_ref_keys = _quantize_wrapped_frac(q_mesh, tol=tol)
-    lookup: dict[tuple[int, ...], int] = {}
-    for idx, row in enumerate(q_ref_keys):
-        key = tuple(int(v) for v in row)
-        if key in lookup:
-            raise ValueError(
-                "Momentum space contains duplicate wrapped momentum points."
-            )
-        lookup[key] = idx
+    if ref_index is None:
+        ref_index = _RowIndex(_quantize_wrapped_frac(q_mesh, tol=tol, scale=scale), scale)
+    if not ref_index.unique:
+        raise ValueError("Momentum space contains duplicate wrapped momentum points.")
 
     q_unwrapped = q_mesh @ m_k.T
-    q_dst_keys = _quantize_wrapped_frac(q_unwrapped, tol=tol)
-    k_perm = np.empty(n_k, dtype=np.int64)
-    for i, row in enumerate(q_dst_keys):
-        key = tuple(int(v) for v in row)
-        dst = lookup.get(key)
-        if dst is None:
-            raise ValueError(
-                "Momentum mesh is not closed under the magnetic point-group operation."
-            )
-        k_perm[i] = dst
+    q_dst_keys = _quantize_wrapped_frac(q_unwrapped, tol=tol, scale=scale)
+    k_perm = ref_index.locate(q_dst_keys)
+    if k_perm is None:
+        raise ValueError(
+            "Momentum mesh is not closed under the magnetic point-group operation."
+        )
 
-    if np.unique(k_perm).size != n_k:
+    seen = np.zeros(n_k, dtype=bool)
+    seen[k_perm] = True
+    if not bool(seen.all()):
         raise ValueError(
             "Momentum-mesh map induced by magnetic point-group operation is not bijective."
         )
@@ -430,11 +432,8 @@ class BoundMagneticAction:
         order = active_sg.order
         gauge_shifts = np.empty((order, self._dim), dtype=np.int64)
         for g_idx in range(order):
-            diff_tau = sy.ImmutableDenseMatrix(
-                sy.simplify(
-                    raw_sg.translations_exact[g_idx]
-                    - canon_sg.translations_exact[g_idx]
-                )
+            diff_tau = _fast_simplify_matrix(
+                raw_sg.translations_exact[g_idx] - canon_sg.translations_exact[g_idx]
             )
             ok_g, n_ints = _strict_is_integer_vector(diff_tau)
             if not ok_g:
@@ -455,7 +454,7 @@ class BoundMagneticAction:
         tau_dir_np_list = [_sympy_vec_to_np_float(tau_dir) for tau_dir in tau_dir_list]
         m_k_np_list: list[np.ndarray] = []
         for op_f, r_dir in zip(ops_frame, r_dir_list, strict=True):
-            r_rec = sy.ImmutableDenseMatrix(sy.simplify(r_dir.inv().T))
+            r_rec = _fast_simplify_matrix(r_dir.inv().T)
             m_k_sy = sy.ImmutableDenseMatrix(-r_rec) if op_f.antiunitary else r_rec
             m_k_np_list.append(_sympy_mat_to_np_float(m_k_sy))
 
@@ -469,11 +468,34 @@ class BoundMagneticAction:
             tuple[tuple[float, ...], tuple[float, ...] | None, bool], int
         ] = {_mag_elem_key(elem): i for i, elem in enumerate(self._group.elements)}
 
-        # Lightweight momentum permutations and BZ wrap vectors.
+        # Lightweight momentum permutations and BZ wrap vectors (build index once).
+        quant_scale = 1_000_000_000
+        if (
+            self._n_k > 0
+            and self._direct_lat is not None
+            and self._direct_lat.diagonal_periods is not None
+        ):
+            p_lcm = math.lcm(*(int(p) for p in self._direct_lat.diagonal_periods))
+            if 1 <= p_lcm <= 1_000_000 and (p_lcm**self._dim) < (1 << 62):
+                scaled = np.mod(self._q_mesh, 1.0) * float(p_lcm)
+                if float(np.max(np.abs(scaled - np.rint(scaled)))) <= 1e-9:
+                    quant_scale = p_lcm
+        ref_index: _RowIndex | None = None
+        if self._n_k > 0:
+            ref_index = _RowIndex(
+                _quantize_wrapped_frac(self._q_mesh, tol=1e-9, scale=quant_scale),
+                quant_scale,
+            )
+            if not ref_index.unique:
+                raise ValueError(
+                    "Momentum space contains duplicate wrapped momentum points."
+                )
         k_perms: list[np.ndarray] = []
         g_wraps: list[np.ndarray] = []
         for m_k in self._m_k_float:
-            kp, gw = _match_momentum_perm_and_wrap(self._q_mesh, m_k)
+            kp, gw = _match_momentum_perm_and_wrap(
+                self._q_mesh, m_k, scale=quant_scale, ref_index=ref_index
+            )
             k_perms.append(kp)
             g_wraps.append(gw)
         self._k_perms = tuple(k_perms)
@@ -571,7 +593,7 @@ class BoundMagneticAction:
                 w_rows: list[np.ndarray] = []
                 frac_img_list: list[sy.ImmutableDenseMatrix] = []
                 for r_rep in r_orb_sy_list:
-                    img = sy.ImmutableDenseMatrix(sy.simplify(r_dir @ r_rep + tau_dir))
+                    img = _fast_simplify_matrix(r_dir @ r_rep + tau_dir)
                     w_sy, s_img_sy = _split_cell_and_frac(img)
                     w_rows.append(_sympy_vec_to_np_int(w_sy))
                     frac_img_list.append(s_img_sy)
@@ -580,10 +602,12 @@ class BoundMagneticAction:
                 for row_i, col_j in zip(
                     nz_rows.tolist(), nz_cols.tolist(), strict=True
                 ):
-                    diff_s = sy.ImmutableDenseMatrix(
-                        sy.simplify(frac_img_list[col_j] - s_orb_sy_list[row_i])
+                    diff_s = _fast_simplify_matrix(
+                        frac_img_list[col_j] - s_orb_sy_list[row_i]
                     )
-                    if not _is_exact_zero_matrix(diff_s):
+                    if not all(v == 0 for v in diff_s) and not _is_exact_zero_matrix(
+                        diff_s
+                    ):
                         raise ValueError(
                             f"Operation #{idx} maps orbital {col_j} to fractional offset "
                             f"{frac_img_list[col_j].T.tolist()[0]} incompatible with orbital "

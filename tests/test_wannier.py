@@ -1007,3 +1007,49 @@ def test_localization_options_and_convergence_telemetry() -> None:
             weights,
             on_step="bad",  # type: ignore[arg-type]
         )
+
+
+def test_optimize_magnetic_gauge_aligns_permuted_coarse_hamiltonian() -> None:
+    from qten.geometries import Lattice, Offset
+    from qten.pointgroups import bind_symmetry, pointgroup
+    from qten.symbolics import HilbertSpace, MomentumBlockSpace, U1Basis, brillouin_zone
+    from qten.wannier import optimize_magnetic_gauge
+
+    lat = Lattice(
+        basis=sy.ImmutableDenseMatrix.eye(2),
+        unit_cell={"s": sy.ImmutableDenseMatrix([0, 0])},
+        shape=(4, 4),
+    )
+    k_sp = brillouin_zone(lat.dual)
+    orb = HilbertSpace.new([U1Basis.new(Offset(sy.ImmutableDenseMatrix([0, 0]), lat))])
+    grp = pointgroup("C2", plane="xy", spin="trivial")
+    action = bind_symmetry(
+        grp, k_sp, orb, fixpoint=Offset(sy.ImmutableDenseMatrix([0, 0]), lat)
+    )
+    torch.manual_seed(23)
+    n_k = k_sp.dim
+    gauge = Tensor(
+        data=torch.ones((n_k, 1, 1), dtype=torch.complex128),
+        dims=(k_sp, orb, IndexSpace.linear(1)),
+    )
+    coords = np.asarray(k_sp.fractional_coords(), dtype=np.float64)
+    vals = np.cos(2.0 * np.pi * coords[:, 0]) + 0.5 * np.cos(2.0 * np.pi * coords[:, 1])
+    h_data = torch.tensor(vals, dtype=torch.complex128).reshape(n_k, 1, 1)
+    h_ref = Tensor(data=h_data, dims=(k_sp, IndexSpace.linear(1), IndexSpace.linear(1)))
+
+    perm = np.roll(np.arange(n_k, dtype=np.int64), 5)
+    perm_space = MomentumBlockSpace.from_indexed_pairs(k_sp, k_sp, perm, perm)
+    h_perm = Tensor(
+        data=h_data[torch.as_tensor(perm, dtype=torch.long)],
+        dims=(perm_space, IndexSpace.linear(1), IndexSpace.linear(1)),
+    )
+
+    out_ref, stats_ref = optimize_magnetic_gauge(
+        gauge, action, coarse_hamiltonian=h_ref, h4_weight=0.1, max_iter=5
+    )
+    out_perm, stats_perm = optimize_magnetic_gauge(
+        gauge, action, coarse_hamiltonian=h_perm, h4_weight=0.1, max_iter=5
+    )
+    assert torch.allclose(out_perm.data, out_ref.data, atol=1e-12)
+    assert stats_perm["omega_after"] == pytest.approx(stats_ref["omega_after"], abs=1e-12)
+

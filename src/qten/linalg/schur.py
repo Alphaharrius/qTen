@@ -253,7 +253,17 @@ def schur_complement(
     d_flat = d_data.reshape(n_batch, p, p)
     out = torch.empty((n_batch, m, n), dtype=out_dtype, device=target_device)
 
-    step = n_batch if chunk_size is None else int(chunk_size)
+    if chunk_size is None:
+        elem_bytes = 16 if any_complex else 8
+        mat_bytes = max(1, p * p * elem_bytes)
+        target_bytes = 64 * 1024 * 1024
+        step = (
+            n_batch
+            if (n_batch * mat_bytes) <= target_bytes
+            else max(1, target_bytes // mat_bytes)
+        )
+    else:
+        step = int(chunk_size)
     check_cond = (
         min_singular_value_tol is not None
         or rel_singular_value_tol is not None

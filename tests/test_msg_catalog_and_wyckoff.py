@@ -547,3 +547,23 @@ def test_spglib_silent_misidentification_guard() -> None:
         pass
     else:
         assert id_283.uni_number == 283
+
+
+def test_compute_k_permutations_handles_quantization_collision() -> None:
+    from types import SimpleNamespace
+
+    from qten.pointgroups.wyckoff import _compute_k_permutations_for_group
+
+    # Two distinct points separated by 1e-11 collide under 1e9 integer quantization.
+    # Under identity op g=0, each point must map to itself (never silently overwritten).
+    coords = np.array([[0.0, 0.0], [0.25, 0.0], [0.25 + 1e-11, 0.0]], dtype=np.float64)
+    fake_k = SimpleNamespace(fractional_coords=lambda: coords)
+    fake_group = SimpleNamespace(
+        dim=2,
+        order=1,
+        direct_matrices=(np.eye(2, dtype=np.int64),),
+        operations=(SimpleNamespace(antiunitary=False),),
+    )
+    _q, perms = _compute_k_permutations_for_group(fake_group, fake_k)  # type: ignore[arg-type]
+    assert np.array_equal(perms[0], np.array([0, 1, 2], dtype=np.int64))
+

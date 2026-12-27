@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -967,3 +968,210 @@ def test_spectral_projector_degenerate_cutoff_and_integer_tr_polish(
     )
     with pytest.raises(TypeError, match="boolean"):
         polish_spinless_time_reversal(h_bool)
+
+
+def test_hermitize_overflow_safe_and_autograd():
+    """hermitize preserves overflow safety near 1e308 and matches autograd."""
+    for dtype in (torch.float64, torch.complex128):
+        raw = torch.tensor([[1.0e308, 0.5e308], [1.0e308, -1.0e308]], dtype=dtype)
+        if dtype.is_complex:
+            raw = raw + 1j * torch.tensor(
+                [[0.0, 0.2e308], [-0.4e308, 1.0e308]], dtype=torch.float64
+            )
+        t = qten.Tensor(data=raw, dims=(IndexSpace.linear(2), IndexSpace.linear(2)))
+        h = L.hermitize(t)
+        assert bool(torch.isfinite(h.data).all().item())
+        assert torch.allclose(h.data, h.data.mH, rtol=1e-15, atol=0.0)
+        assert float(h.data[0, 0].real.item()) == 1.0e308
+
+    # Autograd parity on complex128
+    x = torch.randn((3, 2, 2), dtype=torch.complex128, requires_grad=True)
+    t_x = qten.Tensor(
+        data=x, dims=(IndexSpace.linear(3), IndexSpace.linear(2), IndexSpace.linear(2))
+    )
+    loss = L.hermitize(t_x).data.real.square().sum()
+    loss.backward()
+    assert x.grad is not None
+    x_ref = x.detach().clone().requires_grad_(True)
+    (0.5 * x_ref + 0.5 * x_ref.mH).real.square().sum().backward()
+    assert torch.allclose(x.grad, x_ref.grad, rtol=1e-13, atol=1e-13)
+
+
+def test_project_large_batch_chunked_and_autograd():
+    """project matches direct matmul when exceeding chunk target and keeps autograd."""
+    # Choose m=n=p=q=64, batch=1100 -> inter_elems*16*1100 = 1100*64*64*16 = 72 MiB > 64 MiB
+    n_b, m = 1100, 64
+    rng = torch.Generator().manual_seed(11)
+    op_d = torch.randn((n_b, m, m), generator=rng, dtype=torch.complex128)
+    l_d = torch.randn((n_b, m, m), generator=rng, dtype=torch.complex128)
+    r_d = torch.randn((n_b, m, m), generator=rng, dtype=torch.complex128)
+    b_sp = IndexSpace.linear(n_b)
+    o_sp = IndexSpace.linear(m)
+    got = L.project(
+        qten.Tensor(data=op_d, dims=(b_sp, o_sp, o_sp)),
+        qten.Tensor(data=l_d, dims=(b_sp, o_sp, o_sp)),
+        qten.Tensor(data=r_d, dims=(b_sp, o_sp, o_sp)),
+    )
+    ref = (l_d.mH @ op_d) @ r_d
+    assert torch.equal(got.data, ref) or torch.allclose(
+        got.data, ref, rtol=1e-13, atol=1e-13
+    )
+
+    # Small autograd check
+    op_g = torch.randn((2, 3, 3), dtype=torch.complex128, requires_grad=True)
+    l_g = torch.randn((2, 3, 2), dtype=torch.complex128, requires_grad=True)
+    s_b, s_m, s_p = IndexSpace.linear(2), IndexSpace.linear(3), IndexSpace.linear(2)
+    out_g = L.project(
+        qten.Tensor(data=op_g, dims=(s_b, s_m, s_m)),
+        qten.Tensor(data=l_g, dims=(s_b, s_m, s_p)),
+    )
+    out_g.data.real.sum().backward()
+    assert op_g.grad is not None and l_g.grad is not None
+
+
+def test_schur_complement_auto_chunked_parity():
+    """Auto-chunked schur_complement matches explicit chunk_size=1 and full batch."""
+    # p=64, batch=1100 -> 1100 * 64 * 64 * 16 = 72 MiB > 64 MiB (triggers auto-chunking)
+    n_b, m, p = 1100, 4, 64
+    rng = torch.Generator().manual_seed(17)
+    a_d = torch.randn((n_b, m, m), generator=rng, dtype=torch.complex128)
+    b_d = torch.randn((n_b, m, p), generator=rng, dtype=torch.complex128)
+    c_d = b_d.mH.clone()
+    eye_p = torch.eye(p, dtype=torch.complex128).unsqueeze(0)
+    raw_d = torch.randn((n_b, p, p), generator=rng, dtype=torch.complex128)
+    d_d = 0.5 * (raw_d + raw_d.mH) + 25.0 * eye_p
+
+    b_sp, m_sp, p_sp = IndexSpace.linear(n_b), IndexSpace.linear(m), IndexSpace.linear(p)
+    ta = qten.Tensor(data=a_d, dims=(b_sp, m_sp, m_sp))
+    tb = qten.Tensor(data=b_d, dims=(b_sp, m_sp, p_sp))
+    tc = qten.Tensor(data=c_d, dims=(b_sp, p_sp, m_sp))
+    td = qten.Tensor(data=d_d, dims=(b_sp, p_sp, p_sp))
+
+    st_auto: dict[str, object] = {}
+    st_full: dict[str, object] = {}
+    res_auto = L.schur_complement(ta, tb, tc, td, hermitian_d=True, stats=st_auto)
+    res_full = L.schur_complement(
+        ta, tb, tc, td, hermitian_d=True, chunk_size=n_b, stats=st_full
+    )
+    res_one = L.schur_complement(
+        ta, tb, tc, td, hermitian_d=True, chunk_size=257
+    )
+    assert torch.allclose(res_auto.data, res_full.data, rtol=1e-13, atol=1e-13)
+    assert torch.allclose(res_auto.data, res_one.data, rtol=1e-13, atol=1e-13)
+    assert math.isclose(
+        float(st_auto["min_singular_value"]),
+        float(st_full["min_singular_value"]),
+        rel_tol=1e-13,
+    )
+    assert math.isclose(
+        float(st_auto["base_norm"]),
+        float(st_full["base_norm"]),
+        rel_tol=1e-13,
+    )
+
+
+def test_orthogonal_complement_auto_chunked_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto-chunked orthogonal_complement matches explicit chunking on >64 MiB batches."""
+    import qten.linalg.complement as comp_mod
+
+    n_b, n_row, n_amb, n_frame = 1100, 64, 60, 16
+    rng = torch.Generator().manual_seed(29)
+    raw = torch.randn((n_b, n_row, n_row), generator=rng, dtype=torch.complex128)
+    q_all, _ = torch.linalg.qr(raw)
+    x_data = q_all[:, :, :n_frame].contiguous()
+    u_data = q_all[:, :, :n_amb].contiguous()
+
+    b_sp = IndexSpace.linear(n_b)
+    r_sp = IndexSpace.linear(n_row)
+    f_sp = IndexSpace.linear(n_frame)
+    a_sp = IndexSpace.linear(n_amb)
+
+    frame_t = qten.Tensor(data=x_data, dims=(b_sp, r_sp, f_sp))
+    amb_t = qten.Tensor(data=u_data, dims=(b_sp, r_sp, a_sp))
+
+    orig_eigh_chunk = comp_mod._complement_eigh_chunk
+    recorded_chunks: list[int] = []
+
+    def _spy_eigh_chunk(**kwargs):
+        recorded_chunks.append(int(kwargs["x"].shape[0]))
+        return orig_eigh_chunk(**kwargs)
+
+    monkeypatch.setattr(comp_mod, "_complement_eigh_chunk", _spy_eigh_chunk)
+
+    def _assert_projector_close(a: torch.Tensor, b: torch.Tensor) -> None:
+        max_err = 0.0
+        for st in range(0, int(a.shape[0]), 256):
+            en = min(int(a.shape[0]), st + 256)
+            pa = a[st:en] @ a[st:en].mH
+            pb = b[st:en] @ b[st:en].mH
+            cur = float((pa - pb).abs().amax().item())
+            if cur > max_err:
+                max_err = cur
+        assert max_err < 1e-13
+
+    stat_keys = (
+        "max_input_orthonormality_error",
+        "max_projector_spectral_error",
+        "max_output_orthonormality_error",
+        "max_output_cross_error",
+        "max_cast_output_orthonormality_error",
+    )
+
+    for amb_arg, expected_first_chunk in ((None, 1024), (amb_t, 1092)):
+        recorded_chunks.clear()
+        st_auto: dict[str, Any] = {}
+        st_full: dict[str, Any] = {}
+        st_chunk: dict[str, Any] = {}
+
+        res_auto = L.orthogonal_complement(frame_t, ambient=amb_arg, stats=st_auto)
+        assert len(recorded_chunks) > 1
+        assert sum(recorded_chunks) == n_b
+        assert recorded_chunks[0] == expected_first_chunk
+
+        res_full = L.orthogonal_complement(
+            frame_t, ambient=amb_arg, chunk_size=n_b, stats=st_full
+        )
+        res_chunk = L.orthogonal_complement(
+            frame_t, ambient=amb_arg, chunk_size=257, stats=st_chunk
+        )
+
+        _assert_projector_close(res_auto.data, res_full.data)
+        _assert_projector_close(res_auto.data, res_chunk.data)
+
+        for st_ref in (st_full, st_chunk):
+            assert st_auto["n_items"] == st_ref["n_items"] == n_b
+            assert st_auto["n_probe_success"] == st_ref["n_probe_success"] == 0
+            assert st_auto["n_probe_fallback"] == st_ref["n_probe_fallback"] == 0
+            assert st_auto["min_probe_gram_eig"] is None
+            assert st_ref["min_probe_gram_eig"] is None
+            for key in stat_keys:
+                assert math.isclose(
+                    float(st_auto[key]),
+                    float(st_ref[key]),
+                    rel_tol=0.0,
+                    abs_tol=1e-13,
+                )
+            if amb_arg is None:
+                assert st_auto["max_containment_error"] is None
+                assert st_ref["max_containment_error"] is None
+            else:
+                assert math.isclose(
+                    float(st_auto["max_containment_error"]),
+                    float(st_ref["max_containment_error"]),
+                    rel_tol=0.0,
+                    abs_tol=1e-13,
+                )
+
+    # Small batch (<= 64 MiB) stays single-chunk and bit-exact.
+    n_small = 8
+    sm_sp = IndexSpace.linear(n_small)
+    small_frame = qten.Tensor(
+        data=x_data[:n_small].contiguous(), dims=(sm_sp, r_sp, f_sp)
+    )
+    recorded_chunks.clear()
+    res_sm_auto = L.orthogonal_complement(small_frame)
+    assert recorded_chunks == [n_small]
+    res_sm_full = L.orthogonal_complement(small_frame, chunk_size=n_small)
+    assert torch.equal(res_sm_auto.data, res_sm_full.data)

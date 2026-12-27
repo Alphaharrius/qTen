@@ -8,7 +8,6 @@ three dimensions. Callers that want the hopping noise floor pass
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -17,7 +16,7 @@ import numpy as np
 
 from ._lattice_reduce import (
     closest_lattice_shifts as _closest_lattice_shifts,
-    lll_reduce as _lll_reduce,
+    shortest_directional_ws_span as _shortest_directional_ws_span,
     shortest_nonzero_lattice_length as _shortest_nonzero_lattice_length,
 )
 
@@ -68,35 +67,29 @@ def directional_period(
     ``r_ws`` is ``min_G |G|^2 / (2 |u · G|)`` over nonzero supercell vectors
     ``G``. When a lattice vector lies on the axis this span is that period.
     """
-    raw_supercell = np.asarray(basis, dtype=float) @ np.diag(
-        np.asarray(shape, dtype=float)
-    )
-    supercell, _ = _lll_reduce(raw_supercell)
-    dimension = int(supercell.shape[1])
-    unit = np.asarray(direction, dtype=float)
-    unit = unit / float(np.linalg.norm(unit))
-    best = float("inf")
-    for column in range(dimension):
-        vector = supercell[:, column]
-        dot = abs(float(unit @ vector))
-        if dot > 1e-14:
-            best = min(best, float(vector @ vector) / dot)
-    if not np.isfinite(best):
-        raise RuntimeError("No supercell vector projects onto the requested axis.")
-    smallest = float(np.min(np.linalg.svd(supercell, compute_uv=False)))
-    bound = int(np.ceil(best / smallest)) + 1
-    for shift in itertools.product(range(-bound, bound + 1), repeat=dimension):
-        if all(value == 0 for value in shift):
-            continue
-        vector = supercell @ np.asarray(shift, dtype=float)
-        length = float(np.linalg.norm(vector))
-        if length > best:
-            continue
-        dot = abs(float(unit @ vector))
-        if dot <= 1e-14:
-            continue
-        best = min(best, float(vector @ vector) / dot)
-    return best
+    metric = np.asarray(basis, dtype=np.float64)
+    period = np.asarray(shape, dtype=np.float64)
+    if metric.ndim != 2 or metric.shape[1] != len(shape):
+        raise ValueError(
+            f"basis must have shape (D, {len(shape)}), got {metric.shape}."
+        )
+    if not (np.isfinite(metric).all() and np.isfinite(period).all()):
+        raise ValueError("basis and shape must be finite.")
+    if np.any(period <= 0.0):
+        raise ValueError(f"shape entries must be positive, got {shape!r}.")
+    dir_arr = np.asarray(direction, dtype=np.float64).reshape(-1)
+    if dir_arr.shape != (metric.shape[0],) or not np.isfinite(dir_arr).all():
+        raise ValueError(
+            f"direction must be a finite vector of length {metric.shape[0]}, got {dir_arr.shape}."
+        )
+    dir_max = float(np.max(np.abs(dir_arr))) if dir_arr.size else 0.0
+    if dir_max == 0.0:
+        raise ValueError("direction must be nonzero.")
+    unit_raw = dir_arr / dir_max
+    unit = unit_raw / float(np.linalg.norm(unit_raw))
+
+    raw_supercell = metric @ np.diag(period)
+    return _shortest_directional_ws_span(raw_supercell, unit)
 
 
 def minimum_image_vectors(

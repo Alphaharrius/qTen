@@ -295,62 +295,154 @@ def _singularity_and_min_sv_from_overlaps(
 ) -> tuple[torch.Tensor, float]:
     """Identify singular overlaps ``sigma_min < singular_tol`` and exact min singular value.
 
-    When ``ortho_slack is None``, no rigorous norm upper bound is available so
-    every link is checked directly via chunked ``svdvals``.
+    Uses memory-bounded chunked SVD together with exact Gershgorin and
+    Cholesky lower-bound screening on the Gram matrix for high-rank batches.
+    When ``ortho_slack is None``, no log-determinant pre-screen is applied so
+    every link is checked directly.
     """
     n_links = int(log_flat.numel())
     if n_links == 0:
         return torch.zeros(0, dtype=torch.bool, device=log_flat.device), float("nan")
 
-    if ortho_slack is None:
-        sing_flat = torch.zeros(n_links, dtype=torch.bool, device=mat_flat.device)
-        has_nan = False
-        has_inf = False
-        min_sv = float("inf")
-        for st in range(0, n_links, 4096):
-            en = min(n_links, st + 4096)
-            sv_blk = torch.linalg.svdvals(mat_flat[st:en])[:, -1].real
-            bad_blk = (~torch.isfinite(sv_blk)) | (sv_blk < singular_tol)
-            sing_flat[st:en] = bad_blk
-            if bool(torch.isnan(sv_blk).any()):
-                has_nan = True
-            elif bool((~torch.isfinite(sv_blk)).any()):
-                has_inf = True
-            else:
-                blk_min = float(sv_blk.min().item())
-                if blk_min < min_sv:
-                    min_sv = blk_min
-        if has_nan:
-            return sing_flat, float("nan")
-        if has_inf:
-            return sing_flat, 0.0
-        return sing_flat, min_sv
+    n_band = int(mat_flat.shape[-1])
+    if n_band == 1:
+        sv_1 = mat_flat[:, 0, 0].abs().to(dtype=torch.float64)
+        sing_1 = (~torch.isfinite(sv_1)) | (sv_1 < singular_tol)
+        if bool(torch.isnan(sv_1).any()):
+            return sing_1, float("nan")
+        if bool((~torch.isfinite(sv_1)).any()):
+            return sing_1, 0.0
+        return sing_1, float(sv_1.min().item())
 
-    finite = torch.isfinite(log_flat)
-    if bool(finite.any()):
-        safe_log = torch.where(
-            finite, log_flat, torch.full_like(log_flat, float("inf"))
-        )
-        worst_idx = int(torch.argmin(safe_log).item())
-        s0 = float(torch.linalg.svdvals(mat_flat[worst_idx])[-1].item())
-        if not math.isfinite(s0):
-            s0 = 0.0
-        cutoff = math.log(max(max(s0, singular_tol), 1e-300)) + ortho_slack
-        cand_mask = (~finite) | (log_flat <= cutoff)
-        cand_mask[worst_idx] = True
-    else:
-        cand_mask = torch.ones(n_links, dtype=torch.bool, device=mat_flat.device)
-
-    cand_sv = torch.linalg.svdvals(mat_flat[cand_mask])[:, -1].real
-    cand_bad = (~torch.isfinite(cand_sv)) | (cand_sv < singular_tol)
+    chunk = max(64, min(4096, (4 * 1024 * 1024) // max(1, n_band * n_band)))
     sing_flat = torch.zeros(n_links, dtype=torch.bool, device=mat_flat.device)
-    sing_flat[cand_mask] = cand_bad
-    if bool(torch.isnan(cand_sv).any()):
-        min_sv = float("nan")
-    elif bool((~torch.isfinite(cand_sv)).any()):
-        min_sv = 0.0
+    has_nan = False
+    has_inf = False
+    min_sv = float("inf")
+    s_best = float("inf")
+
+    def _record_sv(indices: torch.Tensor, sv_vals: torch.Tensor) -> None:
+        nonlocal has_nan, has_inf, min_sv, s_best
+        sv_r = sv_vals.real.to(dtype=torch.float64)
+        bad_blk = (~torch.isfinite(sv_r)) | (sv_r < singular_tol)
+        sing_flat[indices] = bad_blk
+        if bool(torch.isnan(sv_r).any()):
+            has_nan = True
+            s_best = 0.0
+        elif bool((~torch.isfinite(sv_r)).any()):
+            has_inf = True
+            s_best = 0.0
+        else:
+            blk_min = float(sv_r.min().item())
+            if blk_min < min_sv:
+                min_sv = blk_min
+            if blk_min < s_best:
+                s_best = blk_min
+
+    def _eval_svd_indices(indices: torch.Tensor) -> None:
+        nonlocal has_nan, has_inf, s_best
+        n_idx = int(indices.numel())
+        for st in range(0, n_idx, chunk):
+            sub = indices[st : min(n_idx, st + chunk)]
+            m_sub = mat_flat[sub]
+            finite_sub = torch.isfinite(m_sub).all(dim=(-2, -1))
+            if bool((~finite_sub).any()):
+                bad_sub = sub[~finite_sub]
+                m_bad = m_sub[~finite_sub]
+                sing_flat[bad_sub] = True
+                if bool(torch.isnan(m_bad).any()):
+                    has_nan = True
+                else:
+                    has_inf = True
+                s_best = 0.0
+                sub = sub[finite_sub]
+                m_sub = m_sub[finite_sub]
+            if int(sub.numel()) > 0:
+                sv_blk = torch.linalg.svdvals(m_sub)[:, -1]
+                _record_sv(sub, sv_blk)
+
+    if ortho_slack is None:
+        cand_indices = torch.arange(n_links, device=mat_flat.device, dtype=torch.long)
     else:
-        min_sv = float(cand_sv.min().item())
+        finite = torch.isfinite(log_flat)
+        if bool(finite.any()):
+            safe_log = torch.where(
+                finite, log_flat, torch.full_like(log_flat, float("inf"))
+            )
+            worst_idx = int(torch.argmin(safe_log).item())
+            worst_t = torch.tensor([worst_idx], device=mat_flat.device, dtype=torch.long)
+            _eval_svd_indices(worst_t)
+            s0_finite = s_best if math.isfinite(s_best) else 0.0
+            cutoff = math.log(max(max(s0_finite, singular_tol), 1e-300)) + ortho_slack
+            cand_mask = (~finite) | (log_flat <= cutoff)
+            cand_mask[worst_idx] = False
+            cand_indices = torch.nonzero(cand_mask, as_tuple=False).squeeze(-1)
+        else:
+            cand_indices = torch.arange(
+                n_links, device=mat_flat.device, dtype=torch.long
+            )
+            s_best = 0.0
+
+    n_cand = int(cand_indices.numel())
+    if n_cand > 0:
+        if n_cand <= 64 or n_band <= 8:
+            _eval_svd_indices(cand_indices)
+        else:
+            work_dtype = (
+                torch.complex128 if mat_flat.is_complex() else torch.float64
+            )
+            eye = torch.eye(n_band, dtype=work_dtype, device=mat_flat.device)
+            eps_f64 = float(torch.finfo(torch.float64).eps)
+            for st in range(0, n_cand, chunk):
+                idx_blk = cand_indices[st : min(n_cand, st + chunk)]
+                m_blk = mat_flat[idx_blk]
+                safe_mask = torch.isfinite(m_blk).all(dim=(-2, -1)) & (
+                    m_blk.abs().amax(dim=(-2, -1)) <= 1e100
+                )
+                if bool((~safe_mask).any()):
+                    _eval_svd_indices(idx_blk[~safe_mask])
+                if bool(safe_mask.any()):
+                    safe_idx = idx_blk[safe_mask]
+                    m_safe = m_blk[safe_mask]
+                    if m_safe.dtype != work_dtype:
+                        m_safe = m_safe.to(dtype=work_dtype)
+                    gram = torch.matmul(m_safe.mH, m_safe)
+                    diag_raw = torch.diagonal(gram, dim1=-2, dim2=-1)
+                    diag_g = diag_raw.real
+                    off_sum = gram.abs().sum(dim=-1) - diag_raw.abs()
+                    gersh_lb = (diag_g - off_sum).amin(dim=-1)
+                    norm_sq = diag_g.sum(dim=-1).clamp_min(0.0)
+                    margin = 100.0 * float(n_band + 1) * eps_f64 * norm_sq + 1e-28
+                    w_local = int(torch.argmin(gersh_lb).item())
+                    _eval_svd_indices(safe_idx[w_local : w_local + 1])
+                    tau = max(s_best if math.isfinite(s_best) else 0.0, singular_tol)
+                    if not math.isfinite(tau) or tau > 1e100:
+                        rem_idx = safe_idx[
+                            torch.arange(
+                                int(safe_idx.numel()), device=safe_idx.device
+                            )
+                            != w_local
+                        ]
+                        if int(rem_idx.numel()) > 0:
+                            _eval_svd_indices(rem_idx)
+                        continue
+                    thresh_sq = tau * tau + margin
+                    rem_mask = (~torch.isfinite(gersh_lb)) | (gersh_lb <= thresh_sq)
+                    rem_mask[w_local] = False
+                    if bool(rem_mask.any()):
+                        shifted = (
+                            gram[rem_mask] - thresh_sq[rem_mask][:, None, None] * eye
+                        )
+                        _, info = torch.linalg.cholesky_ex(shifted)
+                        chol_fail = info != 0
+                        if bool(chol_fail.any()):
+                            final_idx = safe_idx[rem_mask][chol_fail]
+                            _eval_svd_indices(final_idx)
+
+    if has_nan:
+        return sing_flat, float("nan")
+    if has_inf:
+        return sing_flat, 0.0
     return sing_flat, min_sv
 
 

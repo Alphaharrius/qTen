@@ -1884,3 +1884,45 @@ def test_bandfillings_scale_covariance_and_nearest_bands_alignment():
     for bad_close in (float("nan"), float("inf"), True):
         with pytest.raises(ValueError):
             nearest_bands(h_diag, close_to=bad_close)
+
+
+def test_compact_wigner_seitz_plan_matches_dense_scatter_with_duplicate_offsets():
+    from qten.bands.sampling import (
+        _compact_wigner_seitz_plan,
+        _scatter_realspace,
+        _wigner_seitz_plan,
+    )
+
+    half = 0.5
+    fcc = np.array([[0.0, half, half], [half, 0.0, half], [half, half, 0.0]])
+    # Repeated sublattice offsets (e.g. spinful / multi-orbital sites)
+    offsets = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.25, 0.25, 0.25],
+            [0.25, 0.25, 0.25],
+            [0.5, 0.25, 0.0],
+        ]
+    )
+    shape = (4, 4, 4)
+    scale = (2, 2, 2)
+    enlarged = tuple(s * f for s, f in zip(shape, scale, strict=True))
+    rng = np.random.default_rng(19)
+    coeff = torch.tensor(
+        rng.normal(size=(*shape, 5, 5)) + 1j * rng.normal(size=(*shape, 5, 5)),
+        dtype=torch.complex128,
+    )
+    src_axes = [torch.arange(s) for s in shape]
+    src_grid = torch.meshgrid(*src_axes, indexing="ij")
+    target_indices = tuple(
+        torch.where(ax < (s + 1) // 2, ax, ax - s) % es
+        for ax, s, es in zip(src_grid, shape, enlarged, strict=True)
+    )
+    for sign in (-1, 1):
+        compact, _sel = _compact_wigner_seitz_plan(shape, scale, fcc, offsets, sign)
+        dense, _legacy_sel = _wigner_seitz_plan(shape, scale, fcc, offsets, sign)
+        got = _scatter_realspace(coeff, compact, target_indices, enlarged)
+        ref = _scatter_realspace(coeff, dense, target_indices, enlarged)
+        assert torch.allclose(got, ref, atol=0.0, rtol=0.0)
+

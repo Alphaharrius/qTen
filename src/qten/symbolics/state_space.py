@@ -1788,7 +1788,7 @@ def _search_index_order(
         absent = bool(np.any(sorted_keys[position] != dest_keys))
     if absent:
         raise ValueError(missing)
-    return tuple(int(index) for index in order[position])
+    return tuple(order[position].tolist())
 
 
 def _lazy_index_order(src: "StateSpace", dest: "StateSpace") -> Tuple[int, ...] | None:
@@ -1942,7 +1942,7 @@ def _lazy_block_index_order(
         raise ValueError(
             "Cannot build permutation order: destination contains keys not present in source."
         )
-    return tuple(int(index) for index in order[position])
+    return tuple(order[position].tolist())
 
 
 def _lazy_momentum_combine(

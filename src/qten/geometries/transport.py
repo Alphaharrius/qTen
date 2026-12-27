@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import torch
 
+from .._row_index import _RowIndex, quantize_wrapped_frac
 from .spatials import Offset, ReciprocalLattice
 
 if TYPE_CHECKING:
@@ -215,36 +216,29 @@ def _match_momentum_indices(
     if np.all(np.abs(diff_direct) <= tol):
         return None
 
-    # Snap values within tol of 1.0 back to 0.0 before rounding to integer hash keys.
-    def _quantize(rows: np.ndarray) -> np.ndarray:
-        snapped = np.where(rows >= 1.0 - tol, 0.0, rows)
-        snapped = np.where(snapped <= tol, 0.0, snapped)
-        return np.mod(np.rint(snapped * 1e9).astype(np.int64), 1_000_000_000)
-
-    q_source = _quantize(w_source)
-    q_target = _quantize(w_target)
-    lookup: dict[tuple[int, ...], int] = {}
-    for idx, row in enumerate(q_source):
-        key = tuple(int(v) for v in row)
-        if key in lookup:
-            raise ValueError(
-                "Source momentum space contains duplicate wrapped momentum points."
-            )
-        lookup[key] = idx
-
-    k_map = np.empty(f_target.shape[0], dtype=np.int64)
-    for i, row in enumerate(q_target):
-        key = tuple(int(v) for v in row)
-        src_idx = lookup.get(key)
-        if src_idx is None:
-            raise ValueError(
-                "Target momentum space contains a point absent from transport momentum space."
-            )
-        delta = w_target[i] - w_source[src_idx]
-        delta = delta - np.rint(delta)
-        if not np.all(np.abs(delta) <= tol):
-            raise ValueError("Matched momentum points differ beyond tolerance.")
-        k_map[i] = src_idx
+    # Snap values within tol of 1.0 back to 0.0 before rounding to integer lookup keys.
+    q_source = quantize_wrapped_frac(w_source, tol=tol, scale=1_000_000_000)
+    q_target = quantize_wrapped_frac(w_target, tol=tol, scale=1_000_000_000)
+    index = _RowIndex(q_source, 1_000_000_000)
+    if not index.unique:
+        raise ValueError(
+            "Source momentum space contains duplicate wrapped momentum points."
+        )
+    k_map = index.locate(q_target)
+    if k_map is None:
+        raise ValueError(
+            "Target momentum space contains a point absent from transport momentum space."
+        )
+    seen = np.zeros(k_map.shape[0], dtype=bool)
+    seen[k_map] = True
+    if not bool(seen.all()):
+        raise ValueError(
+            "Target momentum space contains duplicate wrapped momentum points."
+        )
+    delta = w_target - w_source[k_map]
+    delta = delta - np.rint(delta)
+    if not np.all(np.abs(delta) <= tol):
+        raise ValueError("Matched momentum points differ beyond tolerance.")
     if np.array_equal(k_map, np.arange(k_map.shape[0], dtype=np.int64)):
         return None
     return k_map

@@ -382,7 +382,11 @@ def hermitize(tensor: Tensor[Any]) -> Tensor[Any]:
     )
     work_dtype = torch.complex128 if data.is_complex() else torch.float64
     work = data if data.dtype == work_dtype else data.to(dtype=work_dtype)
-    res_w = 0.5 * work + 0.5 * work.mH
+    if torch.is_grad_enabled() and work.requires_grad:
+        res_w = 0.5 * work + 0.5 * work.mH
+    else:
+        res_w = work * 0.5
+        res_w.add_(work.mH, alpha=0.5)
     out = res_w if out_dtype == work_dtype else res_w.to(dtype=out_dtype)
     if input_finite and not bool(torch.isfinite(out).all().item()):
         raise RuntimeError(f"hermitize output overflowed target dtype {out_dtype}.")
@@ -816,7 +820,37 @@ def project(
                 )
                 else right_al.data.to(device=target_device, dtype=common_dtype)
             )
-        data = (l_d.mH @ op_d) @ r_d if left_first else l_d.mH @ (op_d @ r_d)
+        no_grad_needed = not (
+            torch.is_grad_enabled()
+            and (op_d.requires_grad or l_d.requires_grad or r_d.requires_grad)
+        )
+        inter_elems = p * n if left_first else m * q
+        elem_bytes = int(op_d.element_size())
+        batch_shape = op_d.shape[:-2]
+        n_batch = math.prod(batch_shape) if batch_shape else 1
+        target_bytes = 64 * 1024 * 1024
+        if (
+            op_d.ndim > 2
+            and no_grad_needed
+            and n_batch > 1
+            and n_batch * inter_elems * elem_bytes > target_bytes
+        ):
+            step = max(1, target_bytes // max(1, inter_elems * elem_bytes))
+            op_f = op_d.reshape(n_batch, m, n)
+            l_f = l_d.reshape(n_batch, m, p)
+            r_f = l_f if right_al is left_al else r_d.reshape(n_batch, n, q)
+            out_flat = torch.empty(
+                (n_batch, p, q), dtype=common_dtype, device=target_device
+            )
+            for st in range(0, n_batch, step):
+                en = min(n_batch, st + step)
+                if left_first:
+                    out_flat[st:en] = (l_f[st:en].mH @ op_f[st:en]) @ r_f[st:en]
+                else:
+                    out_flat[st:en] = l_f[st:en].mH @ (op_f[st:en] @ r_f[st:en])
+            data = out_flat.reshape(*batch_shape, p, q)
+        else:
+            data = (l_d.mH @ op_d) @ r_d if left_first else l_d.mH @ (op_d @ r_d)
         out_dims = out_batch_dims + (left_al.dims[-1], right_al.dims[-1])
         if len(out_batch_dims) == 1 and isinstance(
             out_batch_dims[0], MomentumBlockSpace

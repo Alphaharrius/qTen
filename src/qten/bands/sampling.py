@@ -5,6 +5,7 @@ import numpy as np
 import sympy as sy
 import torch
 from collections import OrderedDict
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import (
     Any,
@@ -13,6 +14,7 @@ from typing import (
     cast,
 )
 from sympy import ImmutableDenseMatrix
+from .._row_index import _RowIndex
 from ..geometries import (
     KPointSet,
     Lattice,
@@ -92,20 +94,85 @@ def _wigner_seitz_placement(
     return placement
 
 
+@dataclass(frozen=True)
+class _WignerSeitzSelection:
+    """Compact read-only Wigner--Seitz image selection deduplicated by shift vector."""
+
+    shape: tuple[int, ...]
+    images: np.ndarray
+    masks_u: np.ndarray
+    pair_to_u: np.ndarray | None
+    neg_u: np.ndarray | None
+
+
+@dataclass(frozen=True)
+class _CompactWignerSeitzPlan:
+    """Compact streaming Wigner--Seitz placement storing only active slots and unique shifts."""
+
+    entries: tuple[tuple[np.ndarray, np.ndarray, np.ndarray], ...]
+    pair_to_u: np.ndarray | None
+    n_mesh: int
+
+
+def _centered_mesh(shape: tuple[int, ...]) -> np.ndarray:
+    centered_axes = []
+    for size in shape:
+        index = np.arange(size)
+        centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
+    return np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(
+        -1, len(shape)
+    )
+
+
+def _expand_selection_to_dicts(
+    selection: _WignerSeitzSelection,
+) -> list[dict[tuple[int, int], set[tuple[int, ...]]]]:
+    """Expand compact selection masks into legacy per-slot dicts for compatibility callers."""
+    shape = selection.shape
+    mesh = _centered_mesh(shape)
+    period = np.asarray(shape, dtype=np.int64)
+    selected: list[dict[tuple[int, int], set[tuple[int, ...]]]] = [
+        {} for _ in range(mesh.shape[0])
+    ]
+    pair_to_u = selection.pair_to_u
+    if pair_to_u is not None:
+        n_u = int(selection.masks_u.shape[-1])
+        u_pairs: list[list[tuple[int, int]]] = [[] for _ in range(n_u)]
+        rows, cols = np.nonzero(pair_to_u >= 0)
+        for r_i, c_i in zip(rows.tolist(), cols.tolist(), strict=True):
+            u_pairs[int(pair_to_u[r_i, c_i])].append((r_i, c_i))
+        for k, image in enumerate(selection.images):
+            mask_k = selection.masks_u[k]
+            slots = np.flatnonzero(np.any(mask_k, axis=-1))
+            for slot in slots.tolist():
+                cell = tuple((mesh[slot] + period * image).tolist())
+                bucket = selected[slot]
+                for u_idx in np.flatnonzero(mask_k[slot]).tolist():
+                    for pair in u_pairs[u_idx]:
+                        bucket.setdefault(pair, set()).add(cell)
+    else:
+        for k, image in enumerate(selection.images):
+            slots = np.flatnonzero(selection.masks_u[k])
+            for slot in slots.tolist():
+                cell = tuple((mesh[slot] + period * image).tolist())
+                selected[slot].setdefault((0, 0), set()).add(cell)
+    return selected
+
+
 def _conjugate_wigner_seitz_placements(
     shape: tuple[int, ...],
     scale: tuple[int, ...],
     basis: np.ndarray,
     orbital_offsets: np.ndarray | None,
-) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[tuple[np.ndarray, np.ndarray]]]:
-    """Images for both Fourier signs, with the two pairings asserted."""
-    positive, positive_cells = _wigner_seitz_plan(
+) -> tuple[_CompactWignerSeitzPlan, _CompactWignerSeitzPlan]:
+    """Compact images for both Fourier signs, with the two pairings asserted."""
+    positive, positive_sel = _compact_wigner_seitz_plan(
         shape, scale, basis, orbital_offsets, -1
     )
-    negative, negative_cells = _wigner_seitz_plan(
+    negative, negative_sel = _compact_wigner_seitz_plan(
         shape, scale, basis, orbital_offsets, +1
     )
-    _assert_conjugate_wigner_seitz(positive_cells, negative_cells, shape)
+    _assert_conjugate_wigner_seitz(positive_sel, negative_sel, shape)
     return positive, negative
 
 
@@ -126,6 +193,42 @@ def _array_from_cache_key(key: tuple[Any, ...]) -> np.ndarray:
 
 def _freeze_readonly(array: np.ndarray) -> None:
     array.flags.writeable = False
+
+
+def _compact_wigner_seitz_plan(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None,
+    fourier_sign: int,
+) -> tuple[_CompactWignerSeitzPlan, _WignerSeitzSelection]:
+    if fourier_sign not in (-1, 1):
+        raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
+    offset_key = None if orbital_offsets is None else _array_cache_key(orbital_offsets)
+    return _compact_wigner_seitz_plan_cached(
+        tuple(int(size) for size in shape),
+        tuple(int(factor) for factor in scale),
+        _array_cache_key(basis),
+        offset_key,
+        int(fourier_sign),
+        _WIGNER_SEITZ_TOLERANCE,
+    )
+
+
+@lru_cache(maxsize=16)
+def _compact_wigner_seitz_plan_cached(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis_key: tuple[Any, ...],
+    offset_key: tuple[Any, ...] | None,
+    fourier_sign: int,
+    tolerance: float,
+) -> tuple[_CompactWignerSeitzPlan, _WignerSeitzSelection]:
+    basis = _array_from_cache_key(basis_key)
+    orbital_offsets = None if offset_key is None else _array_from_cache_key(offset_key)
+    return _compute_compact_wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, fourier_sign, tolerance
+    )
 
 
 def _wigner_seitz_plan(
@@ -157,7 +260,7 @@ def _wigner_seitz_plan(
     )
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=16)
 def _wigner_seitz_plan_cached(
     shape: tuple[int, ...],
     scale: tuple[int, ...],
@@ -169,15 +272,26 @@ def _wigner_seitz_plan_cached(
     list[tuple[np.ndarray, np.ndarray]],
     list[dict[tuple[int, int], set[tuple[int, ...]]]],
 ]:
-    basis = _array_from_cache_key(basis_key)
-    orbital_offsets = None if offset_key is None else _array_from_cache_key(offset_key)
-    placement, selected = _compute_wigner_seitz_plan(
-        shape, scale, basis, orbital_offsets, fourier_sign, tolerance
+    compact, selection = _compact_wigner_seitz_plan_cached(
+        shape, scale, basis_key, offset_key, fourier_sign, tolerance
     )
-    for fine_index, weight in placement:
-        _freeze_readonly(fine_index)
-        _freeze_readonly(weight)
-    return placement, selected
+    n_mesh = compact.n_mesh
+    pair_to_u = compact.pair_to_u
+    placement: list[tuple[np.ndarray, np.ndarray]] = []
+    for active, fine_idx_act, w_act in compact.entries:
+        fine_full = np.zeros(n_mesh, dtype=np.int64)
+        fine_full[active] = fine_idx_act
+        if pair_to_u is None:
+            w_full = np.zeros(n_mesh, dtype=np.float64)
+            w_full[active] = w_act
+        else:
+            n_orb = int(pair_to_u.shape[0])
+            w_full = np.zeros((n_mesh, n_orb, n_orb), dtype=np.float64)
+            w_full[active] = w_act[:, pair_to_u]
+        _freeze_readonly(fine_full)
+        _freeze_readonly(w_full)
+        placement.append((fine_full, w_full))
+    return placement, _expand_selection_to_dicts(selection)
 
 
 def _compute_wigner_seitz_plan(
@@ -191,25 +305,70 @@ def _compute_wigner_seitz_plan(
     list[tuple[np.ndarray, np.ndarray]],
     list[dict[tuple[int, int], set[tuple[int, ...]]]],
 ]:
-    """Build one Wigner–Seitz plan. Callers use the cached wrapper."""
+    """Build one dense Wigner--Seitz plan by delegating to the compact implementation."""
+    compact, selection = _compute_compact_wigner_seitz_plan(
+        shape, scale, basis, orbital_offsets, fourier_sign, tolerance
+    )
+    n_mesh = compact.n_mesh
+    pair_to_u = compact.pair_to_u
+    placement: list[tuple[np.ndarray, np.ndarray]] = []
+    for active, fine_idx_act, w_act in compact.entries:
+        fine_full = np.zeros(n_mesh, dtype=np.int64)
+        fine_full[active] = fine_idx_act
+        if pair_to_u is None:
+            w_full = np.zeros(n_mesh, dtype=np.float64)
+            w_full[active] = w_act
+        else:
+            n_orb = int(pair_to_u.shape[0])
+            w_full = np.zeros((n_mesh, n_orb, n_orb), dtype=np.float64)
+            w_full[active] = w_act[:, pair_to_u]
+        placement.append((fine_full, w_full))
+    return placement, _expand_selection_to_dicts(selection)
+
+
+def _compute_compact_wigner_seitz_plan(
+    shape: tuple[int, ...],
+    scale: tuple[int, ...],
+    basis: np.ndarray,
+    orbital_offsets: np.ndarray | None,
+    fourier_sign: int,
+    tolerance: float,
+) -> tuple[_CompactWignerSeitzPlan, _WignerSeitzSelection]:
+    """Build one memory-safe streaming Wigner--Seitz plan deduplicated over orbital shifts."""
     if fourier_sign not in (-1, 1):
         raise ValueError(f"fourier_sign must be -1 or +1, got {fourier_sign}.")
     dim = len(shape)
-    centered_axes = []
-    for size in shape:
-        index = np.arange(size)
-        centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
-    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(
-        -1, dim
-    )
-    periods = np.asarray(shape, dtype=float)
+    mesh = _centered_mesh(shape)
+    n_mesh = int(mesh.shape[0])
+    period_i = np.asarray(shape, dtype=np.int64)
+    periods = period_i.astype(np.float64)
     enlarged = tuple(int(size * factor) for size, factor in zip(shape, scale))
-    shift = None
+    enlarged_i = np.asarray(enlarged, dtype=np.int64)
+
+    unique_shifts: np.ndarray | None = None
+    pair_to_u: np.ndarray | None = None
+    neg_u: np.ndarray | None = None
+    shift_cart: np.ndarray | None = None
     max_shift_norm = 0.0
     if orbital_offsets is not None:
+        n_orb = int(orbital_offsets.shape[0])
         shift = orbital_offsets[None, :, :] - orbital_offsets[:, None, :]
-        if shift.size > 0:
-            max_shift_norm = float(np.max(np.linalg.norm(shift @ basis.T, axis=-1)))
+        unique_shifts, inv = np.unique(
+            shift.reshape(-1, dim), axis=0, return_inverse=True
+        )
+        pair_to_u = inv.reshape(n_orb, n_orb).astype(np.int32)
+        neg_u = np.empty(int(unique_shifts.shape[0]), dtype=np.int32)
+        if unique_shifts.shape[0] > 0:
+            neg_u[pair_to_u] = pair_to_u.T
+            if not np.allclose(unique_shifts[neg_u], -unique_shifts, atol=1e-15, rtol=0.0):
+                raise RuntimeError(
+                    "Internal error: orbital displacement table is not inversion-closed."
+                )
+            shift_cart = unique_shifts @ basis.T
+            max_shift_norm = float(np.max(np.linalg.norm(shift_cart, axis=-1)))
+        else:
+            shift_cart = np.zeros((0, basis.shape[0]), dtype=np.float64)
+
     from ..geometries._lattice_reduce import wigner_seitz_candidate_shifts
 
     supercell = basis @ np.diag(periods)
@@ -218,50 +377,186 @@ def _compute_wigner_seitz_plan(
         basis @ (fourier_sign * mesh).T,
         extra_radius=max_shift_norm,
     )
-    distances: list[np.ndarray] = []
-    fine_indices: list[np.ndarray] = []
-    for image in images:
-        candidate = mesh + image.reshape(1, dim) * periods.reshape(1, dim)
-        if shift is None:
-            displacement = candidate
-        else:
-            # ``s = -1`` is ``ifft``: ``t(R) exp(-2πi k·R)`` measured as
-            # ``-R + τ_j - τ_i``. ``s = +1`` is the conjugate evaluation,
-            # whose coefficient sits at ``-R``.
-            displacement = (
-                fourier_sign * candidate[:, None, None, :] + shift[None, :, :, :]
-            )
-        distances.append(np.linalg.norm(displacement @ basis.T, axis=-1))
-        fine = np.remainder(candidate.astype(np.int64), np.asarray(enlarged))
-        fine_indices.append(
-            np.ravel_multi_index(tuple(fine[:, axis] for axis in range(dim)), enlarged)
-        )
-    best = distances[0].copy()
-    for dist in distances[1:]:
-        np.minimum(best, dist, out=best)
-    masks = [dist <= best + tolerance for dist in distances]
-    selected = _assert_hermitian_wigner_seitz(mesh, periods, images, masks)
-    count = np.zeros(best.shape, dtype=np.int32)
-    for mask in masks:
-        count += mask.astype(np.int32)
-    share = np.zeros(count.shape, dtype=float)
+    n_img = int(images.shape[0])
+    mesh_cart = (fourier_sign * mesh.astype(np.float64)) @ basis.T
+    img_cart = (fourier_sign * images.astype(np.float64) * periods[None, :]) @ basis.T
+
+    if shift_cart is None:
+        best = np.full((n_mesh,), np.inf, dtype=np.float64)
+        for k in range(n_img):
+            dist = np.linalg.norm(mesh_cart + img_cart[k], axis=-1)
+            np.minimum(best, dist, out=best)
+        masks_u = np.empty((n_img, n_mesh), dtype=bool)
+        count = np.zeros((n_mesh,), dtype=np.int32)
+        for k in range(n_img):
+            dist = np.linalg.norm(mesh_cart + img_cart[k], axis=-1)
+            mask_k = dist <= best + tolerance
+            masks_u[k] = mask_k
+            count += mask_k
+    else:
+        n_u = int(shift_cart.shape[0])
+        best = np.full((n_mesh, n_u), np.inf, dtype=np.float64)
+        chunk = max(1, min(n_mesh, 2_000_000 // max(1, n_u)))
+        for k in range(n_img):
+            ik = img_cart[k]
+            for st in range(0, n_mesh, chunk):
+                en = min(n_mesh, st + chunk)
+                cand_cart = mesh_cart[st:en] + ik
+                dist = np.linalg.norm(
+                    cand_cart[:, None, :] + shift_cart[None, :, :], axis=-1
+                )
+                np.minimum(best[st:en], dist, out=best[st:en])
+        masks_u = np.empty((n_img, n_mesh, n_u), dtype=bool)
+        count = np.zeros((n_mesh, n_u), dtype=np.int32)
+        for k in range(n_img):
+            ik = img_cart[k]
+            for st in range(0, n_mesh, chunk):
+                en = min(n_mesh, st + chunk)
+                cand_cart = mesh_cart[st:en] + ik
+                dist = np.linalg.norm(
+                    cand_cart[:, None, :] + shift_cart[None, :, :], axis=-1
+                )
+                mask_k = dist <= best[st:en] + tolerance
+                masks_u[k, st:en] = mask_k
+                count[st:en] += mask_k
+
+    _assert_hermitian_wigner_seitz(
+        mesh, periods, images, masks_u, pair_to_u=pair_to_u, neg_u=neg_u
+    )
+
+    share = np.zeros(best.shape, dtype=np.float64)
     np.divide(1.0, count, out=share, where=count > 0)
-    placement: list[tuple[np.ndarray, np.ndarray]] = []
-    for dist_index, mask in zip(fine_indices, masks):
-        weight = mask.astype(float) * share
-        if not np.any(weight):
+    entries: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    for k in range(n_img):
+        mask_k = masks_u[k]
+        active = np.flatnonzero(np.any(mask_k, axis=-1) if mask_k.ndim == 2 else mask_k)
+        if active.size == 0:
             continue
-        placement.append((dist_index.astype(np.int64, copy=False), weight))
-    return placement, selected
+        cand_act = mesh[active] + images[k].reshape(1, dim) * period_i.reshape(1, dim)
+        fine_act = np.remainder(cand_act.astype(np.int64), enlarged_i)
+        fine_idx_act = np.ravel_multi_index(
+            tuple(fine_act[:, axis] for axis in range(dim)), enlarged
+        ).astype(np.int64)
+        w_act = mask_k[active].astype(np.float64) * share[active]
+        _freeze_readonly(active)
+        _freeze_readonly(fine_idx_act)
+        _freeze_readonly(w_act)
+        entries.append((active, fine_idx_act, w_act))
+
+    images_ro = np.ascontiguousarray(images, dtype=np.int64)
+    _freeze_readonly(images_ro)
+    _freeze_readonly(masks_u)
+    if pair_to_u is not None:
+        _freeze_readonly(pair_to_u)
+    if neg_u is not None:
+        _freeze_readonly(neg_u)
+    selection = _WignerSeitzSelection(
+        shape=tuple(int(s) for s in shape),
+        images=images_ro,
+        masks_u=masks_u,
+        pair_to_u=pair_to_u,
+        neg_u=neg_u,
+    )
+    return _CompactWignerSeitzPlan(tuple(entries), pair_to_u, n_mesh), selection
+
+
+def _first_pair_for_u(pair_to_u: np.ndarray | None, u_idx: int) -> tuple[int, int]:
+    if pair_to_u is None:
+        return (0, 0)
+    rows, cols = np.nonzero(pair_to_u == u_idx)
+    return (int(rows[0]), int(cols[0]))
+
+
+def _assert_mask_pairing(
+    mesh: np.ndarray,
+    shape: tuple[int, ...],
+    left_images: np.ndarray,
+    left_masks: np.ndarray,
+    right_images: np.ndarray,
+    right_masks: np.ndarray,
+    *,
+    pair_to_u: np.ndarray | None,
+    right_u_perm: np.ndarray | None,
+    label: str,
+) -> None:
+    """Verify ``left(R, m, u) <= right(-R, -m - wrap_delta, perm[u])`` vectorized."""
+    period = np.asarray(shape, dtype=np.int64)
+    wrapped = np.mod(-mesh, period)
+    partner_slot = np.ravel_multi_index(
+        tuple(wrapped[:, axis] for axis in range(len(shape))), shape
+    )
+    wrap_delta = (mesh + mesh[partner_slot]) // period
+    right_index = _RowIndex(right_images)
+    has_u = left_masks.ndim == 3
+
+    for k in range(int(left_images.shape[0])):
+        mk = left_masks[k]
+        active = np.flatnonzero(np.any(mk, axis=-1) if has_u else mk)
+        if active.size == 0:
+            continue
+        m_partners = -left_images[k][None, :] - wrap_delta[active]
+        uniq_m, inv_m = np.unique(m_partners, axis=0, return_inverse=True)
+        k_partners = right_index.locate(uniq_m)
+        if k_partners is None:
+            for u_pos, m_row in enumerate(uniq_m):
+                if right_index.locate(m_row[None, :]) is None:
+                    slot = int(active[int(np.flatnonzero(inv_m == u_pos)[0])])
+                    pair = (
+                        _first_pair_for_u(
+                            pair_to_u, int(np.flatnonzero(mk[slot])[0])
+                        )
+                        if has_u
+                        else (0, 0)
+                    )
+                    cell = tuple((mesh[slot] + period * left_images[k]).tolist())
+                    raise AssertionError(
+                        f"{label} at R={tuple(mesh[slot].tolist())} pair={pair}: "
+                        f"missing partner image for [{cell}]"
+                    )
+        assert k_partners is not None
+        for u_pos, kp in enumerate(k_partners.tolist()):
+            s_grp = active[inv_m == u_pos]
+            lhs = left_masks[k, s_grp]
+            rhs = right_masks[kp, partner_slot[s_grp]]
+            if right_u_perm is not None:
+                rhs = rhs[:, right_u_perm]
+            if not np.array_equal(lhs, rhs):
+                diff_pos = np.nonzero(lhs != rhs)
+                slot = int(s_grp[int(diff_pos[0][0])])
+                u_bad = int(diff_pos[1][0]) if has_u else 0
+                pair = _first_pair_for_u(pair_to_u, u_bad)
+                cell = tuple((mesh[slot] + period * left_images[k]).tolist())
+                raise AssertionError(
+                    f"{label} at R={tuple(mesh[slot].tolist())} pair={pair}: {cell}"
+                )
 
 
 def _assert_hermitian_wigner_seitz(
     mesh: np.ndarray,
     periods: np.ndarray,
     images: np.ndarray,
-    masks: list[np.ndarray],
-) -> list[dict[tuple[int, int], set[tuple[int, ...]]]]:
+    masks: np.ndarray | list[np.ndarray],
+    *,
+    pair_to_u: np.ndarray | None = None,
+    neg_u: np.ndarray | None = None,
+) -> list[dict[tuple[int, int], set[tuple[int, ...]]]] | None:
     """``images(j, i, -R)`` is the negation of ``images(i, j, R)``."""
+    if isinstance(masks, np.ndarray):
+        period = np.asarray(periods, dtype=np.int64)
+        axes = [int(p) for p in period.tolist()]
+        _assert_mask_pairing(
+            mesh,
+            tuple(axes),
+            images,
+            masks,
+            images,
+            masks,
+            pair_to_u=pair_to_u,
+            right_u_perm=neg_u,
+            label="Wigner–Seitz images break Hermitian pairing",
+        )
+        return None
+
     period = np.asarray(periods, dtype=int)
     selected: list[dict[tuple[int, int], set[tuple[int, ...]]]] = [
         {} for _ in range(mesh.shape[0])
@@ -301,24 +596,43 @@ def _assert_hermitian_wigner_seitz(
 
 
 def _assert_conjugate_wigner_seitz(
-    positive: list[dict[tuple[int, int], set[tuple[int, ...]]]],
-    negative: list[dict[tuple[int, int], set[tuple[int, ...]]]],
+    positive: _WignerSeitzSelection | list[dict[tuple[int, int], set[tuple[int, ...]]]],
+    negative: _WignerSeitzSelection | list[dict[tuple[int, int], set[tuple[int, ...]]]],
     shape: tuple[int, ...],
 ) -> None:
-    """The ``s = +1`` images of ``-R`` are the negation of the ``s = -1`` images of ``R``.
+    """The ``s = +1`` images of ``-R`` are the negation of the ``s = -1`` images of ``R``."""
+    if isinstance(positive, _WignerSeitzSelection) and isinstance(
+        negative, _WignerSeitzSelection
+    ):
+        mesh = _centered_mesh(shape)
+        _assert_mask_pairing(
+            mesh,
+            shape,
+            positive.images,
+            positive.masks_u,
+            negative.images,
+            negative.masks_u,
+            pair_to_u=positive.pair_to_u,
+            right_u_perm=None,
+            label="Conjugate Wigner–Seitz images disagree",
+        )
+        _assert_mask_pairing(
+            mesh,
+            shape,
+            negative.images,
+            negative.masks_u,
+            positive.images,
+            positive.masks_u,
+            pair_to_u=negative.pair_to_u,
+            right_u_perm=None,
+            label="Conjugate Wigner–Seitz images disagree",
+        )
+        return
 
-    ``fftn`` stores ``t_ij(R)`` at index ``-R``. Placing that coefficient on
-    these negated cells makes the conjugate cardinal evaluation describe the
-    same bond as ``ifft``.
-    """
+    assert not isinstance(positive, _WignerSeitzSelection)
+    assert not isinstance(negative, _WignerSeitzSelection)
     period = np.asarray(shape, dtype=int)
-    centered_axes = []
-    for size in shape:
-        index = np.arange(size)
-        centered_axes.append(np.where(index < (size + 1) // 2, index, index - size))
-    mesh = np.stack(np.meshgrid(*centered_axes, indexing="ij"), axis=-1).reshape(
-        -1, len(shape)
-    )
+    mesh = _centered_mesh(shape)
     lookup = {
         tuple(int(value) for value in row): index for index, row in enumerate(mesh)
     }
@@ -359,7 +673,7 @@ def _placement_tensor(
 
 def _scatter_realspace(
     coefficients: torch.Tensor,
-    placement: list[tuple[np.ndarray, np.ndarray]] | None,
+    placement: _CompactWignerSeitzPlan | list[tuple[np.ndarray, np.ndarray]] | None,
     target_indices: tuple[torch.Tensor, ...],
     enlarged_shape: tuple[int, ...],
 ) -> torch.Tensor:
@@ -371,6 +685,36 @@ def _scatter_realspace(
     orbitals = coefficients.shape[-2:]
     flat = padded.reshape(-1, *orbitals)
     values = coefficients.reshape(-1, *orbitals)
+    if isinstance(placement, _CompactWignerSeitzPlan):
+        pair_to_u = placement.pair_to_u
+        pair_to_u_t = (
+            _placement_tensor(pair_to_u, dtype=torch.long, device=coefficients.device)
+            if pair_to_u is not None
+            else None
+        )
+        n_orb_sq = max(1, int(orbitals[0]) * int(orbitals[1]))
+        elem_bytes = max(1, int(values.element_size()))
+        chunk_max = max(1, (64 * 1024 * 1024) // (n_orb_sq * elem_bytes))
+        for active, fine_idx_act, w_act in placement.entries:
+            n_act = int(active.shape[0])
+            for st in range(0, n_act, chunk_max):
+                en = min(n_act, st + chunk_max)
+                act_t = _placement_tensor(
+                    active[st:en], dtype=torch.long, device=coefficients.device
+                )
+                fine_t = _placement_tensor(
+                    fine_idx_act[st:en], dtype=torch.long, device=coefficients.device
+                )
+                gate_u = _placement_tensor(
+                    w_act[st:en], dtype=values.dtype, device=coefficients.device
+                )
+                src = values.index_select(0, act_t)
+                if pair_to_u_t is None:
+                    contribution = src * gate_u.reshape(-1, 1, 1)
+                else:
+                    contribution = src * gate_u[:, pair_to_u_t]
+                flat.index_add_(0, fine_t, contribution)
+        return padded
     for fine_index, weight in placement:
         gate = _placement_tensor(weight, device=coefficients.device)
         if not bool(torch.any(gate)):

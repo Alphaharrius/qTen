@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .._row_index import _RowIndex as _RowIndex
 from ..geometries import Offset, ReciprocalLattice
 from ..linalg._numerics import (
     div_real_scalar,
@@ -43,70 +44,6 @@ def scaled_mesh_keys(fractions: np.ndarray, period: int) -> np.ndarray:
     """Integer mesh keys of fractional coordinates on a cell of volume ``period``."""
     wrapped = fractions - np.floor(fractions)
     return np.rint(wrapped * period).astype(np.int64) % period
-
-
-def _pack_rows(keys: np.ndarray, radix: int) -> np.ndarray | None:
-    """Pack nonnegative integer rows into one int64, or ``None`` on overflow."""
-    table = np.ascontiguousarray(keys, dtype=np.int64)
-    count, dimension = table.shape
-    if dimension == 0:
-        return np.zeros(count, dtype=np.int64)
-    limit = np.iinfo(np.int64).max
-    scale = 1
-    packed = np.zeros(count, dtype=np.int64)
-    for axis in range(dimension):
-        column = table[:, axis]
-        if scale != 1 and count and int(column.max()) > limit // scale:
-            return None
-        packed = packed + column * np.int64(scale)
-        if axis + 1 == dimension:
-            break
-        if radix <= 1 or scale > limit // radix:
-            return None
-        scale *= radix
-    return packed
-
-
-def _row_void(keys: np.ndarray) -> np.ndarray:
-    """View each integer row as one void key so argsort can order them."""
-    table = np.ascontiguousarray(keys, dtype=np.int64)
-    if table.shape[1] == 0:
-        return np.zeros(table.shape[0], dtype=np.int64)
-    width = table.dtype.itemsize * table.shape[1]
-    return table.view(np.dtype((np.void, width))).reshape(-1)
-
-
-class _RowIndex:
-    """Vectorized row lookup: pack to int64, or void-sort when that overflows."""
-
-    def __init__(self, keys: np.ndarray, radix: int) -> None:
-        self._radix = int(radix)
-        packed = _pack_rows(keys, self._radix)
-        self._packed = packed is not None
-        source = packed if packed is not None else _row_void(keys)
-        self._order = np.argsort(source, kind="mergesort")
-        self._sorted = source[self._order]
-        if self._sorted.size < 2:
-            self.unique = True
-        else:
-            self.unique = bool(np.all(self._sorted[1:] != self._sorted[:-1]))
-
-    def locate(self, keys: np.ndarray) -> np.ndarray | None:
-        """Return the reference row of every query, or ``None`` if one is missing."""
-        if not self.unique:
-            return None
-        source = _pack_rows(keys, self._radix) if self._packed else _row_void(keys)
-        if source is None:
-            return None
-        if self._sorted.size == 0:
-            return np.zeros(0, dtype=np.int64) if source.size == 0 else None
-        position = np.searchsorted(self._sorted, source)
-        in_range = position < self._sorted.size
-        clipped = np.clip(position, 0, max(self._sorted.size - 1, 0))
-        matched = in_range & (self._sorted[clipped] == source)
-        if not np.all(matched):
-            return None
-        return self._order[position]
 
 
 def _mesh_image(

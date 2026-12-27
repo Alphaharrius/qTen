@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .._row_index import _RowIndex
 from ..geometries import Offset
 from ..linalg import (
     einsum,
@@ -946,10 +947,8 @@ def subspace_sewing(
     boundary = np.array(lattice.boundaries.basis.evalf(), dtype=float)
     period = abs(int(round(float(np.linalg.det(boundary)))))
     keys = scaled_mesh_keys(fractions, period)
-    lookup = {
-        tuple(int(value) for value in row): index for index, row in enumerate(keys)
-    }
-    if len(lookup) != fractions.shape[0]:
+    mesh_index = _RowIndex(keys, period)
+    if not mesh_index.unique:
         raise RuntimeError("The gauge mesh is not a full reciprocal cell.")
     reciprocal_basis = np.array(reciprocal.basis.evalf(), dtype=float)
     center = _resolve_fixpoint(fixpoint, lattice)
@@ -981,13 +980,10 @@ def subspace_sewing(
             shift, dtype=float
         )
         wrapped = wrapped - np.floor(wrapped)
-        destination = []
-        for row in scaled_mesh_keys(wrapped, period):
-            slot = lookup.get(tuple(int(value) for value in row))
-            if slot is None:
-                raise RuntimeError("The point group does not preserve the gauge mesh.")
-            destination.append(slot)
-        images.append(np.asarray(destination, dtype=np.int64))
+        destination = mesh_index.locate(scaled_mesh_keys(wrapped, period))
+        if destination is None:
+            raise RuntimeError("The point group does not preserve the gauge mesh.")
+        images.append(destination)
         block = Tensor(
             data=spinful_band_blocks(
                 operation, gauge.dims[1], wrapped, reciprocal_basis
@@ -1019,17 +1015,10 @@ def subspace_sewing(
             raise RuntimeError(
                 "The orbital basis has no spin, so time reversal is undefined."
             )
-        partner_lookup = {
-            tuple(np.round(row % 1.0, 8)): index
-            for index, row in enumerate(np.asarray(fractions, dtype=float))
-        }
-        partner = []
-        for row in np.asarray(fractions, dtype=float):
-            slot = partner_lookup.get(tuple(np.round((-row) % 1.0, 8)))
-            if slot is None:
-                raise RuntimeError("The mesh does not contain -k.")
-            partner.append(slot)
-        partner_index = np.asarray(partner, dtype=np.int64)
+        neg_wrapped = (-fractions) - np.floor(-fractions)
+        partner_index = mesh_index.locate(scaled_mesh_keys(neg_wrapped, period))
+        if partner_index is None:
+            raise RuntimeError("The mesh does not contain -k.")
         partner_tensor = _on(
             from_numpy(partner_index, (k_space,), dtype="int64"),
             coefficients,
@@ -1310,8 +1299,10 @@ def symmetrize_magnetic_algebra(
     for g in range(order):
         eps = bool(action.operations[g].antiunitary)
         inv_g = int(action.inverse_table[g])
-        kp_inv = torch.from_numpy(action.k_permutation(inv_g).copy()).to(
-            device=device, dtype=torch.long
+        kp_inv = torch.as_tensor(
+            np.ascontiguousarray(action.k_permutation(inv_g)),
+            device=device,
+            dtype=torch.long,
         )
         b_src = (
             induced_sewings[g]
@@ -1320,8 +1311,8 @@ def symmetrize_magnetic_algebra(
         )
         x_src = x_data.index_select(0, kp_inv)
         x_act = x_src.conj() if eps else x_src
-        acc = acc + torch.matmul(torch.matmul(b_src, x_act), b_src.mH)
-    acc = acc / float(order)
+        acc.add_(torch.matmul(torch.matmul(b_src, x_act), b_src.mH))
+    acc.div_(float(order))
     acc = 0.5 * (acc - acc.mH)
     return Tensor(data=acc, dims=skew.dims)
 
@@ -1339,8 +1330,10 @@ def _magnetic_covariant_residual(
     residual = 0.0
     for g in range(order):
         eps = bool(action.operations[g].antiunitary)
-        kp = torch.from_numpy(action.k_permutation(g).copy()).to(
-            device=device, dtype=torch.long
+        kp = torch.as_tensor(
+            np.ascontiguousarray(action.k_permutation(g)),
+            device=device,
+            dtype=torch.long,
         )
         b_g = induced_sewings[g].data.to(device=device, dtype=dtype)
         u_act = u_data.conj() if eps else u_data
@@ -1443,7 +1436,8 @@ def optimize_magnetic_gauge(
         )
 
     induced_sewings = [
-        action.induced_sewing(coeff_for_action, g) for g in range(action.order)
+        action.induced_sewing(coeff_for_action, g, check_orthonormal=(g == 0))
+        for g in range(action.order)
     ]
     # Validate that input gauge is already symmetry-closed under action.
     init_frame_res = float(action.frame_residual(coeff_for_action, induced_sewings))
@@ -1479,8 +1473,39 @@ def optimize_magnetic_gauge(
     overlap = overlap_map(coefficients, b_vectors, positions, neighbor_tensor)
     identity = eye((k_space, band_space, band_space)).astype("complex128")
 
+    order = int(action.order)
+    dev = coefficients.data.device
+    kp_inv_list = [
+        torch.as_tensor(
+            np.ascontiguousarray(action.k_permutation(int(action.inverse_table[g]))),
+            device=dev,
+            dtype=torch.long,
+        )
+        for g in range(order)
+    ]
+    b_src_list = [
+        induced_sewings[g]
+        .data.to(device=dev, dtype=torch.complex128)
+        .index_select(0, kp_inv_list[g])
+        .contiguous()
+        for g in range(order)
+    ]
+    b_src_h_list = [b.mH.contiguous() for b in b_src_list]
+    eps_list = [bool(action.operations[g].antiunitary) for g in range(order)]
+
     def project(step: Tensor) -> Tensor:
-        return symmetrize_magnetic_algebra(step, action, induced_sewings)
+        step_c = _coerce(step)
+        if step_c.data.device != dev or step_c.data.dtype != torch.complex128:
+            return symmetrize_magnetic_algebra(step_c, action, induced_sewings)
+        skew = 0.5 * (step_c.data - step_c.data.mH)
+        acc = torch.zeros_like(skew)
+        for g in range(order):
+            x_src = skew.index_select(0, kp_inv_list[g])
+            x_act = x_src.conj() if eps_list[g] else x_src
+            acc.add_(torch.matmul(torch.matmul(b_src_list[g], x_act), b_src_h_list[g]))
+        acc.div_(float(order))
+        acc = 0.5 * (acc - acc.mH)
+        return Tensor(data=acc, dims=step_c.dims)
 
     coarse = None
     phases = None
@@ -1547,16 +1572,24 @@ def optimize_magnetic_gauge(
                     ):
                         # Reorder momentum sectors by exact fractional coordinate match.
                         ch_grid = _mesh_index(ch_frac, diag_periods)
-                        src_idx = np.empty(n_k, dtype=np.int64)
-                        for k_i in range(n_k):
-                            key_k = tuple(
-                                int(x)
-                                for x in np.mod(
-                                    np.rint(fractions[k_i] * np.asarray(diag_periods)),
-                                    np.asarray(diag_periods),
-                                )
+                        target_grid = _mesh_index(fractions, diag_periods)
+                        radix = int(max(diag_periods)) if diag_periods else 1
+                        ch_index = _RowIndex(ch_grid, radix)
+                        if not ch_index.unique:
+                            raise ValueError(
+                                "coarse_hamiltonian momentum grid contains duplicate points."
                             )
-                            src_idx[k_i] = ch_grid[key_k]
+                        src_idx = ch_index.locate(target_grid)
+                        if src_idx is None:
+                            raise ValueError(
+                                "coarse_hamiltonian momentum points do not match gauge mesh."
+                            )
+                        diff_k = np.mod(ch_frac[src_idx] - fractions + 0.5, 1.0) - 0.5
+                        if not np.allclose(diff_k, 0.0, atol=1e-8, rtol=0.0):
+                            raise ValueError(
+                                "coarse_hamiltonian momentum coordinates do not match "
+                                "gauge mesh within tolerance."
+                            )
                         idx_t = torch.as_tensor(
                             src_idx, dtype=torch.long, device=ch_t.data.device
                         )

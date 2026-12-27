@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from .._row_index import _RowIndex
 from ..geometries import ReciprocalLattice
 from ..geometries.transport import (
     GeometryTransport,
@@ -429,18 +430,19 @@ def _neighbor_table(
     grid: np.ndarray, shifts: np.ndarray, shape: tuple[int, ...]
 ) -> np.ndarray:
     """Mesh index of ``k + b`` for every neighbor. Shape ``(n_b, n_k)``."""
-    lookup = {tuple(int(v) for v in point): index for index, point in enumerate(grid)}
-    if len(lookup) != grid.shape[0]:
+    period = np.asarray(shape, dtype=np.int64)
+    grid_i = np.asarray(grid, dtype=np.int64)
+    radix = int(np.max(period)) if period.size else 1
+    index = _RowIndex(grid_i, radix)
+    if not index.unique:
         raise RuntimeError("The momentum mesh does not have one k-point per cell.")
-    period = np.asarray(shape, dtype=int)
-    table = np.empty((shifts.shape[0], grid.shape[0]), dtype=np.int64)
+    table = np.empty((shifts.shape[0], grid_i.shape[0]), dtype=np.int64)
     for neighbor, shift in enumerate(shifts):
-        for index, point in enumerate(grid):
-            image = tuple(int(v) for v in (point + shift) % period)
-            slot = lookup.get(image)
-            if slot is None:
-                raise RuntimeError(f"Neighbor {shift.tolist()} leaves the coarse mesh.")
-            table[neighbor, index] = slot
+        images = np.mod(grid_i + np.asarray(shift, dtype=np.int64), period)
+        slots = index.locate(images)
+        if slots is None:
+            raise RuntimeError(f"Neighbor {shift.tolist()} leaves the coarse mesh.")
+        table[neighbor] = slots
     return table
 
 
