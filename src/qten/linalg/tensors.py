@@ -86,12 +86,14 @@ from threading import local
 from types import EllipsisType
 from collections import OrderedDict
 import builtins
+import hashlib
+import math
 
 from multimethod import DispatchError, multimethod
 import numpy as np
 import torch
 
-from ..abstracts import Convertible, HasKroneckerProduct, Operable
+from ..abstracts import Convertible, HasKroneckerProduct, HasRays, Operable
 from ..plottings import Plottable
 from ..precision import get_precision_config
 from ..utils.devices import Device, DeviceBounded
@@ -1541,6 +1543,160 @@ class Tensor(
             data=cast(T, self.data.detach().clone().requires_grad_(True)),
         )
 
+    @property
+    def shape(self) -> Tuple[int, ...]:
+        """Return the concrete storage shape of the underlying tensor."""
+        return tuple(int(s) for s in self.data.shape)
+
+    @property
+    def dtype(self) -> torch.dtype:
+        """Return the numeric dtype of the underlying tensor."""
+        return self.data.dtype
+
+    def numel(self) -> int:
+        """Return the total number of elements in the underlying tensor."""
+        return int(self.data.numel())
+
+    def is_complex(self) -> bool:
+        """Return True iff the underlying tensor uses a complex dtype."""
+        return bool(self.data.is_complex())
+
+    @property
+    def mH(self) -> Self:
+        """Hermitian conjugate transpose of the final two axes with metadata swap."""
+        if self.rank() < 2:
+            raise ValueError(f"Tensor.mH requires rank >= 2, got rank {self.rank()}.")
+        return self.h(-2, -1)
+
+    def to_numpy(self, *, copy: bool = True) -> np.ndarray:
+        """Convert this tensor to a NumPy array detached from autograd.
+
+        Parameters
+        ----------
+        copy : bool, default True
+            When ``True`` (default), returns an owned NumPy copy so caller
+            mutations cannot modify this tensor's storage. When ``False``,
+            may share CPU storage when no device transfer or conjugate/neg
+            view resolution is required.
+        """
+        raw = self.data.detach()
+        if raw.device.type != "cpu":
+            raw = raw.cpu()
+        if raw.is_conj():
+            raw = raw.resolve_conj()
+        if raw.is_neg():
+            raw = raw.resolve_neg()
+        if raw.dtype == torch.bfloat16:
+            raise TypeError(
+                "Cannot convert bfloat16 Tensor directly to NumPy; "
+                "cast with .astype('float32') first."
+            )
+        arr = raw.numpy()
+        return np.array(arr, copy=True) if copy else arr
+
+    def mutation_token(self) -> Optional[Tuple[str, int, int, int]]:
+        """Return an O(1) backend mutation token, or ``None`` if unsupported.
+
+        When the underlying tensor tracks a monotonic version counter (normal
+        PyTorch tensors), returns ``("torch_version", id(self), id(data), version)``.
+        Returns ``None`` for tensors that do not track version counters (such as
+        tensors created inside ``torch.inference_mode()``).
+
+        Notes
+        -----
+        This fast O(1) token detects PyTorch in-place operations (e.g.
+        ``t.data.mul_(2)``), but cannot detect mutations made through external
+        shared-memory aliases such as ``t.to_numpy(copy=False)``. Use
+        :meth:`content_digest` when strict byte-level integrity is required.
+        """
+        try:
+            ver = int(self.data._version)
+        except RuntimeError:
+            return None
+        return ("torch_version", id(self), id(self.data), ver)
+
+    def content_digest(self, *, chunk_bytes: int = 8 * 1024 * 1024) -> str:
+        """Compute a streaming SHA-256 digest over the tensor's dtype, shape, and bytes.
+
+        Streams through the tensor in C-order slices bounded by ``chunk_bytes``
+        (default 8 MiB) without cloning large CPU contiguous buffers. Supports
+        all dtypes (including ``complex128`` and ``bfloat16``), non-contiguous
+        or conjugate/neg views, GPU tensors, and ``inference_mode`` tensors,
+        and detects mutations made through shared-memory NumPy aliases.
+        """
+        if (
+            isinstance(chunk_bytes, bool)
+            or not isinstance(chunk_bytes, int)
+            or chunk_bytes <= 0
+        ):
+            raise ValueError(
+                f"chunk_bytes must be a positive int, got {chunk_bytes!r}."
+            )
+
+        raw = self.data.detach()
+        hasher = hashlib.sha256()
+        header = (
+            f"qten.tensor|dtype={raw.dtype}|shape={tuple(int(s) for s in raw.shape)}|"
+        )
+        hasher.update(header.encode("utf-8"))
+
+        n_elems = int(raw.numel())
+        if n_elems == 0:
+            return hasher.hexdigest()
+
+        elem_size = int(raw.element_size())
+        chunk_elems = max(1, chunk_bytes // max(elem_size, 1))
+
+        def _hash_1d_cpu_chunk(chunk_1d: torch.Tensor) -> None:
+            if chunk_1d.stride(-1) != 1 or not chunk_1d.is_contiguous():
+                packed = torch.empty(
+                    (int(chunk_1d.numel()),),
+                    dtype=chunk_1d.dtype,
+                    device=chunk_1d.device,
+                )
+                packed.copy_(chunk_1d)
+                chunk_1d = packed
+            hasher.update(memoryview(chunk_1d.view(torch.uint8).numpy()))
+
+        # Fast zero-copy path for CPU contiguous tensors with unit trailing stride.
+        if (
+            raw.device.type == "cpu"
+            and raw.is_contiguous()
+            and not raw.is_conj()
+            and not raw.is_neg()
+        ):
+            flat = raw.reshape(-1)
+            for start in range(0, n_elems, chunk_elems):
+                _hash_1d_cpu_chunk(flat[start : min(start + chunk_elems, n_elems)])
+            return hasher.hexdigest()
+
+        def _feed_c_order(sub: torch.Tensor) -> None:
+            sub_elems = int(sub.numel())
+            if sub_elems == 0:
+                return
+            if sub_elems <= chunk_elems or sub.ndim == 0:
+                buf = sub
+                if buf.is_conj():
+                    buf = buf.resolve_conj()
+                if buf.is_neg():
+                    buf = buf.resolve_neg()
+                if buf.device.type != "cpu":
+                    buf = buf.cpu()
+                _hash_1d_cpu_chunk(buf.contiguous().reshape(-1))
+                return
+            dim0 = int(sub.shape[0])
+            inner = sub_elems // max(dim0, 1)
+            if inner <= chunk_elems:
+                step = max(1, chunk_elems // max(inner, 1))
+                for i in range(0, dim0, step):
+                    _feed_c_order(sub[i : min(i + step, dim0)])
+            else:
+                for i in range(dim0):
+                    _feed_c_order(sub[i])
+
+        _feed_c_order(raw)
+        return hasher.hexdigest()
+
     def detach(self) -> Self:
         """
         Disable gradient tracking for the tensor data and create a new [`Tensor`][qten.linalg.tensors.Tensor] instance.
@@ -2818,6 +2974,22 @@ def matmul(left: Tensor, right: Tensor) -> Tensor:
     if right_rank < 1:
         raise ValueError("Right tensor must have rank at least 1 for matmul!")
 
+    if (
+        type(left) is Tensor
+        and type(right) is Tensor
+        and left_rank >= 2
+        and left_rank == right_rank
+        and left.dims[-1] is right.dims[-2]
+        and builtins.all(
+            (a is b) and not isinstance(a, BroadcastSpace)
+            for a, b in zip(left.dims[:-2], right.dims[:-2], strict=True)
+        )
+    ):
+        return Tensor(
+            data=torch.matmul(left.data, right.data),
+            dims=left.dims[:-1] + right.dims[-1:],
+        )
+
     left, right = _match_dims_for_matmul(left, right)
 
     # Reconcile batch dimensions using strict union semantics.
@@ -2834,6 +3006,12 @@ def matmul(left: Tensor, right: Tensor) -> Tensor:
     right = right.expand_to_union(list(right_target_dims))
 
     right = right.align(-2, left.dims[-1])
+    if left.data.dtype != right.data.dtype:
+        prod_dtype = torch.promote_types(left.data.dtype, right.data.dtype)
+        if left.data.dtype != prod_dtype:
+            left = replace(left, data=left.data.to(prod_dtype))
+        if right.data.dtype != prod_dtype:
+            right = replace(right, data=right.data.to(prod_dtype))
     data = torch.matmul(left.data, right.data)
     new_dims = left.dims[:-1] + right.dims[-1:]
 
@@ -3362,6 +3540,182 @@ def _(left: Tensor, right: Tensor) -> Tensor:
     return left + (-right)
 
 
+def _complex_dtype_for_real(dtype: torch.dtype) -> torch.dtype:
+    if dtype.is_complex:
+        return dtype
+    if dtype in (torch.float64, torch.int64):
+        return torch.complex128
+    return torch.complex64
+
+
+def _eval_unit_u1_coef(coef: Any) -> complex:
+    """Evaluate a U(1) basis coefficient and require unit modulus with no free symbols."""
+    import sympy as sy
+
+    expr = sy.sympify(coef)
+    if getattr(expr, "free_symbols", None):
+        raise ValueError(
+            f"U(1) basis phase must be numerically evaluable without free symbols, got {coef!r}."
+        )
+    try:
+        val = complex(sy.N(expr, 30))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"U(1) basis coefficient {coef!r} is not numerically evaluable."
+        ) from exc
+    if not (math.isfinite(val.real) and math.isfinite(val.imag)):
+        raise ValueError(f"U(1) basis coefficient {coef!r} is non-finite.")
+    if builtins.abs(builtins.abs(val) - 1.0) > 1e-10:
+        raise ValueError(
+            f"U(1) HilbertSpace gauge alignment requires unit-modulus coefficients, got {coef!r}."
+        )
+    return val
+
+
+def _hilbert_ray_alignment(
+    src: StateSpace, dest: StateSpace
+) -> tuple[tuple[int, ...], tuple[complex, ...] | None, bool]:
+    r"""Resolve permutation and optional U(1) phase overlaps from ``src`` to ``dest``.
+
+    Returns ``(order, bra_dest_ket_src, has_imag)`` where:
+    - ``order[j]`` is the index in ``src`` sharing the physical ray of ``dest[j]``.
+    - ``bra_dest_ket_src`` is ``None`` when every matched basis element has an
+      identical coefficient (exact basis or pure permutation); otherwise
+      ``bra_dest_ket_src[j] = <dest_j | src_{order[j]}> = conj(c_dest_j) * c_src_{order[j]}``.
+    - ``has_imag`` is ``True`` iff at least one overlap has a nonzero imaginary part.
+    """
+    if not (isinstance(src, HasRays) and isinstance(dest, HasRays)):
+        return permutation_order(src, dest), None, False
+
+    src_elems = src.elements()
+    dest_elems = dest.elements()
+    src_by_ray = {
+        (el.rays() if hasattr(el, "rays") else el): (i, el)
+        for i, el in enumerate(src_elems)
+    }
+    order: list[int] = []
+    overlaps: list[complex] = []
+    any_phase_diff = False
+    has_imag = False
+    for dst_el in dest_elems:
+        dst_ray = dst_el.rays() if hasattr(dst_el, "rays") else dst_el
+        hit = src_by_ray.get(dst_ray)
+        if hit is None:
+            raise ValueError(
+                "Cannot align HilbertSpace: destination contains rays not present in source."
+            )
+        src_idx, src_el = hit
+        order.append(src_idx)
+        if src_el == dst_el or (
+            hasattr(src_el, "coef")
+            and hasattr(dst_el, "coef")
+            and src_el.coef == dst_el.coef
+        ):
+            overlaps.append(1.0 + 0.0j)
+        elif hasattr(src_el, "coef") and hasattr(dst_el, "coef"):
+            any_phase_diff = True
+            c_src = _eval_unit_u1_coef(src_el.coef)
+            c_dst = _eval_unit_u1_coef(dst_el.coef)
+            ov = c_dst.conjugate() * c_src
+            if builtins.abs(ov.imag) > 1e-14:
+                has_imag = True
+            overlaps.append(ov)
+        else:
+            raise ValueError(
+                f"Cannot align ray-matched elements without U(1) coefficients: "
+                f"{src_el!r} vs {dst_el!r}."
+            )
+    if not any_phase_diff:
+        return tuple(order), None, False
+    return tuple(order), tuple(overlaps), has_imag
+
+
+def _symbolic_identity_2d(
+    row_dim: StateSpace,
+    col_dim: StateSpace,
+    *,
+    dtype: torch.dtype | None = None,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    r"""Build the 2D matrix representation of the physical identity on ``(row_dim, col_dim)``.
+
+    Distinguishes three contracts:
+    1. Identical bases (``row_dim == col_dim``): standard ``torch.eye``.
+    2. Permuted bases with matching U(1) coefficients: exact permutation matrix.
+    3. Permuted bases with differing U(1) phases: ``I_{ij} = <row_i | col_j>``,
+       promoting real dtypes to complex whenever any overlap has a nonzero
+       imaginary part.
+    """
+    if row_dim == col_dim:
+        return torch.eye(row_dim.dim, col_dim.dim, dtype=dtype, device=device)
+    if (
+        isinstance(row_dim, BroadcastSpace)
+        or isinstance(col_dim, BroadcastSpace)
+        or row_dim.dim != col_dim.dim
+        or not same_rays(row_dim, col_dim)
+    ):
+        raise ValueError(
+            "Identity matrix requires row and column spaces with the same rays "
+            f"and dimension, got {row_dim!r} and {col_dim!r}."
+        )
+    n = row_dim.dim
+    perm, bra_col_ket_row, has_imag = _hilbert_ray_alignment(row_dim, col_dim)
+    target_dtype = dtype
+    if has_imag:
+        if target_dtype is None:
+            target_dtype = _complex_dtype_for_real(torch.get_default_dtype())
+        elif not target_dtype.is_complex:
+            target_dtype = _complex_dtype_for_real(target_dtype)
+    mat = torch.zeros((n, n), dtype=target_dtype, device=device)
+    if n > 0:
+        row_idx = torch.as_tensor(perm, dtype=torch.long, device=device)
+        col_idx = torch.arange(n, dtype=torch.long, device=device)
+        if bra_col_ket_row is None:
+            mat[row_idx, col_idx] = 1
+        else:
+            # I_{row_i, col_j} = <row_i | col_j> = conj(<col_j | row_i>)
+            vals = [ov.conjugate() for ov in bra_col_ket_row]
+            if mat.is_complex():
+                mat[row_idx, col_idx] = torch.tensor(
+                    vals, dtype=mat.dtype, device=device
+                )
+            else:
+                mat[row_idx, col_idx] = torch.tensor(
+                    [v.real for v in vals], dtype=mat.dtype, device=device
+                )
+    return mat
+
+
+def _scalar_diag_shift(
+    tensor: Tensor, scalar: Number, *, tensor_sign: int, scalar_sign: int
+) -> Tensor:
+    """Compute ``tensor_sign * tensor + scalar_sign * scalar * I`` in symbolic basis."""
+    if isinstance(scalar, bool):
+        raise TypeError("Scalar shift on Tensor does not accept bool operands.")
+    if tensor.rank() < 2:
+        raise ValueError(
+            f"Scalar diagonal shift requires at least rank 2, got rank {tensor.rank()}!"
+        )
+    out_dtype = torch.result_type(tensor.data, scalar)
+    iden_2d = _symbolic_identity_2d(
+        tensor.dims[-2],
+        tensor.dims[-1],
+        dtype=out_dtype,
+        device=tensor.data.device,
+    )
+    leading = tensor.rank() - 2
+    if leading:
+        iden = iden_2d.reshape((1,) * leading + iden_2d.shape)
+    else:
+        iden = iden_2d
+    shifted_scalar = (scalar if scalar_sign > 0 else -scalar) * iden
+    if tensor_sign > 0:
+        out_data = tensor.data + shifted_scalar
+    else:
+        out_data = shifted_scalar - tensor.data
+    return replace(tensor, data=out_data)
+
+
 @Operable.__mul__.register
 def _(left: Number, right: Tensor) -> Tensor:
     """
@@ -3379,7 +3733,7 @@ def _(left: Number, right: Tensor) -> Tensor:
     Tensor
         A new tensor with each element multiplied by the scalar.
     """
-    return Tensor(data=left * right.data, dims=right.dims)
+    return replace(right, data=left * right.data)
 
 
 @Operable.__mul__.register
@@ -3399,127 +3753,109 @@ def _(left: Tensor, right: Number) -> Tensor:
     Tensor
         A new tensor with each element multiplied by the scalar.
     """
-    return Tensor(data=left.data * right, dims=left.dims)
+    return replace(left, data=left.data * right)
 
 
 @Operable.__add__.register
 def _(left: Number, right: Tensor) -> Tensor:
     r"""
-    Add a number to the diagonal of the tensor (broadcasting over batch dimensions).
+    Add a number to the symbolic identity of the tensor (broadcasting over batch dimensions).
 
     This treats the tensor as a batch of matrices defined by the last two
-    dimensions. The scalar is added to the diagonal elements of each matrix.
-    For rank-2 tensors this is equivalent to \(cI + M\).
-
-    Parameters
-    ----------
-    left : Number
-        The scalar value to add to the diagonal.
-    right : Tensor
-        The target tensor (must be at least rank 2).
-
-    Returns
-    -------
-    Tensor
-        The result of adding the scalar to the diagonal.
+    dimensions, which must share the same rays. Computes \(cI + M\) respecting
+    any basis permutation between ``dims[-2]`` and ``dims[-1]``.
     """
-    iden = eye(right.dims)
-    return left * iden + right
+    return _scalar_diag_shift(right, left, tensor_sign=1, scalar_sign=1)
 
 
 @Operable.__add__.register
 def _(left: Tensor, right: Number) -> Tensor:
     r"""
-    Add a number to the diagonal of the tensor (broadcasting over batch dimensions).
+    Add a number to the symbolic identity of the tensor (broadcasting over batch dimensions).
 
     This treats the tensor as a batch of matrices defined by the last two
-    dimensions. The scalar is added to the diagonal elements of each matrix.
-    For rank-2 tensors this is equivalent to \(M + cI\).
-
-    Parameters
-    ----------
-    left : Tensor
-        The target tensor (must be at least rank 2).
-    right : Number
-        The scalar value to add to the diagonal.
-
-    Returns
-    -------
-    Tensor
-        The result of adding the scalar to the diagonal.
+    dimensions, which must share the same rays. Computes \(M + cI\) respecting
+    any basis permutation between ``dims[-2]`` and ``dims[-1]``.
     """
-    iden = eye(left.dims)
-    return left + right * iden
+    return _scalar_diag_shift(left, right, tensor_sign=1, scalar_sign=1)
 
 
 @Operable.__sub__.register
 def _(left: Number, right: Tensor) -> Tensor:
     r"""
-    Subtract a tensor from a number (broadcasted on diagonal).
+    Subtract a tensor from a scalar multiple of the symbolic identity (broadcasted over batch).
 
-    This treats the tensor as a batch of matrices defined by the last two
-    dimensions. The operation is performed as \(cI - T\), where \(I\) is the
-    identity matrix broadcast over batch dimensions.
-
-    Parameters
-    ----------
-    left : Number
-        The scalar value.
-    right : Tensor
-        The tensor to subtract.
-
-    Returns
-    -------
-    Tensor
-        The result of the subtraction.
+    Computes \(cI - T\) respecting any basis permutation between ``dims[-2]``
+    and ``dims[-1]``.
     """
-    iden = eye(right.dims)
-    return left * iden + (-right)
+    return _scalar_diag_shift(right, left, tensor_sign=-1, scalar_sign=1)
 
 
 @Operable.__sub__.register
 def _(left: Tensor, right: Number) -> Tensor:
     r"""
-    Subtract a number from a tensor (broadcasted on diagonal).
+    Subtract a scalar multiple of the symbolic identity from a tensor (broadcasted over batch).
 
-    This treats the tensor as a batch of matrices defined by the last two
-    dimensions. The operation is performed as \(T - cI\), where \(I\) is the
-    identity matrix broadcast over batch dimensions.
-
-    Parameters
-    ----------
-    left : Tensor
-        The tensor.
-    right : Number
-        The scalar value to subtract from the diagonal.
-
-    Returns
-    -------
-    Tensor
-        The result of the subtraction.
+    Computes \(T - cI\) respecting any basis permutation between ``dims[-2]``
+    and ``dims[-1]``.
     """
-    iden = eye(left.dims)
-    return left + (-right) * iden
+    return _scalar_diag_shift(left, right, tensor_sign=1, scalar_sign=-1)
 
 
 @Operable.__truediv__.register
 def _(left: Tensor, right: Number) -> Tensor:
     """
-    Perform element-wise division of a tensor by a number.
+    Perform element-wise division of a tensor by a scalar number.
 
-    Parameters
-    ----------
-    left : Tensor
-        The tensor.
-    right : Number
-        The scalar divisor.
-
-    Returns
-    -------
-    Tensor
-        A new tensor with each element divided by the scalar.
+    Avoids intermediate ``1.0 / right`` reciprocals that overflow on subnormal
+    divisors or lose precision, reusing :func:`qten.linalg._numerics.div_real_scalar`
+    for real divisors and normalized scaling for complex divisors.
     """
-    return left * (1.0 / right)  # type: ignore[operator]
+    from ._numerics import div_real_scalar
+
+    if isinstance(right, bool):
+        raise TypeError("Tensor division does not accept bool divisors.")
+    if right == 0:
+        raise ZeroDivisionError("division by zero")
+
+    if isinstance(right, complex):
+        re, im = float(right.real), float(right.imag)
+        if im == 0.0:
+            if math.isfinite(re):
+                base = left.data
+                if not base.is_complex():
+                    c_dtype = (
+                        torch.complex128
+                        if base.dtype in (torch.float64, torch.int64)
+                        else torch.complex64
+                    )
+                    base = base.to(c_dtype)
+                out_data = (
+                    div_real_scalar(base, re)
+                    if re > 0.0
+                    else -div_real_scalar(base, -re)
+                )
+            else:
+                out_data = left.data / right
+        else:
+            scale = builtins.max(builtins.abs(re), builtins.abs(im))
+            if math.isfinite(scale) and scale > 0.0:
+                unit_z = complex(re / scale, im / scale)
+                out_data = div_real_scalar(left.data, scale) / unit_z
+            else:
+                out_data = left.data / right
+        return replace(left, data=out_data)
+
+    r_val = float(right)
+    if math.isfinite(r_val):
+        out_data = (
+            div_real_scalar(left.data, r_val)
+            if r_val > 0.0
+            else -div_real_scalar(left.data, -r_val)
+        )
+    else:
+        out_data = left.data / right
+    return replace(left, data=out_data)
 
 
 @multimethod
@@ -4231,28 +4567,73 @@ def align(tensor: TensorType, dim: int, target_dim: StateSpace) -> TensorType:
         )
 
     try:
-        target_order = permutation_order(current_dim, target_dim)
+        target_order, bra_target_ket_cur, has_imag = _hilbert_ray_alignment(
+            current_dim, target_dim
+        )
     except ValueError as e:
         raise ValueError(
             f"StateSpace at axis {dim} cannot be aligned to target StateSpace: "
             f"current={type(current_dim).__name__}:{current_dim.dim}, "
-            f"target={type(target_dim).__name__}:{target_dim.dim}"
+            f"target={type(target_dim).__name__}:{target_dim.dim} ({e})"
         ) from e
-    if target_order == tuple(range(current_dim.dim)):
-        return tensor
-    aligned_data = torch.index_select(
-        tensor.data,
-        dim,
-        torch.tensor(target_order, dtype=torch.long, device=tensor.data.device),
-    )
 
-    aligned_tensor = replace(
+    if bra_target_ket_cur is None:
+        if target_order == tuple(range(current_dim.dim)):
+            return tensor
+        aligned_data = torch.index_select(
+            tensor.data,
+            dim,
+            torch.tensor(target_order, dtype=torch.long, device=tensor.data.device),
+        )
+        return replace(
+            tensor,
+            data=aligned_data,
+            dims=tensor.dims[:dim] + (target_dim,) + tensor.dims[dim + 1 :],
+        )
+
+    rank = len(tensor.dims)
+    if rank == 1 or dim == rank - 2:
+        # Covariant (bra) axis: M'_{i,...} = <target_i | cur_{order[i]}> M_{order[i],...}
+        phase_vals = bra_target_ket_cur
+    elif rank >= 2 and dim == rank - 1:
+        # Contravariant (ket) axis: M'_{...,j} = M_{...,order[j]} <cur_{order[j]} | target_j>
+        phase_vals = tuple(ov.conjugate() for ov in bra_target_ket_cur)
+    else:
+        raise ValueError(
+            f"Cannot align HilbertSpace axis {dim} with differing U(1) basis phases "
+            f"on a non-matrix batch axis (rank={rank})."
+        )
+
+    aligned_data = (
+        tensor.data
+        if target_order == tuple(range(current_dim.dim))
+        else torch.index_select(
+            tensor.data,
+            dim,
+            torch.tensor(target_order, dtype=torch.long, device=tensor.data.device),
+        )
+    )
+    if has_imag and not aligned_data.is_complex():
+        aligned_data = aligned_data.to(_complex_dtype_for_real(aligned_data.dtype))
+    phase_shape = [1] * rank
+    phase_shape[dim] = len(phase_vals)
+    if aligned_data.is_complex():
+        phase_t = torch.tensor(
+            phase_vals, dtype=aligned_data.dtype, device=aligned_data.device
+        ).reshape(phase_shape)
+    else:
+        phase_t = torch.tensor(
+            [ov.real for ov in phase_vals],
+            dtype=aligned_data.dtype,
+            device=aligned_data.device,
+        ).reshape(phase_shape)
+    aligned_data = aligned_data * phase_t
+
+    return replace(
         tensor,
         data=aligned_data,
         dims=tensor.dims[:dim] + (target_dim,) + tensor.dims[dim + 1 :],
     )
-
-    return aligned_tensor
 
 
 def align_all(tensor: TensorType, dims: Tuple[StateSpace, ...]) -> TensorType:
@@ -5341,10 +5722,12 @@ def eye(dims: Tuple[StateSpace, ...], *, device: Optional[Device] = None) -> Ten
     cols = dims[-1].dim
     leading_shape = tuple(dim.dim for dim in dims[:-2])
     torch_device = device.torch_device() if device is not None else None
-    data = torch.eye(rows, cols, device=torch_device)
+    data = _symbolic_identity_2d(dims[-2], dims[-1], device=torch_device)
     if leading_shape:
-        data = data.reshape((1,) * len(leading_shape) + (rows, cols)).expand(
-            leading_shape + (rows, cols)
+        data = (
+            data.reshape((1,) * len(leading_shape) + (rows, cols))
+            .expand(leading_shape + (rows, cols))
+            .clone()
         )
     return Tensor(data=data, dims=dims)
 

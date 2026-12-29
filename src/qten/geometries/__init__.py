@@ -54,6 +54,7 @@ Additional geometry-related APIs are available in:
 - [`qten.geometries.fourier`][qten.geometries.fourier]
 - [`qten.geometries.boundary`][qten.geometries.boundary]
 - [`qten.geometries.basis_transform`][qten.geometries.basis_transform]
+- [`qten.geometries.transport`][qten.geometries.transport]
 """
 
 from .spatials import (
@@ -85,4 +86,13 @@ from .decay import (
     tail_partition as tail_partition,
     window_overshoot as window_overshoot,
     ws_inradius as ws_inradius,
+)
+from .transport import (
+    BoundGeometryTransport as BoundGeometryTransport,
+    GeometryTransport as GeometryTransport,
+    OrbitalEmbedding as OrbitalEmbedding,
+    PeriodicTransport as PeriodicTransport,
+    ProjectedTransport as ProjectedTransport,
+    TransportSpec as TransportSpec,
+    resolve_transport as resolve_transport,
 )

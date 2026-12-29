@@ -51,8 +51,8 @@ from qten.pointgroups import (
 )
 from qten.symbolics import U1Basis
 
-# diamond, C_R, seed, center, and space come from the surrounding model
-A_up = U1Basis.new(diamond.at("A"), Spin.up)
+# lattice, C_R, seed, center, and space come from the surrounding model
+A_up = U1Basis.new(lattice.at("A"), Spin.up)
 td = pointgroup("-43m")
 C_sym = point_group_operator_symmetrize(td, C_R, fixpoint=center)
 w = point_group_column_symmetrize(td, seed, fixpoint=center)
@@ -148,6 +148,9 @@ is the real-space line stabilizer of a vector.
 twirls an operator (no \(\chi\) needed).
 [`hermiticity_error`][qten.pointgroups.residuals.hermiticity_error],
 [`point_group_symmetry_error`][qten.pointgroups.residuals.point_group_symmetry_error],
+[`time_reversal_partner`][qten.pointgroups.residuals.time_reversal_partner],
+[`spinless_time_reversal_error`][qten.pointgroups.residuals.spinless_time_reversal_error],
+[`polish_spinless_time_reversal`][qten.pointgroups.residuals.polish_spinless_time_reversal],
 [`time_reversal_error`][qten.pointgroups.residuals.time_reversal_error], and
 [`polish_symmetry`][qten.pointgroups.residuals.polish_symmetry] measure and
 clean a Bloch operator. Time reversal is optional.
@@ -175,10 +178,14 @@ from .sectors import (
 from .residuals import (
     hermiticity_error as hermiticity_error,
     point_group_average as point_group_average,
+    point_group_subspace_error as point_group_subspace_error,
     point_group_symmetry_error as point_group_symmetry_error,
+    polish_spinless_time_reversal as polish_spinless_time_reversal,
     polish_symmetry as polish_symmetry,
+    spinless_time_reversal_error as spinless_time_reversal_error,
     time_reversal_average as time_reversal_average,
     time_reversal_error as time_reversal_error,
+    time_reversal_partner as time_reversal_partner,
     time_reversal_unitary as time_reversal_unitary,
 )
 from .ops import (
@@ -200,4 +207,71 @@ from .ops import (
     point_group_operator_symmetrize as point_group_operator_symmetrize,
     spinful_hilbert_opr_repr as spinful_hilbert_opr_repr,
     spinful_transform_basis as spinful_transform_basis,
+)
+from .action import (
+    BoundMagneticAction as BoundMagneticAction,
+    RepresentativeMode as RepresentativeMode,
+    SewingConvention as SewingConvention,
+    SymmetryGroupLike as SymmetryGroupLike,
+    bind_symmetry as bind_symmetry,
+)
+from .magnetic import (
+    AntiunitarySquareInfo as AntiunitarySquareInfo,
+    MagneticOpr as MagneticOpr,
+    MagneticPointElement as MagneticPointElement,
+    MagneticPointGroup as MagneticPointGroup,
+    PlacedMagneticPointGroup as PlacedMagneticPointGroup,
+    antiunitary_real_basis as antiunitary_real_basis,
+    build_time_reversal_unitary as build_time_reversal_unitary,
+    classify_antiunitary_matrix as classify_antiunitary_matrix,
+    kramers_canonical_basis as kramers_canonical_basis,
+)
+from .magnetic_spacegroup import (
+    MagneticSpaceGroup as MagneticSpaceGroup,
+    MagneticSpaceGroupType as MagneticSpaceGroupType,
+    NumericImportReport as NumericImportReport,
+    shift_orbital_space as shift_orbital_space,
+)
+from .corep import (
+    CompatibilityTable as CompatibilityTable,
+    CorepInfo as CorepInfo,
+    CorepType as CorepType,
+    Corepresentation as Corepresentation,
+    LittleGroupDecomposition as LittleGroupDecomposition,
+    MagneticLittleGroup as MagneticLittleGroup,
+    ProjectiveIrrep as ProjectiveIrrep,
+    build_corepresentation as build_corepresentation,
+    compatibility_relations as compatibility_relations,
+    compute_projective_irreps as compute_projective_irreps,
+    decompose_little_group_representation as decompose_little_group_representation,
+    herring_wigner_indicator as herring_wigner_indicator,
+    kramers_pairing as kramers_pairing,
+    magnetic_little_group as magnetic_little_group,
+    verify_projective_irrep as verify_projective_irrep,
+)
+from .msg_catalog import (
+    MagneticSpaceGroupInfo as MagneticSpaceGroupInfo,
+    identify_magnetic_spacegroup as identify_magnetic_spacegroup,
+    list_magnetic_spacegroups as list_magnetic_spacegroups,
+    lookup_magnetic_spacegroup as lookup_magnetic_spacegroup,
+    magnetic_spacegroup_database_conversion as magnetic_spacegroup_database_conversion,
+    magnetic_spacegroup_from_database as magnetic_spacegroup_from_database,
+    transform_conventional_positions as transform_conventional_positions,
+)
+from .wyckoff import (
+    BandRepElementarity as BandRepElementarity,
+    ElementaryStatus as ElementaryStatus,
+    InducedBandRep as InducedBandRep,
+    MagneticEBR as MagneticEBR,
+    MagneticOrbitalRep as MagneticOrbitalRep,
+    SiteSymmetryGroup as SiteSymmetryGroup,
+    WyckoffOrbit as WyckoffOrbit,
+    classify_band_representation_elementarity as classify_band_representation_elementarity,
+    elementary_band_representation as elementary_band_representation,
+    elementary_band_representations as elementary_band_representations,
+    induce_band_representation as induce_band_representation,
+    induce_band_representations as induce_band_representations,
+    relabel_orbital_cells as relabel_orbital_cells,
+    site_symmetry_group as site_symmetry_group,
+    wyckoff_orbit as wyckoff_orbit,
 )

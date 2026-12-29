@@ -518,18 +518,17 @@ class PeriodicBoundary(BoundaryCondition):
             raise ValueError(
                 f"delta shape {delta.shape} does not match expected {expected_shape}."
             )
-        coeffs = np.array(
-            tuple(product((-1, 0, 1), repeat=self.basis.rows)),
-            dtype=get_precision_config().np_float,
+        from ._lattice_reduce import closest_lattice_shifts
+
+        basis_arr = np.array(lattice_basis.evalf(), dtype=np.float64)
+        bound_arr = np.array(self.basis.evalf(), dtype=np.float64)
+        physical_boundaries = basis_arr @ bound_arr
+        delta_cart = basis_arr @ np.array(delta.evalf(), dtype=np.float64)
+        shift = closest_lattice_shifts(
+            physical_boundaries, delta_cart, prefer_zero_tie=True
         )
-        physical_boundaries = _matrix_to_ndarray(lattice_basis) @ _matrix_to_ndarray(
-            self.basis
-        )
-        delta_cart = _matrix_to_ndarray(lattice_basis) @ _matrix_to_ndarray(delta)
-        candidate_displacements = (
-            delta_cart.reshape(1, -1) + coeffs @ physical_boundaries.T
-        )
-        return float(np.linalg.norm(candidate_displacements, axis=1).min())
+        shortest = delta_cart + physical_boundaries @ shift.astype(np.float64)
+        return float(np.linalg.norm(shortest))
 
     def __str__(self):
         data = [[str(sy.sympify(x)) for x in row] for row in self._basis.tolist()]

@@ -27,7 +27,7 @@ Tensor algebra and queries
 --------------------------
 - [`einsum`][qten.linalg.tensors.einsum], [`matmul`][qten.linalg.tensors.matmul], [`norm`][qten.linalg.tensors.norm], [`mean`][qten.linalg.tensors.mean]
 - [`kron`][qten.linalg.tensors.kron]
-- [`all`][qten.linalg.tensors.all], [`allclose`][qten.linalg.tensors.allclose], [`equal`][qten.linalg.tensors.equal], [`isclose`][qten.linalg.tensors.isclose]
+- [`all`][qten.linalg.tensors.all], [`allclose`][qten.linalg.tensors.allclose], [`equal`][qten.linalg.tensors.equal], [`isclose`][qten.linalg.tensors.isclose], [`isfinite`][qten.linalg.ops.isfinite]
 - [`argmax`][qten.linalg.tensors.argmax], [`argmin`][qten.linalg.tensors.argmin], [`nonzero`][qten.linalg.tensors.nonzero], [`where`][qten.linalg.tensors.where]
 - [`real`][qten.linalg.tensors.real], [`imag`][qten.linalg.tensors.imag], [`conj`][qten.linalg.tensors.conj], [`astype`][qten.linalg.tensors.astype]
 
@@ -58,6 +58,7 @@ For broader domain APIs, see:
 from .precision import set_precision as set_precision
 from .linalg._mb_tensor import MomentumBlockTensor as MomentumBlockTensor
 
+from .linalg.ops import isfinite as isfinite
 from .linalg.tensors import (
     Tensor as Tensor,
     align as align,
@@ -117,6 +118,7 @@ from . import optim as optim
 from . import phys as phys
 from . import plottings as plottings
 from . import pointgroups as pointgroups
+from . import runtime as runtime
 from . import precision as precision
 from . import symbolics as symbolics
 from . import topology as topology

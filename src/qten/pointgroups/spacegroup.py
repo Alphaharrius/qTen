@@ -14,8 +14,7 @@ from typing import Sequence, cast
 
 import sympy as sy
 
-from .elements import PointGroupOpr
-from .finite import _matrix_key
+from .elements import PointGroupOpr, seitz_identity_key
 from ..geometries import AffineSpace, Momentum, Offset
 
 
@@ -26,14 +25,11 @@ def _same_momentum(left: Momentum, right: Momentum) -> bool:
     return all(sy.simplify(entry) == 0 for entry in diff)
 
 
-def _seitz_key(opr: PointGroupOpr) -> tuple[tuple[float, ...], tuple[object, ...]]:
-    r"""Identify \(\{R\mid\tau\}\) modulo primitive-cell translations."""
-    tau = opr.offset.fractional()
-    tau_key = []
-    for i in range(tau.dim):
-        value = sy.nsimplify(sy.simplify(tau.rep[i, 0]))
-        tau_key.append(0 if value == 0 else value)
-    return _matrix_key(opr.g.irrep), tuple(tau_key)
+def _seitz_key(
+    opr: PointGroupOpr,
+) -> tuple[tuple[float, ...], tuple[float, ...] | None, tuple[object, ...]]:
+    r"""Identify \(\{R\mid\tau\}\) modulo primitive-cell translations (preserving ``rotation3``)."""
+    return seitz_identity_key(opr)
 
 
 def _with_fractional_translation(opr: PointGroupOpr) -> PointGroupOpr:
@@ -127,7 +123,10 @@ class SpaceGroup:
         if not generators:
             raise ValueError("SpaceGroup.from_generators needs at least one generator.")
 
-        seen: dict[tuple[tuple[float, ...], tuple[object, ...]], PointGroupOpr] = {}
+        seen: dict[
+            tuple[tuple[float, ...], tuple[float, ...] | None, tuple[object, ...]],
+            PointGroupOpr,
+        ] = {}
         queue: deque[PointGroupOpr] = deque()
 
         def add(opr: PointGroupOpr) -> None:

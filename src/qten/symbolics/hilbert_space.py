@@ -612,7 +612,21 @@ def _(basis: U1Basis) -> U1Span:
     return U1Span((basis,))
 
 
-@need_validation()
+def _check_hilbert_unique_rays(space: "HilbertSpace") -> None:
+    """Reject duplicate physical rays (same labels up to U(1) phase) in a HilbertSpace basis."""
+    seen: dict[Any, Any] = {}
+    for basis in space.structure.keys():
+        ray = basis.rays() if hasattr(basis, "rays") else basis
+        previous = seen.get(ray)
+        if previous is not None:
+            raise ValueError(
+                "HilbertSpace basis states must have unique physical rays; "
+                f"{previous} and {basis} share ray {ray}."
+            )
+        seen[ray] = basis
+
+
+@need_validation(_check_hilbert_unique_rays)
 @dataclass(frozen=True, eq=False)
 class HilbertSpace(HasRays, StateSpace[U1Basis], Span[U1Basis], HasKroneckerProduct):
     r"""
@@ -1350,9 +1364,11 @@ def _(v: HilbertSpace) -> HilbertSpace:
 
 @same_rays.register
 def _(a: HilbertSpace, b: HilbertSpace) -> bool:
-    return set(m.rays() for m in a.structure.keys()) == set(
+    if a.dim != b.dim:
+        return False
+    return {m.rays() for m in a.structure.keys()} == {
         m.rays() for m in b.structure.keys()
-    )
+    }
 
 
 _T = TypeVar("_T")

@@ -23,7 +23,7 @@ from typing import Any, Iterable, Sequence
 
 import sympy as sy
 
-from .elements import PointGroupElement
+from .elements import PointGroupElement, element_identity_key
 from .basis import PointGroupBasis
 
 
@@ -287,10 +287,19 @@ class FinitePointGroup:
             generator.rotation3 is not None for generator in self.generators
         ]
         if any(has_rotation3) and not all(has_rotation3):
-            raise ValueError(
-                "All generators must store rotation3, or none of them. "
-                "A missing rotation3 is not the identity."
-            )
+            if dim == 3:
+                normalized = tuple(
+                    g
+                    if g.rotation3 is not None
+                    else g.with_irrep(g.irrep, rotation3=g.irrep)
+                    for g in self.generators
+                )
+                object.__setattr__(self, "generators", normalized)
+            else:
+                raise ValueError(
+                    "All lower-dimensional generators must store rotation3, or none of them. "
+                    "A missing rotation3 is not the identity."
+                )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, FinitePointGroup):
@@ -411,9 +420,23 @@ class FinitePointGroup:
         """
 
         dim = len(self.axes)
-        rotation3 = None
-        if any(generator.rotation3 is not None for generator in self.generators):
-            rotation3 = sy.ImmutableDenseMatrix.eye(3)
+        has_rot3 = any(generator.rotation3 is not None for generator in self.generators)
+        missing_rot3 = any(generator.rotation3 is None for generator in self.generators)
+        if has_rot3 and missing_rot3:
+            if dim == 3:
+                generators = tuple(
+                    g
+                    if g.rotation3 is not None
+                    else g.with_irrep(g.irrep, rotation3=g.irrep)
+                    for g in self.generators
+                )
+            else:
+                raise ValueError(
+                    "All lower-dimensional generators must store rotation3, or none of them."
+                )
+        else:
+            generators = self.generators
+        rotation3 = sy.ImmutableDenseMatrix.eye(3) if has_rot3 else None
         identity = PointGroupElement(
             irrep=sy.ImmutableDenseMatrix.eye(dim),
             axes=self.axes,
@@ -421,14 +444,14 @@ class FinitePointGroup:
             spin=self.spin,
         )
         elements = [identity]
-        seen = {_matrix_key(identity.irrep)}
+        seen = {element_identity_key(identity)}
         frontier = [identity]
 
         while frontier:
             current = frontier.pop(0)
-            for generator in self.generators:
+            for generator in generators:
                 for candidate in (generator @ current, current @ generator):
-                    key = _matrix_key(candidate.irrep)
+                    key = element_identity_key(candidate)
                     if key in seen:
                         continue
                     seen.add(key)
@@ -492,16 +515,23 @@ class FinitePointGroup:
         return _subgroup_from_members(self, members)
 
     def is_abelian(self) -> bool:
-        """Return whether all generated elements commute."""
+        """Return whether all generated elements commute (including ``rotation3``)."""
 
         elements = self.elements()
         zero = sy.zeros(len(self.axes), len(self.axes))
+        zero3 = sy.zeros(3, 3)
         for i, left in enumerate(elements):
             for right in elements[i + 1 :]:
                 if not sy.simplify(
                     left.irrep @ right.irrep - right.irrep @ left.irrep
                 ).equals(zero):
                     return False
+                if left.rotation3 is not None and right.rotation3 is not None:
+                    if not sy.simplify(
+                        left.rotation3 @ right.rotation3
+                        - right.rotation3 @ left.rotation3
+                    ).equals(zero3):
+                        return False
         return True
 
     @lru_cache
@@ -518,7 +548,7 @@ class FinitePointGroup:
 
         elements = self.elements()
         key_to_index = {
-            _matrix_key(element.irrep): i for i, element in enumerate(elements)
+            element_identity_key(element): i for i, element in enumerate(elements)
         }
         unassigned = set(range(len(elements)))
         classes: list[tuple[int, ...]] = []
@@ -528,7 +558,7 @@ class FinitePointGroup:
             class_indices = set()
             for h in elements:
                 conjugated = h @ representative @ h.inv()
-                class_indices.add(key_to_index[_matrix_key(conjugated.irrep)])
+                class_indices.add(key_to_index[element_identity_key(conjugated)])
             classes.append(tuple(sorted(class_indices)))
             unassigned -= class_indices
         return tuple(classes)
@@ -998,18 +1028,39 @@ class FinitePointGroup:
         """Copy Bilbao class indices through ``g' = Q g Q^{-1}``."""
         if not self.irreps:
             return None
+        dim = len(self.axes)
+        embedded_rot = None
+        embedded_inv = None
+        if dim != 3 and any(e.rotation3 is not None for e in reoriented.elements()):
+            from ..phys.spin import _embed_in_cartesian_xyz
+
+            axis_names = tuple(getattr(axis, "name", str(axis)) for axis in self.axes)
+            embedded_rot = _embed_in_cartesian_xyz(rotation, axis_names)
+            embedded_inv = _embed_in_cartesian_xyz(inverse, axis_names)
         old_key_to_class = {
-            _matrix_key(element.irrep): class_index
+            element_identity_key(element): class_index
             for element, class_index in zip(
                 self.elements(), self._class_label_index_by_element()
             )
         }
         transported: list[int] = []
         for element in reoriented.elements():
-            preimage = sy.ImmutableDenseMatrix(
+            preimage_irrep = sy.ImmutableDenseMatrix(
                 sy.simplify(inverse @ element.irrep @ rotation)
             )
-            key = _matrix_key(preimage)
+            preimage_rot3 = None
+            if element.rotation3 is not None:
+                if dim == 3:
+                    preimage_rot3 = sy.ImmutableDenseMatrix(
+                        sy.simplify(inverse @ element.rotation3 @ rotation)
+                    )
+                else:
+                    assert embedded_rot is not None and embedded_inv is not None
+                    preimage_rot3 = sy.ImmutableDenseMatrix(
+                        sy.simplify(embedded_inv @ element.rotation3 @ embedded_rot)
+                    )
+            preimage = element.with_irrep(preimage_irrep, rotation3=preimage_rot3)
+            key = element_identity_key(preimage)
             if key not in old_key_to_class:
                 raise ValueError(
                     "Reorientation did not preserve the generated group: "

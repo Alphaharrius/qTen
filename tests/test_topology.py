@@ -828,3 +828,147 @@ def test_z2_rejects_off_diagonal_momentum_blocks():
 
     with pytest.raises(ValueError, match="diagonal momentum-block"):
         z2_indices(blocked, n_occupied=2, method="wilson")
+
+
+def test_z2_scale_invariance_and_strict_validation():
+    # 1. Broken-inversion Kramers model must be rejected at all energy scales
+    lattice = Lattice(
+        basis=ImmutableDenseMatrix.eye(2),
+        boundaries=PeriodicBoundary(ImmutableDenseMatrix.diag(2, 2)),
+        unit_cell={"r": ImmutableDenseMatrix.zeros(2, 1)},
+    )
+    k_space = brillouin_zone(lattice.dual)
+    origin = Offset(rep=ImmutableDenseMatrix([0, 0]), space=lattice)
+    band_space = HilbertSpace.new(
+        [
+            U1Basis.new(origin, ("orb", 0), Spin.up),
+            U1Basis.new(origin, ("orb", 0), Spin.down),
+            U1Basis.new(origin, ("orb", 1), Spin.up),
+            U1Basis.new(origin, ("orb", 1), Spin.down),
+        ]
+    )
+    h_base_2x2 = torch.tensor([[-1.0, 0.002], [0.002, 1.0]], dtype=torch.complex128)
+    eye2 = torch.eye(2, dtype=torch.complex128)
+    h_broken_mat = torch.kron(h_base_2x2, eye2)
+    inv_mat = torch.kron(
+        torch.tensor([[1.0, 0.0], [0.0, -1.0]], dtype=torch.complex128), eye2
+    )
+    n_k = k_space.dim
+    inv_t = Tensor(
+        data=inv_mat.unsqueeze(0).expand(n_k, -1, -1).clone(),
+        dims=(k_space, band_space, band_space),
+    )
+
+    for scale in (1.0, 1e-6, 1e-100, 1e100):
+        h_scaled = Tensor(
+            data=(scale * h_broken_mat).unsqueeze(0).expand(n_k, -1, -1).clone(),
+            dims=(k_space, band_space, band_space),
+        )
+        with pytest.raises(RuntimeError, match="Inversion is not resolved"):
+            z2_indices(
+                h_scaled,
+                n_occupied=2,
+                inversion=inv_t,
+                method="parity",
+                parity_tolerance=1e-5,
+            )
+
+    # 2. Valid Z2 model is scale-invariant across positive energy rescalings
+    h_valid, inv_valid = _wilson_dirac_hamiltonian(-2.0, shape=(2, 2, 2))
+    ref_parity = z2_indices(
+        h_valid, n_occupied=2, inversion=inv_valid, method="parity", gap_tolerance=0.0
+    )
+    for scale in (1e-6, 1e6):
+        h_s = Tensor(data=scale * h_valid.data, dims=h_valid.dims)
+        got_p = z2_indices(
+            h_s, n_occupied=2, inversion=inv_valid, method="parity", gap_tolerance=0.0
+        )
+        assert got_p["indices"] == ref_parity["indices"]
+        assert math.isclose(
+            got_p["direct_gap"], scale * ref_parity["direct_gap"], rel_tol=1e-12
+        )
+        for bits in ref_parity["diagnostics"]:
+            assert math.isclose(
+                got_p["diagnostics"][bits]["commutator_error"],
+                ref_parity["diagnostics"][bits]["commutator_error"],
+                rel_tol=1e-10,
+                abs_tol=1e-14,
+            )
+
+    # 3. Tolerance, zero-Hamiltonian, and non-finite input validation
+    for bad_tol in (float("nan"), float("inf"), -1e-6, True):
+        with pytest.raises(ValueError):
+            z2_indices(
+                h_valid,
+                n_occupied=2,
+                inversion=inv_valid,
+                method="parity",
+                parity_tolerance=bad_tol,
+            )
+        with pytest.raises(ValueError):
+            z2_indices(
+                h_valid,
+                n_occupied=2,
+                inversion=inv_valid,
+                method="parity",
+                kramers_tolerance=bad_tol,
+            )
+        with pytest.raises(ValueError):
+            z2_indices(
+                h_valid,
+                n_occupied=2,
+                inversion=inv_valid,
+                method="parity",
+                gap_tolerance=bad_tol,
+            )
+
+    with pytest.raises(ValueError):
+        z2_indices(h_valid, n_occupied=True, inversion=inv_valid, method="parity")
+    with pytest.raises(ValueError):
+        z2_indices(h_valid, n_occupied=2, method="wilson", n_loop=True)
+
+    h_zero = Tensor(data=torch.zeros_like(h_valid.data), dims=h_valid.dims)
+    with pytest.raises(RuntimeError, match="Hamiltonian vanishes"):
+        z2_indices(h_zero, n_occupied=2, inversion=inv_valid, method="parity")
+
+    h_nan_data = h_valid.data.clone()
+    h_nan_data[0, 0, 0] = complex(float("nan"), 0.0)
+    h_nan = Tensor(data=h_nan_data, dims=h_valid.dims)
+    with pytest.raises(ValueError, match="non-finite"):
+        z2_indices(h_nan, n_occupied=2, inversion=inv_valid, method="parity")
+
+    # 4. Time-reversal diagnostic warns consistently under tiny energy rescaling
+    h_tr = _two_site_bonding_insulator()
+    zeeman = torch.diag(torch.tensor([0.3, -0.3, 0.3, -0.3], dtype=torch.complex128))
+    h_tr_broken = h_tr.data + zeeman
+    for scale in (1.0, 1e-6):
+        broken_s = Tensor(data=scale * h_tr_broken, dims=h_tr.dims)
+        with pytest.warns(RuntimeWarning, match="Kramers-degenerate|Time-reversal"):
+            z2_indices(broken_s, n_occupied=2, method="parity", gap_tolerance=0.0)
+
+
+def test_chern_number_entry_validation_and_gapless_warning():
+    h_valid = _chern_insulator(ImmutableDenseMatrix.diag(4, 4))
+
+    # Reject bool n_occupied
+    with pytest.raises(ValueError, match="n_occupied"):
+        chern_number(h_valid, n_occupied=True)
+
+    # Reject NaN, negative, or bool gap_tolerance (+inf is valid as an always-warn threshold)
+    for bad_tol in (float("nan"), float("-inf"), -1e-6, True):
+        with pytest.raises(ValueError, match="gap_tolerance"):
+            chern_number(h_valid, gap_tolerance=bad_tol)
+
+    # Reject non-finite Hamiltonian
+    h_nan_data = h_valid.data.clone()
+    h_nan_data[0, 0, 0] = complex(float("nan"), 0.0)
+    h_nan = Tensor(data=h_nan_data, dims=h_valid.dims)
+    with pytest.raises(ValueError, match="non-finite"):
+        chern_number(h_nan)
+
+    # Zero Hamiltonian must warn on vanishing direct gap (and reject NaN gap_tolerance)
+    h_zero = Tensor(data=torch.zeros_like(h_valid.data), dims=h_valid.dims)
+    with pytest.raises(ValueError, match="gap_tolerance"):
+        chern_number(h_zero, gap_tolerance=float("nan"))
+    with pytest.warns(RuntimeWarning, match="not isolated"):
+        chern_number(h_zero)

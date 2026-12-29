@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Literal, Optional, Sequence, Union, overload
 import numpy as np
 import torch
@@ -22,12 +23,48 @@ def fourier_transform(
     *,
     device: Optional[Device] = None,
 ) -> Tensor: ...
+@dataclass(frozen=True)
+class FourierApplyPlan:
+    k_space: MomentumSpace
+    bloch_space: HilbertSpace
+    region_space: HilbertSpace
+    w_phase: torch.Tensor
+    b_idx: torch.Tensor
+    r_idx: torch.Tensor
+    groups: tuple[tuple[int, int, int], ...]
+    def apply_matrix(
+        self,
+        mat: torch.Tensor,
+        *,
+        indices: torch.Tensor | slice | None = None,
+        dtype: torch.dtype | None = None,
+        chunk_k: int = 1024,
+    ) -> torch.Tensor: ...
+    def apply(
+        self,
+        seeds: Tensor,
+        *,
+        indices: torch.Tensor | slice | None = None,
+        dtype: torch.dtype | None = None,
+        chunk_k: int = 1024,
+    ) -> Tensor: ...
+
+def prepare_fourier_apply(
+    k_space: MomentumSpace,
+    bloch_space: HilbertSpace,
+    region_space: HilbertSpace,
+    *,
+    device: Optional[Device] = None,
+) -> FourierApplyPlan: ...
 def fourier_apply(
     k_space: MomentumSpace,
     bloch_space: HilbertSpace,
     seeds: Tensor,
     *,
     device: Optional[Device] = None,
+    indices: torch.Tensor | slice | None = None,
+    dtype: torch.dtype | None = None,
+    chunk_k: int = 1024,
 ) -> Tensor: ...
 @overload
 def region_restrict(

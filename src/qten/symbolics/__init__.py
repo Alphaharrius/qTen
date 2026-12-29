@@ -57,6 +57,7 @@ from .state_space import (
     StateSpaceFactorization as StateSpaceFactorization,
     brillouin_zone as brillouin_zone,
     embedding_order as embedding_order,
+    mesh_fractional_rows as mesh_fractional_rows,
     permutation_order as permutation_order,
     restructure as restructure,
     same_rays as same_rays,

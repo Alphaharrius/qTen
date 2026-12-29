@@ -59,6 +59,15 @@ class Lattice(AbstractLattice["Offset"]):
     boundaries: BoundaryCondition
     @property
     @lru_cache
+    def invariant_factors(self) -> tuple[int, ...]: ...
+    @property
+    @lru_cache
+    def diagonal_periods(self) -> tuple[int, ...] | None: ...
+    @property
+    @lru_cache
+    def size(self) -> int: ...
+    @property
+    @lru_cache
     def shape(self) -> tuple[int, ...]: ...
     def __init__(
         self,
@@ -89,6 +98,12 @@ class Lattice(AbstractLattice["Offset"]):
 @dataclass(frozen=True)
 class ReciprocalLattice(AbstractLattice["Momentum"]):
     lattice: Lattice
+    @property
+    @lru_cache
+    def invariant_factors(self) -> tuple[int, ...]: ...
+    @property
+    @lru_cache
+    def diagonal_periods(self) -> tuple[int, ...] | None: ...
     @property
     @lru_cache
     def shape(self) -> tuple[int, ...]: ...
